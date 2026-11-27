@@ -192,6 +192,7 @@ flowchart LR
 - **SDK 只有一种用法**：`import { x } from '@unself/sdk'`，普通依赖，平台不注入、模块不自带副本。
 - **健康检查与生命周期**：`GET /api/health`；`GET /life/export`、`POST /life/purge`（卸载「导出并删除」/「直接删除」）。
 - **反连宿主**：`@unself/sdk/host`，env `UNSELF_CORE_URL` + `UNSELF_MODULE_KEY`，可选 `UNSELF_MODULE_ADDR`；不读 `.env` 文件，加载归调用方。
+- **env 与执行上下文是注入的**：模块写 `(request, env, ctx)`，CF 部署由平台注入，自部署由 host 注入。自部署形态声明 `moduleEnv.durableObjects`（如 `{ CHANNEL_ROOM: ChannelRoom }`），host 为每个绑定注入一个 Node 形状的 Durable Objects 替身（按名寻址、单实例串行、`acceptWebSocket` / `getWebSockets` / `waitUntil` / `storage.setAlarm` 全齐）；模块的 DO 类源码两边同一份，不写分支。`storage.setAlarm` 的跨重启账本由 `moduleEnv.alarms` 提供，不给就只活在内存里。
 - **实例 id**：注册时定死，落注册表，`/m/<id>/`、隧道分片、`aud`、存储记账、审计全用它。模块不得硬编码自己的 id：反连由握手响应 `{ id }` 下发（host 负责交给模块），CF 部署态不需要知道。
 - **入站路径**：直连和反连对模块不可见——模块只实现普通 HTTP 处理（见第 4.1 节）。
 
@@ -234,5 +235,5 @@ flowchart LR
 |---|---|
 | `permissions` 词表的对外可见面 | `@unself/sdk` 具名导出 |
 | 发版约定（破坏性变更定义、弃用周期、CI 卡点） | 留档待定 |
-| chat / meeting 的 DO 依赖在 Node 运行体的平替（需要模块侧本地存储与消息广播，不是换个 WS hub） | 下一阶段；落地前这两个模块 manifest 只写 `worker` |
+| chat / meeting 模块在 Node 运行体上的落位（模块自己的 DB / KV 绑定与 SQL 方言） | 下一阶段，落地前这两个模块 manifest 如实只写 `worker` | (docs(#382): 模块 env 注入写成契约正文；待定项按落地代码收窄)
 | `oauth` 类型配置字段的交互细节 | 下一阶段 |
