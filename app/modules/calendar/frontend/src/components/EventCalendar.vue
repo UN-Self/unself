@@ -4,6 +4,7 @@ import 'temporal-polyfill/global'
 import '@schedule-x/theme-default/dist/index.css'
 import { createCalendar, viewMonthGrid, viewWeek } from '@schedule-x/calendar'
 import { createEventsServicePlugin } from '@schedule-x/events-service'
+import { createScrollControllerPlugin } from '@schedule-x/scroll-controller'
 import { ScheduleXCalendar } from '@schedule-x/vue'
 import { watch } from 'vue'
 import type { EventOccurrence } from '../lib/query-api'
@@ -16,6 +17,9 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ select: [occurrence: EventOccurrence] }>()
 const eventsService = createEventsServicePlugin()
+const plugins = props.view === 'week'
+  ? [eventsService, createScrollControllerPlugin({ initialScroll: '08:00' })]
+  : [eventsService]
 const occurrencesById = new Map<string, EventOccurrence>()
 const calendar = createCalendar({
   views: [props.view === 'month' ? viewMonthGrid : viewWeek],
@@ -41,10 +45,12 @@ const calendar = createCalendar({
       if (occurrence) emit('select', occurrence)
     },
   },
-}, [eventsService])
+}, plugins)
 
 const zoned = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms)
   .toZonedDateTimeISO(props.timezone)
+const eventDate = (ms: number, timezone: string) => Temporal.Instant.fromEpochMilliseconds(ms)
+  .toZonedDateTimeISO(timezone).toPlainDate()
 
 watch(() => props.events, occurrences => {
   occurrencesById.clear()
@@ -56,10 +62,10 @@ watch(() => props.events, occurrences => {
       id,
       calendarId: 'query',
       title: item.event.title,
-      start: item.event.allDay ? start.toPlainDate() : start,
+      start: item.event.allDay ? eventDate(item.occurrenceStartAt, item.event.timezone) : start,
       // Schedule-X's all-day end date is inclusive.
       end: item.event.allDay
-        ? zoned(item.occurrenceEndAt - 1).toPlainDate()
+        ? eventDate(item.occurrenceEndAt - 1, item.event.timezone)
         : zoned(item.occurrenceEndAt),
     }
   }))
@@ -67,7 +73,7 @@ watch(() => props.events, occurrences => {
 </script>
 
 <template>
-  <div class="event-calendar">
+  <div class="event-calendar" :class="{ 'event-calendar--week': view === 'week' }">
     <ScheduleXCalendar :calendar-app="calendar" />
   </div>
 </template>
@@ -94,12 +100,16 @@ watch(() => props.events, occurrences => {
 .event-calendar :deep(.sx__calendar-wrapper) { border-radius: var(--unself-radius-lg); }
 .event-calendar :deep(.sx__event) { border-radius: var(--unself-radius-sm); }
 
-@media (min-width: 720px) {
-  .event-calendar {
-    --calendar-width: min(calc(100vw - var(--unself-space-8) * 2), calc(var(--unself-page-width) * 2));
-    display: block;
-    width: var(--calendar-width);
-    margin-inline: calc((100% - var(--calendar-width)) / 2);
+@media (min-width: 600px) {
+  .event-calendar { display: block; }
+
+  .event-calendar--week {
+    block-size: min(var(--unself-page-height), 70dvh);
   }
+
+  .event-calendar--week :deep(.sx-vue-calendar-wrapper) {
+    block-size: 100%;
+  }
+
 }
 </style>

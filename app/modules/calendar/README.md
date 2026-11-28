@@ -17,6 +17,7 @@
 - `GET /api/events/:id`：读详情，软删一律 404。归模块自有：变更流只给 eventId，撞车对比必须靠它取完整日程；后续查组若有详情接口再统一口径。
 - `GET /api/events/changes?since=`：变更流，`since` 含当毫秒，cursor 只前进，单次上限 200
 - `GET /api/events?from=&to=&keyword=`：日程窗口查询（含 RRULE 展开与排序，上限 500 条），详情仍走 `GET /api/events/:id`
+- `POST /api/feed-token`、`DELETE /api/feed-token`：生成和撤销订阅链接；`GET /feed/:token.ics` 输出日历。
 - `GET /api/health`、`GET /life/export`、`POST /life/purge`：平台约定接口
 
 ## 运行
