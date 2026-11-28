@@ -150,10 +150,29 @@ export async function fetchEvent(id: string): Promise<CalendarEvent> {
 export async function fetchEventOccurrences({ from, to, keyword }: EventQueryParams): Promise<EventQueryResult> {
   const params = new URLSearchParams({ from: String(from), to: String(to) })
   if (keyword) params.set('keyword', keyword)
-  const res = await fetch(`${API_BASE}/api/events?${params}`, { headers: authHeaders() })
+  const res = await fetch(`${apiBase()}/events?${params}`, { headers: authHeaders() })
   if (res.status === 401) throw new AuthExpiredError()
   if (!res.ok) throw new ApiError('查询日程失败', res.status)
   return (await res.json()) as EventQueryResult
+}
+
+async function requestFeedToken(method: 'POST' | 'DELETE'): Promise<Response> {
+  const res = await fetch(`${apiBase()}/feed-token`, { method, headers: authHeaders() })
+  if (res.status === 401) throw new AuthExpiredError()
+  if (!res.ok) throw new ApiError('iCal 订阅操作失败', res.status)
+  return res
+}
+
+export async function generateFeedUrl(): Promise<string> {
+  const { feedPath } = await (await requestFeedToken('POST')).json() as { feedPath?: string }
+  if (!feedPath || !/^feed\/[a-f0-9]{64}\.ics$/.test(feedPath)) {
+    throw new Error('订阅路径无效')
+  }
+  return new URL(feedPath, `${apiBase()}/`).href
+}
+
+export async function revokeFeedUrl(): Promise<void> {
+  await requestFeedToken('DELETE')
 }
 
 export async function patchEvent(id: string, patch: EventPatch): Promise<CalendarEvent> {
