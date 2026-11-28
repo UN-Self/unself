@@ -15,6 +15,9 @@ export async function exportData(c: Context<AppEnv>): Promise<Response> {
   const changes = await c.env.DB.prepare(
     'SELECT * FROM calendar_event_changes ORDER BY created_at ASC',
   ).all<ChangeRow>();
+  const feedTokens = await c.env.DB.prepare(
+    'SELECT user_id, token_hash, created_at FROM calendar_feed_tokens ORDER BY user_id ASC',
+  ).all<{ user_id: string; token_hash: string; created_at: number }>();
 
   const id = instanceIdFrom(c.env);
   if (!id) {
@@ -28,6 +31,7 @@ export async function exportData(c: Context<AppEnv>): Promise<Response> {
     tables: {
       calendar_events: { schemaVersion: 1, rows: events.results },
       calendar_event_changes: { schemaVersion: 1, rows: changes.results },
+      calendar_feed_tokens: { schemaVersion: 1, rows: feedTokens.results },
     },
     files: [],
   });
@@ -37,8 +41,11 @@ export async function purgeData(c: Context<AppEnv>): Promise<Response> {
   const blocked = await requireAuth(c);
   if (blocked) return blocked;
 
-  // D1 没有事务：两条 DELETE 各自独立执行，先清流水再清主表
-  await c.env.DB.prepare('DELETE FROM calendar_event_changes').run();
-  await c.env.DB.prepare('DELETE FROM calendar_events').run();
+  // D1 batch 在单一事务中执行；失败时整批回滚，重试可继续清理。
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM calendar_feed_tokens'),
+    c.env.DB.prepare('DELETE FROM calendar_event_changes'),
+    c.env.DB.prepare('DELETE FROM calendar_events'),
+  ]);
   return c.json({ ok: true });
 }

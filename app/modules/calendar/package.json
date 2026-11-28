@@ -21,7 +21,9 @@
   },
   "dependencies": {
     "hono": "^4.10.0",
+    "ical.js": "2.2.1",
     "rrule": "^2.8.1",
+    "timezones-ical-library": "3.0.0",
     "ws": "^8.23.0"
   },
   "devDependencies": {

@@ -3,10 +3,9 @@
  * SDK 浏览器资产不拷进包（契约 §8「SDK 只有一种用法」）：node 宿主态由 @unself/sdk/host
  * 自供（serveSdkAssetsFrom 定位包内产物），CF 部署态由装配资产拦截——模块不自带副本。 */
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-
 import { join } from 'node:path';
 
 import { build } from 'esbuild';
@@ -48,14 +47,17 @@ await build({
   outfile: 'dist/worker.js',
   format: 'esm',
   platform: 'neutral',
-  mainFields: ['module', 'main'],
   target: 'es2022',
   legalComments: 'none',
   banner: { js: SPDX_BANNER },
   logLevel: 'warning',
 });
 
-// ③ manifest 副本。@unself/contracts 的入口是无扩展名相对导入，node 原生解析不了，
+// ③ 许可证随包：feed 用 ical.js / rrule / timezones-ical-library，licenses/ 拷进 dist 随包分发
+mkdirSync(join(HERE, 'dist', 'licenses'), { recursive: true });
+cpSync(join(HERE, 'licenses'), join(HERE, 'dist', 'licenses'), { recursive: true });
+
+// ④ manifest 副本。@unself/contracts 的入口是无扩展名相对导入，node 原生解析不了，
 // 经 tsx 加载（Windows 上不能直接 spawn .mjs，须经 node 执行）。
 const require = createRequire(import.meta.url);
 const manifestStep = [
@@ -77,4 +79,4 @@ try {
   throw error;
 }
 
-console.log('▣ calendar 产物就绪：dist/main.js、dist/worker.js、dist/manifest.json');
+console.log('▣ calendar 产物就绪：dist/main.js、dist/worker.js、dist/manifest.json、dist/licenses/');
