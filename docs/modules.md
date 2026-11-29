@@ -67,7 +67,7 @@ unself-todo-1.2.0.tgz
 | `coreOrigin` | string | — | 跨域时壳的 https origin。禁止 `*` |
 | `license` | SPDX 表达式 | — | 不写则按 AGPL-3.0-only |
 
-地址不写在清单里，也不写在模块的 env 里（env 只有 core 地址和接入码）。模块地址是**安装时的产物**，三种来法都是「直连」（#369）：装成 CF Worker 时选挂到账号下已有域名（core 建 zone 路由，地址 = `https://<domain>/m/<id>/`）或 workers.dev 子域（core 开脚本子域，地址 = `https://<script>.<account>.workers.dev/`），地址由 core 算出写进注册表，管理员不填；模块已经自己部署好、有可达地址的，在同一个 Cloudflare 部署 tab 里选「我已有地址」，只填模块 id + 地址登记（清单落占位，当前没有自报清单的通道，列表里看不到版本/图标）。壳从注册表读这个地址当 iframe src；反连则由 core 记成自己的 `/m/<id>/`。
+地址不写在清单里，也不写在模块的 env 里。模块地址是**安装时的产物**，三种来法都是「直连」（#369）：装成 CF Worker 时选挂到账号下已有域名（core 建 zone 路由，地址 = `https://<domain>/m/<id>/`）或 workers.dev 子域（core 开脚本子域，地址 = `https://<script>.<account>.workers.dev/`），地址由 core 算出写进注册表，管理员不填；模块已经自己部署好、有可达地址的，在同一个 Cloudflare 部署 tab 里选「我已有地址」，只填模块 id + 地址登记（清单落占位，当前没有自报清单的通道，列表里看不到版本/图标）。壳从注册表读这个地址当 iframe src；反连则由 core 记成自己的 `/m/<id>/`。
 
 > **icon 字段规则**：manifest 存图标名而非图标资产，由壳内置的 lucide-vue-next 统一渲染（白名单映射，按需打包）；模块不自带图标文件。未来模块需要品牌标时再议 `iconUrl` 可选字段，暂不设。
 
@@ -212,7 +212,7 @@ flowchart LR
   T <-->|"模块主动 WS 拨号<br/>隧道帧转发"| H
 
   %% 鉴权：左进右出
-  K -.->|"部署期注入 CORE_JWKS_JSON<br/>换钥 = 重新注入，旧 token 立即失效"| V
+  K -.->|"交付一次<br/>core 建的 Worker 走 vars 注入<br/>反连随握手下发<br/>自建地址只能填 env"| V
   V -->|"验签通过才进业务<br/>两种模式共用"| H
   H -->|"Bearer 模块身份 token<br/>storage / notify（501 预留）"| A
 
@@ -223,7 +223,13 @@ flowchart LR
 
 图里画不出的约束写在下面：
 
-- **身份**：模块只认 core 签发的短时 token（`aud` = 模块 id），本地验签，运行时不用联网取钥；公钥是装配器在部署期通过 `vars.CORE_JWKS_JSON` 注进去的。
+- **身份**：模块只认 core 签发的短时 token（`aud` = 模块 id），本地验签，业务请求零网络。公钥按部署形态交付一次：
+
+  - **由 core 建的 Worker**（zone / workers.dev 两种来法）：装配器部署期注入 `vars.CORE_JWKS_JSON`，值 = `GET /.well-known/jwks.json` 响应体原文。安装器只管这条路，不部署 docker 或其他形态。
+  - **反连**：`@unself/sdk/host` 建连成功后取一次，随 `POST /api/modules/connect-manifest` 响应下发，与 `{ id }` 同一次往返；重连刷新。
+  - **模块自己部署、只登记地址**：没有自动通道，部署者把公钥写进模块进程 env `CORE_JWKS_JSON`。
+
+  env 里有非空 `CORE_JWKS_JSON` 时以它为准，覆盖前两条。取不到或取值残缺 → 需要验签的接口一律 503，CF 侧残缺拒绝启动。换钥后未重新取到新公钥的模块验签全失败，恢复靠重连（反连）、重跑部署（CF）、改 env 重启（自建）。
 
   规则只有一条：**全系统只有核心对接外部 OIDC，模块只认识核心。**
 
