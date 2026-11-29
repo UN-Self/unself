@@ -68,8 +68,10 @@ node frontend/scripts/dev-token.mjs
 脚本打印的假壳地址带 token，只在本机使用；不要提交或分享 token、密钥和 `.dev.vars`。然后启动后端：
 
 ```bash
-../../modules/chat/node_modules/.bin/wrangler dev --local --persist-to .wrangler/query-demo --ip 127.0.0.1 --port 8787
+../../modules/chat/node_modules/.bin/wrangler dev --local --persist-to .wrangler/query-demo --ip 127.0.0.1 --port 8787 --log-level warn
 ```
+
+`--log-level warn` 减少本地 Wrangler 的普通请求输出，避免在已验证的场景中显示订阅路径；它也会隐藏普通诊断信息，不能代替实际部署的日志和缓存检查。本地联调仅使用虚构日程和令牌。
 
 在另一个终端从项目根目录启动前端：
 
