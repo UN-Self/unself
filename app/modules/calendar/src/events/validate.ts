@@ -10,6 +10,7 @@ import {
   rowToEvent,
 } from '../types';
 import type { EventRow } from '../types';
+import { RRule } from 'rrule';
 
 /** 编辑请求校验（A-2）：只认 API 名不认列名，只读与未知字段一律拒绝，不做宽容处理。 */
 
@@ -74,6 +75,17 @@ function isInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && Number.isFinite(value);
 }
 
+/** 校验写入规则，使用与查询展开相同的格式和解析器。 */
+function isValidRecurrence(value: string): boolean {
+  if (!/^FREQ=[A-Z]+(?:;[A-Z]+=[A-Z0-9,+-]+)*$/i.test(value)) return false;
+  try {
+    new RRule(RRule.parseString(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 校验 PATCH 请求体并合并出最终值：raw 不可信，base 已确认存在且未删除。 */
 export function validatePatch(raw: unknown, base: EventRow): ValidateResult {
   if (!isPlainObject(raw)) {
@@ -120,6 +132,9 @@ export function validatePatch(raw: unknown, base: EventRow): ValidateResult {
     const value = raw[field];
     if (value !== null && typeof value !== 'string') {
       return fail(`${field}_must_be_string_or_null`, field);
+    }
+    if (field === 'rrule' && typeof value === 'string' && !isValidRecurrence(value)) {
+      return fail('rrule_invalid', field);
     }
     patch[field] = value === null ? null : value;
   }
