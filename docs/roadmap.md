@@ -5,7 +5,7 @@
 ## 已经在仓库里
 
 - 平台：安装器把 core 和 workbench 部署到 Cloudflare。另一条路是 Docker 拉起 workbench。安装器不装模块。
-- 模块：都是 npm 包，用 `npm pack` 打包。Cloudflare 上由工作台部署成 Worker；也可以自己用 Docker 跑同一个包。
+- 模块：都是 npm 包，用 `npm pack` 打包。Cloudflare 上由工作台部署成 Worker；也可以用其他方式跑同一个包。
 - 聊天：`app/modules/chat`（`@unself/chat`）。频道消息、附件、已读回执在这个模块里。代码从 EdgeChat 搬来，许可证是 GPL-3.0，不打进核心。
 - hello 模块、工作台壳、邀请和登录、可选的邮件通知。
 
@@ -14,6 +14,7 @@
 - Git Webhook 进工作台
 - 日历、会议、文档、看板
 - 聊天里的 @ 提醒已验收（2026-11-21）；历史检索还没单独立项验收
+- 聊天逐条已读回执（现在只有频道级游标）
 - PWA、多级审批、全局搜索
 - 成员停用后立刻踢掉已经发出的模块 token。现在只靠 token 过期
 
