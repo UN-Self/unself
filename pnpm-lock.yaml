@@ -258,6 +258,10 @@ importers:
         version: 3.3.11(typescript@5.9.3)
 
   app/modules/hello:
+    dependencies:
+      ws:
+        specifier: ^8.23.0
+        version: 8.23.0
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^4.0.0

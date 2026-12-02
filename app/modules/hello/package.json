@@ -19,7 +19,9 @@
     "dev": "pnpm --filter @unself/sdk run build && tsx --env-file=.env src/main.ts",
     "postpack": "rm -f worker.js"
   },
-  "dependencies": {},
+  "dependencies": {
+    "ws": "^8.23.0"
+  },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.0.0",
     "@types/node": "^24.0.0",
