@@ -26,12 +26,12 @@ describe('readBearer', () => {
 
 describe('requireAuth', () => {
   it('缺令牌 → 401 missing_bearer_token（即使本进程也没有公钥）', async () => {
-    const outcome = await requireAuth({ authorization: undefined, verifier: null });
+    const outcome = await requireAuth({ authorization: undefined, verifierSource: () => null });
     expect(outcome).toEqual({ ok: false, status: 401, body: { error: 'missing_bearer_token' } });
   });
 
   it('有令牌但拿不到公钥 → 503 jwks_unavailable（不是 401）', async () => {
-    const outcome = await requireAuth({ authorization: 'Bearer abc', verifier: null });
+    const outcome = await requireAuth({ authorization: 'Bearer abc', verifierSource: () => null });
     expect(outcome).toEqual({ ok: false, status: 503, body: { error: 'jwks_unavailable' } });
   });
 
@@ -39,13 +39,13 @@ describe('requireAuth', () => {
     const verifier = vi.fn(async () => {
       throw new Error('signature verification failed');
     });
-    const outcome = await requireAuth({ authorization: 'Bearer abc', verifier });
+    const outcome = await requireAuth({ authorization: 'Bearer abc', verifierSource: () => verifier });
     expect(outcome).toEqual({ ok: false, status: 401, body: { error: 'token_invalid' } });
   });
 
   it('验签通过 → 原样交出 claims，令牌按原文交给验签器（不 trim、不重拼）', async () => {
     const verifier = vi.fn(async () => claims({ sub: 'user-42' }));
-    const outcome = await requireAuth({ authorization: 'Bearer x.y.z', verifier });
+    const outcome = await requireAuth({ authorization: 'Bearer x.y.z', verifierSource: () => verifier });
     expect(verifier).toHaveBeenCalledWith('x.y.z');
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) throw new Error('unreachable');

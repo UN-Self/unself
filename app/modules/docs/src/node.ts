@@ -6,10 +6,11 @@
  *
  * 进程环境变量（宿主只认进程 env、不读 .env 文件；文件加载交给调用方）：
  * - `UNSELF_CORE_URL` / `UNSELF_MODULE_KEY`：齐备才拨号；缺任一 = 只跑本地 HTTP
- * - `CORE_JWKS_JSON`：core 签名公钥，部署期注入（安装器 README「Docker 等价注记」：容器化
- *   模块与 CF 形态同一变量、同一语义——本地验签，零运行时网络取钥）。缺它不影响启动，
- *   但每个带 token 的 /api/docs、/life/* 请求都会回 503 `jwks_unavailable`（不带 token 的仍是 401）；
- *   有值但不是合法的公钥集（JSON 坏、没有 keys、任一键残缺）则直接起不来——否则运行期每个请求
+ * - 公钥（T0 下发通道，契约 modules.md §8 身份）：反连拨号成功后由 host 随
+ *   connect-manifest 响应自动取回，经 `handle.coreJwks()` 读取——不填任何变量即可验签；
+ *   env 显式给了 `CORE_JWKS_JSON` 时以它为准（覆盖下发，换钥过渡 / 自建地址形态用）。
+ *   两路都没有 = 带 token 的 /api/docs、/life/* 请求回 503 `jwks_unavailable`（不带 token 仍是 401）；
+ *   env 有值但不是合法公钥集（JSON 坏、没有 keys、任一键残缺）则直接起不来——否则运行期每个请求
  *   都会被当成「令牌无效」回 401，把配置错误伪装成用户问题。
  * - `DOCS_DB_PATH`：SQLite 文件路径，默认 `data/docs.sqlite`（相对包根）
  * - `UNSELF_MODULE_ADDR`：本地监听地址（sdk/host 认领）
@@ -38,19 +39,20 @@ import { serveAssetsFrom } from './static';
 const PACKAGE_ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 /**
- * 由注入的 JWKS 建验签器；缺变量返回 null（装配层据此回 503，不冒充 401）。
+ * 由注入的 JWKS 建验签器；入参为 null 返回 null（装配层据此回 503，不冒充 401）。
  * 有值就在启动现场把它建成密钥集：JSON 坏 / 形状不对 / keys 为空 / 任一键残缺都抛错，
  * 进程起不来。否则运行期每个请求都会被当成「令牌无效」回 401，把配置错误伪装成用户问题。
  */
-function createVerifier(coreJwksJson: string | undefined, audience: string): TokenVerifier | null {
-  if (coreJwksJson === undefined || coreJwksJson.trim() === '') return null;
-  const parsed: unknown = JSON.parse(coreJwksJson);
-  const keys = (parsed as { keys?: unknown }).keys;
+function createVerifier(jwks: unknown, audience: string): TokenVerifier | null {
+  if (jwks === null || jwks === undefined) return null;
+  const record = jwks as { keys?: unknown };
+  const keys = record.keys;
   if (!Array.isArray(keys) || keys.length === 0) {
-    throw new Error('CORE_JWKS_JSON 不是合法的 JWKS：缺少非空的 keys 数组');
+    throw new Error('core 公钥不是合法的 JWKS：缺少非空的 keys 数组');
   }
   keys.forEach((key: unknown, index) => assertUsableKey(key, index));
-  createLocalJWKSet(parsed as Parameters<typeof createLocalJWKSet>[0]);
+  createLocalJWKSet(jwks as Parameters<typeof createLocalJWKSet>[0]);
+  const coreJwksJson = JSON.stringify(jwks);
   return (token) => verifyModuleToken(token, { coreJwksJson, audience });
 }
 
@@ -60,7 +62,7 @@ function createVerifier(coreJwksJson: string | undefined, audience: string): Tok
  */
 function assertUsableKey(key: unknown, index: number): void {
   const fail = (reason: string): never => {
-    throw new Error(`CORE_JWKS_JSON 不是合法的 JWKS：keys[${index}] ${reason}`);
+    throw new Error(`core 公钥不是合法的 JWKS：keys[${index}] ${reason}`);
   };
   if (typeof key !== 'object' || key === null) fail('不是对象');
   const record = key as Record<string, unknown>;
@@ -80,11 +82,29 @@ function assertUsableKey(key: unknown, index: number): void {
 const manifest = await loadModuleManifest();
 const moduleId = manifest?.id ?? 'docs';
 
-// ---- 先做纯配置检查：公钥坏就在任何落盘之前退出，不在机器上留下迁移过的空库 ----
-const verifier = createVerifier(process.env.CORE_JWKS_JSON, moduleId);
-if (verifier === null) {
-  console.warn('未配置 CORE_JWKS_JSON：带 token 的请求将一律回 503 jwks_unavailable');
-}
+// ---- 公钥取值：env 显式值优先（覆盖下发），否则等反连建连后 host 交付（T0）----
+// env 有值：启动现场建验签器，坏值即退（与原口径一致）。
+// env 无值：先不建验签器（请求回 503），startDialHome 建连取到公钥后再装配——
+// manifest 自报在 ready 帧后立即发生，公钥到位只晚几百毫秒，不占额外请求。
+const envJwksText = process.env.CORE_JWKS_JSON?.trim();
+const envJwks = envJwksText ? (JSON.parse(envJwksText) as unknown) : null;
+// 验签器装在可变引用里：env 显式值启动即装配；否则等反连建连下发后由下方轮询回填。
+// 应用与生命周期拿的是这个盒子的只读视图（getter），回填后新请求立即生效。
+const verifierBox: { get: () => TokenVerifier | null; set: (v: TokenVerifier | null) => void } = (() => {
+  let current = createVerifier(envJwks, moduleId);
+  if (current !== null) {
+    console.log('公钥来源：env CORE_JWKS_JSON（覆盖建连下发）');
+  } else {
+    console.warn('env 无 CORE_JWKS_JSON：等待反连建连下发公钥；到位前带 token 的请求回 503 jwks_unavailable');
+  }
+  return {
+    get: () => current,
+    set(next: TokenVerifier | null) {
+      current = next;
+    },
+  };
+})();
+
 
 // ---- 数据面：建库文件 → 迁移（独立账本 unself_migrations_docs）----
 const dbPath = resolve(PACKAGE_ROOT, process.env.DOCS_DB_PATH ?? 'data/docs.sqlite');
@@ -95,9 +115,9 @@ const outcome = await applyDocsMigrations(createSqliteExecutor(sqlite));
 console.log(`docs 迁移就绪：新增 ${outcome.applied.length}，已跳过 ${outcome.skipped.length}（${dbPath}）`);
 
 // ---- 应用装配：健康检查 + 生命周期 + 业务路由，同一个 Hono ----
-const app = createDocsApp({ verifier, db: createSqliteExecutor(sqlite) });
+const app = createDocsApp({ verifierSource: verifierBox.get, db: createSqliteExecutor(sqlite) });
 app.route('/', createHealthApp({ version: manifest?.version }));
-app.route('/', createLifeApp({ verifier, db: createSqliteExecutor(sqlite), moduleId }));
+app.route('/', createLifeApp({ verifierSource: verifierBox.get, db: createSqliteExecutor(sqlite), moduleId }));
 
 // 页面请求（assets/ 下的静态文件 + 单页回退）先于业务路由；/api/*、/life/* 不被认领，落回 Hono
 const assetsDir = join(PACKAGE_ROOT, 'assets');
@@ -112,6 +132,29 @@ const handler = async (request: Request): Promise<Response> =>
   (await serveAssets(request)) ?? app.fetch(request);
 
 const handle = startDialHome({ handler, manifest } as StartDialHomeOptions);
+
+// T0：反连建连成功后 host 交付公钥（env 显式时 host 内部不会覆盖），装配验签器。
+// 只轮询到装配成功为止；一直取不到（如只跑本地 HTTP 不拨号）则保持 503 口径。
+void (async () => {
+  for (;;) {
+    if (verifierBox.get() !== null) return;
+    const delivered = handle.coreJwks();
+    if (delivered !== null && delivered !== undefined) {
+      try {
+        const v = createVerifier(delivered, moduleId);
+        if (v !== null && verifierBox.get() === null) {
+          verifierBox.set(v);
+          console.log('公钥来源：反连建连下发（T0）');
+        }
+      } catch (error) {
+        console.warn(`建连下发的公钥不可用：${error instanceof Error ? error.message : String(error)}；保持 503，等下次重连`);
+        return;
+      }
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+})();
 
 /** 监听是异步完成的：addr() 到手后再打就绪日志（否则永远打出「监听中」）。 */
 function logReady(): void {

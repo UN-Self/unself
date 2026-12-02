@@ -22,10 +22,10 @@ function asUser(
 ) {
   const app = createDocsApp({
     db: db.d1,
-    verifier:
+    verifierSource:
       verify === 'null'
-        ? null
-        : async () => {
+        ? () => null
+        : () => async () => {
             if (verify === 'throw') throw new Error('boom');
             return claims({ sub: userId });
           },

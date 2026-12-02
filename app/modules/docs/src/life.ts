@@ -9,12 +9,12 @@
  */
 import { Hono } from 'hono';
 
-import { requireAuth, type TokenVerifier } from './auth/bearer';
+import { requireAuth, type TokenVerifierSource } from './auth/bearer';
 import { exportAllData, purgeAllData } from './life-data';
 
 export interface LifeAppOptions {
-  /** 验签器；`null` = 本进程没有 core 公钥，请求一律 503。 */
-  verifier: TokenVerifier | null;
+  /** 验签器供应器；返回 `null` = 本进程还没有 core 公钥，请求一律 503。 */
+  verifierSource: TokenVerifierSource;
   /** 文档库（node:sqlite 适配器；结构兼容真实 D1Database）。 */
   db: import('./d1').D1Like;
   /** 模块 id（manifest.id），进导出包的 moduleId 字段。 */
@@ -33,7 +33,7 @@ export function createLifeApp(options: LifeAppOptions): Hono {
     app.on(route.method, route.path, async (c) => {
       const auth = await requireAuth({
         authorization: c.req.header('authorization'),
-        verifier: options.verifier,
+        verifierSource: options.verifierSource,
       });
       if (!auth.ok) return c.json(auth.body, auth.status as import('hono/utils/http-status').ContentfulStatusCode);
       if (route.path === '/life/export') {
