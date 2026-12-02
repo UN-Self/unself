@@ -50,7 +50,7 @@ function configWith(declaration?: string) {
     modules: [
       {
         id: 'chat',
-        source: 'npm:@unself/chat@0.1.1',
+        source: 'npm:@unself/chat@^0.1.1',
         ...(declaration ? { storage: { declaration } } : {}),
       },
     ],
