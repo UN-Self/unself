@@ -2,13 +2,14 @@
 /**
  * hello 发布产物构建（#110/#111 模块「样子」）：一个 npm 包，两种已打包产物——
  *
- * 1. dist/main.js   node 入口（bin `unself-hello`）：main.ts 全量 bundle（deps 全内联，
- *    tarball 安装零运行时依赖），shebang + SPDX，npm -g / docker CMD 直接执行。
+ * 1. dist/main.js   node 入口（bin `unself-hello`）：main.ts 全量 bundle（deps 内联，
+ *    唯独 ws 保持 external、走 dependencies 解析），shebang + SPDX，npm -g / docker CMD 直接执行。
  * 2. worker.js      CF 装配入口：src/index.ts 全量 bundle。装配引擎吃**包内 worker.js**
  *    （#58「远端一律已打包」，runtime-install 直接解包上传，包内脚本零执行）。
  *
  * deps 声明里不含私有包（@unself/contracts 是 workspace 内部包、对外不发，#76）——
- * 发布包的 dependencies 必须能从公共 registry 解析，内联产物保证这一点。
+ * 发布包的 dependencies 必须能从公共 registry 解析：能内联的都内联，不能内联的
+ * （ws，见下方 external 说明）声明进 dependencies 由安装方解析。
  */
 import { build } from 'esbuild';
 import { writeFileSync } from 'node:fs';
@@ -27,6 +28,10 @@ await build({
   format: 'esm',
   platform: 'node',
   target: 'es2022',
+  // ws 保持 external：sdk/host 的反连服务端真依赖它，bundle 进 ESM 产物会把 CJS
+  // 内建模块 require（events/zlib/…）一起裹进来，纯 ESM 运行时直接炸；
+  // external 后由安装方的 node_modules 解析（package.json dependencies 已声明）。
+  external: ['ws'],
   legalComments: 'none',
   banner: { js: '#!/usr/bin/env node\n' + SPDX_BANNER },
   logLevel: 'warning',
