@@ -394,4 +394,64 @@ describe('manifest 自报（#349 U8：模块可配置选项）', () => {
     expect(fetchCalls).toHaveLength(0);
     handle.stop();
   });
+
+  it('T0：manifest 自报响应里的 jwks 存进句柄，coreJwks() 可读；重连拿到新值则覆盖', async () => {
+    const oldJwks = { keys: [{ kid: 'old' }] };
+    const newJwks = { keys: [{ kid: 'new' }] };
+    let respondWith: unknown = oldJwks;
+    const { handle, fetchCalls } = setup({
+      manifest,
+      fetchImpl: async () => okJson({ id: 'hello', version: '1.0.0', jwks: respondWith }),
+    });
+    await settle();
+    expect(handle.coreJwks()).toBeNull(); // 建连前无公钥
+
+    FakeSocket.instances[0]!.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await settle();
+    expect(handle.coreJwks()).toEqual(oldJwks);
+
+    // 重连（换钥场景）：新响应带新公钥 → 覆盖
+    respondWith = newJwks;
+    FakeSocket.instances[0]!.close();
+    await settle(40);
+    const reconnected = FakeSocket.instances[FakeSocket.instances.length - 1]!;
+    reconnected.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await settle();
+    expect(handle.coreJwks()).toEqual(newJwks);
+    expect(fetchCalls.length).toBeGreaterThanOrEqual(2);
+    handle.stop();
+  });
+
+  it('T0：响应 jwks null / 畸形体不清空已有值；env 显式 CORE_JWKS_JSON 优先且不被下发覆盖', async () => {
+    const envJwks = { keys: [{ kid: 'env' }] };
+    let respondWith: unknown = { keys: [{ kid: 'dial' }] };
+    const prev = process.env.CORE_JWKS_JSON;
+    process.env.CORE_JWKS_JSON = JSON.stringify(envJwks);
+    try {
+      const { handle, fetchCalls } = setup({
+        manifest,
+        fetchImpl: async () => okJson({ id: 'hello', version: '1.0.0', jwks: respondWith }),
+      });
+      await settle();
+      expect(handle.coreJwks()).toEqual(envJwks); // env 优先，建连前就在
+
+      FakeSocket.instances[0]!.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+      await settle();
+      expect(handle.coreJwks()).toEqual(envJwks); // 下发值不覆盖 env
+
+      // 重连响应 jwks null：不清空已有值
+      respondWith = null;
+      FakeSocket.instances[0]!.close();
+      await settle(40);
+      const reconnected = FakeSocket.instances[FakeSocket.instances.length - 1]!;
+      reconnected.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+      await settle();
+      expect(handle.coreJwks()).toEqual(envJwks);
+      expect(fetchCalls.length).toBeGreaterThanOrEqual(2);
+      handle.stop();
+    } finally {
+      if (prev === undefined) delete process.env.CORE_JWKS_JSON;
+      else process.env.CORE_JWKS_JSON = prev;
+    }
+  });
 });

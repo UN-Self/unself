@@ -101,6 +101,11 @@ export interface DialHomeHandle {
   isOnline: () => boolean;
   /** 本地 HTTP 服务实际地址（listen 完成后可用）。 */
   addr: () => string | null;
+  /**
+   * core 签名公钥（JWKS 对象，T0 下发通道；env 显式值优先）。
+   * null = 尚未取到（未拨号 / 建连未成 / core 未配签名钥）——需要验签的接口应 503（fail-closed）。
+   */
+  coreJwks: () => unknown | null;
 }
 
 /** 退避首档（毫秒）：core 重启/短断网的常见窗口，1s 起跳足够。 */
@@ -183,8 +188,16 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
   const reportFetch: (input: string, init?: RequestInit) => Promise<Response> =
     options.fetchImpl ?? ((input, init) => fetch(input, init));
 
+  /** env 显式给的公钥（覆盖建连下发）；无 = null。 */
+  const envJwks = process.env.CORE_JWKS_JSON?.trim() || null;
+  let jwks: unknown | null = envJwks ? JSON.parse(envJwks) : null;
+
   /**
    * manifest 自报（#349 U8）：ready 后把模块配置清单 POST 给 core（keyHash 定位模块）。
+   * 响应体带 `jwks`（T0：与 { id } 同一次往返，契约 modules.md §8 身份·反连通道）：
+   * 解析成功则更新句柄，模块经 `coreJwks()` 读；失败 / jwks null 不覆盖已有值，
+   * 由模块侧 fail-closed（验签接口 503），下次重连再取。本调用只在带 manifest 时发生；
+   * 无 manifest 模块不走这条路（下发的 jwks 拿不到，回 env / 后续通道）。
    * 尽力而为：失败 warn 不阻塞隧道、不重试（下次重连再报）；缺省 manifest = 不发任何 HTTP。
    */
   async function reportManifest(hash: string, manifest: unknown): Promise<void> {
@@ -194,7 +207,16 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(manifest),
       });
-      if (!res.ok) console.warn(`module-sdk: manifest 上报未成功（HTTP ${res.status}），将在下次重连时再报`);
+      if (!res.ok) {
+        console.warn(`module-sdk: manifest 上报未成功（HTTP ${res.status}），将在下次重连时再报`);
+        return;
+      }
+      const body = (await res.json().catch(() => null)) as { jwks?: unknown } | null;
+      // env 显式值优先（契约）：下发值不覆盖；只在拿到新对象且无 env 值时才更新。
+      // null / 畸形不清空已有值（换钥看 kid，不设空窗）。
+      if (!envJwks && body && typeof body === 'object' && body.jwks && typeof body.jwks === 'object') {
+        jwks = body.jwks;
+      }
     } catch (error) {
       console.warn(`module-sdk: manifest 上报失败，将在下次重连时再报：${error instanceof Error ? error.message : String(error)}`);
     }
@@ -224,7 +246,12 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
 
   // ---- 反连客户端：coreUrl+key 齐才拨号 ----
   if (!(coreUrl && moduleKey && WebSocketCtor)) {
-    return { stop: () => server?.close(), isOnline: () => false, addr: () => addrNow };
+    return {
+      stop: () => server?.close(),
+      isOnline: () => false,
+      addr: () => addrNow,
+      coreJwks: () => jwks,
+    };
   }
 
   let stopped = false;
@@ -363,5 +390,6 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
     },
     isOnline: () => online,
     addr: () => addrNow,
+    coreJwks: () => jwks,
   };
 }
