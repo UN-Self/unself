@@ -214,7 +214,7 @@ describe('#269 ③ 来源入口（向导）', () => {
       for (let i = 0; i < 50 && captures.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
       expect(captures).toHaveLength(1);
       expect(captures[0]!.modules).toEqual([
-        { id: 'hello', source: 'npm:@unself/hello@0.1.0' },
+        { id: 'hello', source: 'npm:@unself/hello@0.1.1' },
         { id: 'todo', source: PREVIEW.source },
       ]);
       expect(captures[0]!.yes).toBe(true);
@@ -339,10 +339,10 @@ describe('#269 状态机纯函数', () => {
     const added = addModule(s, { ...PREVIEW, storageAccepts: [...PREVIEW.storageAccepts] }).state;
     // #77：一律对象条目（官方模块写 npm 串，来源模块写原串）
     expect(deployModules(added)).toEqual([
-      { id: 'hello', source: 'npm:@unself/hello@0.1.0' },
+      { id: 'hello', source: 'npm:@unself/hello@0.1.1' },
       { id: 'todo', source: PREVIEW.source },
     ]);
-    expect(deployModules({ ...added, modules: ['hello'] })).toEqual([{ id: 'hello', source: 'npm:@unself/hello@0.1.0' }]);
+    expect(deployModules({ ...added, modules: ['hello'] })).toEqual([{ id: 'hello', source: 'npm:@unself/hello@0.1.1' }]);
   });
 });
 
@@ -350,7 +350,7 @@ describe('#269 config-edit（modules 段安全编辑）', () => {
   const TEMPLATE = `// SPDX-License-Identifier: AGPL-3.0-only
 {
   // 选中启用的模块
-  "modules": [{"id":"hello","source":"npm:@unself/hello@0.1.0"}],
+  "modules": [{"id":"hello","source":"npm:@unself/hello@^0.1.0"}],
   "storage": { "provider": "r2" }
 }
 `;
@@ -360,10 +360,10 @@ describe('#269 config-edit（modules 段安全编辑）', () => {
     expect(next).toContain('// 选中启用的模块');
     expect(next).toContain('// SPDX-License-Identifier: AGPL-3.0-only');
     expect(next).toContain(
-      '"modules": [{"id":"hello","source":"npm:@unself/hello@0.1.0"}, {"id":"todo","source":"npm:@acme/unself-todo@1.2.0"}]',
+      '"modules": [{"id":"hello","source":"npm:@unself/hello@^0.1.0"}, {"id":"todo","source":"npm:@acme/unself-todo@1.2.0"}]',
     );
     expect(readModulesArray(next)).toEqual([
-      { id: 'hello', source: 'npm:@unself/hello@0.1.0' },
+      { id: 'hello', source: 'npm:@unself/hello@^0.1.0' },
       { id: 'todo', source: 'npm:@acme/unself-todo@1.2.0' },
     ]);
     // 非 modules 段不动
@@ -373,7 +373,7 @@ describe('#269 config-edit（modules 段安全编辑）', () => {
   it('条目一律对象（#77 无裸字符串）；重复 id 拒绝（不猜不覆盖）', () => {
     const next = addModuleToConfigText(TEMPLATE, { id: 'notes', source: 'npm:@acme/notes@0.1.0' });
     expect(readModulesArray(next)).toEqual([
-      { id: 'hello', source: 'npm:@unself/hello@0.1.0' },
+      { id: 'hello', source: 'npm:@unself/hello@^0.1.0' },
       { id: 'notes', source: 'npm:@acme/notes@0.1.0' },
     ]);
     expect(() => addModuleToConfigText(next, { id: 'notes', source: 'npm:@acme/notes@0.2.0' })).toThrowError(/已在 unself.config.jsonc/);
@@ -382,18 +382,18 @@ describe('#269 config-edit（modules 段安全编辑）', () => {
   it('已有多行/带注释的 modules 段可读（编辑后归一为单行）', () => {
     const multi = `{
   "modules": [
-    {"id":"hello","source":"npm:@unself/hello@0.1.0"}, // 演示模块
+    {"id":"hello","source":"npm:@unself/hello@^0.1.0"}, // 演示模块
     {"id":"todo","source":"file:./app/modules/todo"}
   ]
 }
 `;
     expect(readModulesArray(multi)).toEqual([
-      { id: 'hello', source: 'npm:@unself/hello@0.1.0' },
+      { id: 'hello', source: 'npm:@unself/hello@^0.1.0' },
       { id: 'todo', source: 'file:./app/modules/todo' },
     ]);
     const next = addModuleToConfigText(multi, { id: 'notes', source: 'npm:@acme/notes@0.1.0' });
     expect(readModulesArray(next)).toEqual([
-      { id: 'hello', source: 'npm:@unself/hello@0.1.0' },
+      { id: 'hello', source: 'npm:@unself/hello@^0.1.0' },
       { id: 'todo', source: 'file:./app/modules/todo' },
       { id: 'notes', source: 'npm:@acme/notes@0.1.0' },
     ]);

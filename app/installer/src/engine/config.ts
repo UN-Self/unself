@@ -173,7 +173,7 @@ export function parseUnselfConfigText(text: string): UnselfConfig {
       throw new Error(
         `unself.config.jsonc 的模块条目 ${JSON.stringify(bare)} 是旧形态（裸字符串 = builtin 目录特例）：` +
           '决策 #77 起官方模块也走 npm 串、与第三方同一个解析器。请改写为对象形态，' +
-          `例如 {"id":"hello","source":"npm:@unself/hello@0.1.0"}（官方模块的包名/版本见安装器预装的 @unself/hello / @unself/chat）`,
+          `例如 {"id":"hello","source":"npm:@unself/hello@^0.1.0"}（官方模块的包名/版本见安装器预装的 @unself/hello / @unself/chat）`,
       );
     }
   }

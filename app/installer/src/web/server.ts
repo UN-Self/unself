@@ -484,7 +484,7 @@ export function createWizardServer(opts: ServeOptions): Server {
           const body = await readJsonBody(req);
           const source = String(body.source ?? '').trim();
           if (!source) {
-            json(res, 400, { problem: '安装串为空：形如 npm:@unself/hello@0.1.0 / npm:@acme/unself-todo@1.2.0 / file:./modules/x' });
+            json(res, 400, { problem: '安装串为空：形如 npm:@unself/hello@^0.1.0 / npm:@acme/unself-todo@1.2.0 / file:./modules/x' });
             return;
           }
           let preview: WizardModuleAdd;

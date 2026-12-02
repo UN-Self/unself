@@ -143,7 +143,7 @@ describe('#219 chat 全链路（干净装配「仅启用 chat」）', () => {
     const preLock = JSON.stringify({
       lockVersion: 1,
       generatedAt: '2026-09-19T00:00:00.000Z',
-      modules: { hello: { source: 'npm:@unself/hello@0.1.0', version: '0.1.0', manifestHash: 'a'.repeat(64), contractVersion: '1.0' } },
+      modules: { hello: { source: 'npm:@unself/hello@^0.1.0', version: '0.1.0', manifestHash: 'a'.repeat(64), contractVersion: '1.0' } },
     });
     await runNineSteps({
       rootDir: ROOT,
@@ -232,7 +232,7 @@ describe('#219 模块面断言参数化（验收第 5 条）', () => {
   it('discoverModules 只认 config 条目：给什么返回什么（不再扫目录）', async () => {
     const entries = [
       { id: 'chat', source: 'npm:@unself/chat@^0.1.1' },
-      { id: 'hello', source: 'npm:@unself/hello@0.1.0' },
+      { id: 'hello', source: 'npm:@unself/hello@^0.1.0' },
     ];
     const all = await discoverIds(ROOT, entries);
     expect(all).toEqual(['chat', 'hello']);
@@ -262,7 +262,7 @@ describe('#219 模块面断言参数化（验收第 5 条）', () => {
       lockVersion: 1,
       generatedAt: '2026-09-19T00:00:00.000Z',
       modules: {
-        hello: { source: 'npm:@unself/hello@0.1.0', version: '0.1.0', manifestHash: 'a'.repeat(64), contractVersion: '1.0' },
+        hello: { source: 'npm:@unself/hello@^0.1.0', version: '0.1.0', manifestHash: 'a'.repeat(64), contractVersion: '1.0' },
         chat: { source: 'npm:@unself/chat@^0.1.1', version: '0.1.0', manifestHash: 'b'.repeat(64), contractVersion: '1.0' },
       },
     });

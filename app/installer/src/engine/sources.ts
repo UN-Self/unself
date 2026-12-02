@@ -4,7 +4,7 @@
  *
  * 四协议（决策 #77 删除 official 协议）：`npm:`（含私有 registry，走 npm 配置）/ `github:`
  * （release 产物）/ `https:`（任意 tarball URL）/ `file:`（唯一允许本地源码）。
- * **官方模块就是普通 npm 包**（`npm:@unself/hello@0.1.0`），没有特权来源通道。
+ * **官方模块就是普通 npm 包**（`npm:@unself/hello@^0.1.0`），没有特权来源通道。
  *
  * **`npm:` 解析语义（决策 #77 A 方案）**：先查本地 `node_modules`——有该包且版本匹配就直接用
  * （**零网络**，安装器 `dependencies` 精确预装官方模块即靠这条），缺了才去 registry 取。

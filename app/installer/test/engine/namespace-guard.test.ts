@@ -72,11 +72,11 @@ afterEach(async () => {
 
 describe('#272 配置命名空间（纯函数）', () => {
   it('配了 namespace 且未显式写桶名 → 桶名跟随命名空间；无 namespace → 历史桶名逐字不变', () => {
-    const ns = parseUnselfConfigText('{"namespace":"mysite","modules":[{"id":"hello","source":"npm:@unself/hello@0.1.0"}],"storage":{"provider":"r2"}}');
+    const ns = parseUnselfConfigText('{"namespace":"mysite","modules":[{"id":"hello","source":"npm:@unself/hello@^0.1.0"}],"storage":{"provider":"r2"}}');
     expect(ns.namespace).toBe('mysite');
     expect(ns.storage).toEqual({ provider: 'r2', bucket: 'mysite-storage' });
 
-    const legacy = parseUnselfConfigText('{"modules":[{"id":"hello","source":"npm:@unself/hello@0.1.0"}],"storage":{"provider":"r2"}}');
+    const legacy = parseUnselfConfigText('{"modules":[{"id":"hello","source":"npm:@unself/hello@^0.1.0"}],"storage":{"provider":"r2"}}');
     expect(legacy.namespace).toBeUndefined();
     expect(legacy.storage).toEqual({ provider: 'r2', bucket: 'unself-storage' });
   });
@@ -191,7 +191,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
         domain: '',
         namespace: 'sitea',
-        modules: [{ id: 'hello', source: 'npm:@unself/hello@0.1.0' }],
+        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
         storage: { provider: 'r2', bucket: 'sitea-storage' },
       },
       http: SMOKE_OK,
@@ -206,7 +206,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
         domain: '',
         namespace: 'siteb',
-        modules: [{ id: 'hello', source: 'npm:@unself/hello@0.1.0' }],
+        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
         storage: { provider: 'r2', bucket: 'siteb-storage' },
       },
       http: SMOKE_OK,
@@ -247,7 +247,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
         domain: '',
         namespace: 'sitea',
-        modules: [{ id: 'hello', source: 'npm:@unself/hello@0.1.0' }],
+        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
         storage: { provider: 'r2', bucket: 'sitea-storage' },
       },
       http: SMOKE_OK,
@@ -267,7 +267,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
           domain: '',
           namespace: 'sitea',
-          modules: [{ id: 'hello', source: 'npm:@unself/hello@0.1.0' }],
+          modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
           storage: { provider: 'r2', bucket: 'sitea-storage' },
         },
         http: SMOKE_OK,
@@ -293,7 +293,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
         domain: '',
         namespace: 'sitea',
-        modules: [{ id: 'hello', source: 'npm:@unself/hello@0.1.0' }],
+        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
         storage: { provider: 'r2', bucket: 'sitea-storage' },
       },
       http: SMOKE_OK,
@@ -310,7 +310,7 @@ describe('#272 九步真跑（替身账户）', () => {
     const cfg = {
       domain: '',
       namespace: 'sited',
-      modules: [{ id: 'hello', source: 'npm:@unself/hello@0.1.0' }],
+      modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
       storage: { provider: 'r2' as const, bucket: 'sited-storage' },
     };
     await runNineSteps({
@@ -349,7 +349,7 @@ describe('#272 九步真跑（替身账户）', () => {
       workbenchDir: art,
       client: new RestClient({ token: 't', fetchImpl: account.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       fetchJwks: async () => FIXED_JWKS,
     });
@@ -378,7 +378,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
         domain: '',
         namespace: 'sitec',
-        modules: [{ id: 'hello', source: 'npm:@unself/hello@0.1.0' }],
+        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
         storage: { provider: 'r2', bucket: 'sitec-storage' },
       },
       http: SMOKE_OK,

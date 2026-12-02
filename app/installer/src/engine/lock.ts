@@ -25,7 +25,7 @@ import type { NormalizedModuleEntry } from './config';
 
 /** 单模块锁条目。 */
 export const LockEntrySchema = z.object({
-  /** 全局唯一身份 = 包名/来源（决策 #59）；官方模块也记 npm 串（#77，如 npm:@unself/hello@0.1.0）。 */
+  /** 全局唯一身份 = 包名/来源（决策 #59）；官方模块也记 npm 串（#77，如 npm:@unself/hello@^0.1.0）。 */
   source: z.string().min(1),
   /** 解析出的确切版本（semver x.y.z）。 */
   version: z.string().regex(/^\d+\.\d+\.\d+$/),
