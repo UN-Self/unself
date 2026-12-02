@@ -8,14 +8,14 @@
  * 3. **结果翻译**：业务体（documents.ts）返回「结果」，这里翻成状态码 + 响应体。
  *
  * 业务体不碰 Hono，所以能脱离 HTTP 直接验；状态码与错误码的对应只在 errors.ts 出现一次。
- * 公钥由部署期注入的 `CORE_JWKS_JSON` 提供（入口 node.ts 建验签器后传入），缺它回 503。
+ * 公钥来源：env 显式值优先，否则反连建连下发（T0）；供应器返回 null 时请求回 503。
  */
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
 import type { D1Like } from './d1';
-import { requireAuth, type TokenVerifier } from './auth/bearer';
+import { requireAuth, type TokenVerifierSource } from './auth/bearer';
 import {
   createDocumentAction,
   deleteDocumentAction,
@@ -27,8 +27,8 @@ import { ERROR_STATUS, errorBody, versionConflict, type ErrorCode } from './erro
 import { DOCS_ROUTES } from './routes';
 
 export interface CreateDocsAppOptions {
-  /** 验签器；`null` = 本进程没有 core 公钥（装配期没拿到），请求一律 503。 */
-  verifier: TokenVerifier | null;
+  /** 验签器供应器；返回 `null` = 本进程还没有 core 公钥（T0 下发未到位），请求一律 503。 */
+  verifierSource: TokenVerifierSource;
   /** 文档库（node:sqlite 适配器；结构兼容真实 D1Database）。 */
   db: D1Like;
 }
@@ -92,7 +92,7 @@ export function createDocsApp(options: CreateDocsAppOptions): Hono {
     const action = actions[`${route.method} ${route.path}`];
     if (action === undefined) throw new Error(`路由表有 ${route.method} ${route.path}，但没有对应的业务体`);
     app.on(route.method, route.path, async (c) => {
-      const auth = await requireAuth({ authorization: c.req.header('authorization'), verifier: options.verifier });
+      const auth = await requireAuth({ authorization: c.req.header('authorization'), verifierSource: options.verifierSource });
       if (!auth.ok) return c.json(auth.body, auth.status as ContentfulStatusCode);
       return action(c, auth.claims.sub);
     });

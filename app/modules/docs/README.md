@@ -39,7 +39,7 @@ Dockerfile / compose.yml  docker 跑法（镜像 = 包的薄壳，数据落卷 /
 |---|---|---|
 | `UNSELF_CORE_URL` | 反连时 | core 可达地址，模块能连到即可 |
 | `UNSELF_MODULE_KEY` | 反连时 | 管理台「生成接入码」给出的凭据明文；core 只存哈希 |
-| `CORE_JWKS_JSON` | 是 | core 签名公钥（JWKS），部署期注入：`GET <core>/.well-known/jwks.json` 响应体原文。缺它 = 带鉴权的接口一律 503；坏值 = 进程起不来 |
+| `CORE_JWKS_JSON` | 否 | core 签名公钥（JWKS JSON），env 显式值优先于建连下发。默认不填：反连建连时随 connect-manifest 响应自动取回（T0 通道，契约 modules.md §8），无需手配；换钥过渡或自建地址形态可用它覆盖下发的值。两路都没有 = 带鉴权的接口一律 503；env 坏值 = 进程起不来 |
 | `DOCS_DB_PATH` | 否 | SQLite 路径，默认 `data/docs.sqlite`（相对包根；compose 卷正好接住） |
 | `UNSELF_MODULE_ADDR` | 否 | 本地监听地址，默认 `127.0.0.1:8790`（sdk/host 认领；compose 跑法已显式覆盖为 `0.0.0.0:8791`，否则端口映射不通） |
 
@@ -53,7 +53,7 @@ HTTP 不拨号。
 
 ```bash
 cd app/modules/docs
-cp .env.example .env          # 填反连两项 + CORE_JWKS_JSON
+cp .env.example .env          # 填反连两项（公钥可不填，建连自动取）
 pnpm run dev
 ```
 
@@ -62,7 +62,7 @@ pnpm run dev
 ```bash
 pnpm pack                     # 出 unself-docs-<version>.tgz（prepack 自动构建）
 npm install <path>/unself-docs-<version>.tgz
-CORE_JWKS_JSON=… UNSELF_CORE_URL=… UNSELF_MODULE_KEY=… npx unself-docs
+UNSELF_CORE_URL=… UNSELF_MODULE_KEY=… npx unself-docs
 ```
 
 ### ③ docker compose
@@ -87,6 +87,6 @@ docker compose up --build -d
 
 1. 壳 `/admin/modules` → 新增模块 → 反连接入 → 模块 id `docs` → 生成接入码
 2. `UNSELF_MODULE_KEY=<明文>` 写进 `.env`（只展示一次；丢了就重新生成）
-3. `CORE_JWKS_JSON` 取 `GET <core>/.well-known/jwks.json` 响应体原文；换钥 = 重新注入，旧 token 立即失效
+3. 公钥不用手取：建连时随 connect-manifest 下发并自动装配（T0）；换钥 = core 侧换钥后重启 docs，重连即取新钥。`CORE_JWKS_JSON` 仅在需要覆盖下发值时才填（如自建注册地址形态）
 4. 起 docs（任一跑法）→ 工作台「测试连接」绿 → 保存
 5. 验证数据面：`GET <core>/m/docs/api/health` → `{"ok":true}`
