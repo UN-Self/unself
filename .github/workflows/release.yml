@@ -15,7 +15,8 @@
 #   测试包：workflow_dispatch 从任意分支触发，dist-tag = test，**永不**写 latest。
 #           version 留空时自动生成 <包当前版本>-test.<清洗后的分支名>.<短 sha>，
 #           例 0.1.1-test.feat-369-360-entry-mode-and-selfhost.01361fe。
-#           目前只支持 @unself/workbench（其他包的 workspace:* 会指向仓库里的旧版本）。
+#           支持两档：@unself/workbench；docs 模块（自包含 bundle，运行期无 workspace 依赖，
+#           没有改写旧版本号的坑）。其余包不放（workspace:* 会指向仓库里的旧版本）。
 #
 # 打 tag 前的三条前提：
 #   ① tag 必须在 main 上（本 workflow 会校验）
@@ -35,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: 要发布的包（测试包目前只支持 workbench）
+        description: 要发布的包（测试包支持 workbench 与 docs）
         type: choice
         default: workbench
         options:
@@ -125,7 +126,9 @@ jobs:
               console.error(`::error::不认识的包：${name}`);
               process.exit(1);
             }
-            if (name !== 'workbench') {
+            // 测试包白名单：workbench 与自包含模块包（运行期无 workspace 依赖）。
+            // installer 等包的 workspace:* 会被改写成仓库里的旧版本号，测试包会指向不含新代码的依赖。
+            if (name !== 'workbench' && name !== 'docs') {
               console.error('::error::测试包目前只支持 @unself/workbench：installer 等包的 workspace:* 会被改写成仓库里的旧版本号，测试包会指向不含新代码的依赖');
               process.exit(1);
             }
