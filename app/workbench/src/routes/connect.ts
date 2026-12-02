@@ -21,12 +21,15 @@ import { z } from 'zod';
 import { ModuleManifestSchema } from '@unself/contracts';
 
 import { TUNNEL_INTERNAL_ORIGIN } from '../do/TunnelRoom';
+import { getSigningRuntime } from '../keys';
 import { updateModuleManifest } from '../registry';
 import { lookupConnectModule } from '../services/connect-registry';
 
 /** Bindings + 隧道 DO 绑定（生产 wrangler durable_objects；单测/Node 运行体注入 stub）。 */
 export interface ConnectBindings {
   CORE_DB: D1Database;
+  /** 签名私钥（公钥随 connect-manifest 响应下发，T0）；缺 = 下发 jwks null，模块侧 fail-closed。 */
+  JWT_PRIVATE_KEY?: string;
   /** 隧道 DO（TunnelRoom）；未绑定 = 隧道运行时不可用（Node 运行体注入同名面 stub）。 */
   CONNECT_TUNNEL?: DurableObjectNamespace;
 }
@@ -153,7 +156,10 @@ export function registerConnectRoutes(app: Hono<{ Bindings: ConnectBindings }>):
     if (!updated) {
       return c.json({ error: 'module not found' }, 404);
     }
-    return c.json({ id: gate.moduleId, version: parsed.data.version }, 200);
+    // 公钥随本响应下发（契约 modules.md §8 身份·反连通道，与 { id } 同一次往返）。
+    // 未配签名钥 → jwks null：manifest 记账不受阻，模块侧拿不到公钥验签接口 503（fail-closed），重连再取。
+    const runtime = await getSigningRuntime(c.env?.JWT_PRIVATE_KEY);
+    return c.json({ id: gate.moduleId, version: parsed.data.version, jwks: runtime?.jwks ?? null }, 200);
   });
 
   /**

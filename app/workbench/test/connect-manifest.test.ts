@@ -151,6 +151,37 @@ describe('POST /api/modules/connect-manifest（U8 ①模块自报）', () => {
     expect(db.first<{ id: string }>('SELECT id FROM module_registry WHERE id = ?', 'not-bridge')).toBeNull();
   });
 
+  it('T0：响应体带 jwks（与 { id, version } 同一次往返）；无签名钥 → jwks null，manifest 记账不受阻', async () => {
+    const { env, db } = await envFor();
+    const keyHash = 'b'.repeat(64);
+    await registerPending(db, 'bridge', keyHash);
+
+    // 无 JWT_PRIVATE_KEY：jwks = null，其余照常
+    const noKeyEnv = { ...env, JWT_PRIVATE_KEY: undefined };
+    const noKey = await app.request(
+      `https://t.example/api/modules/connect-manifest?keyHash=${keyHash}`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(realManifest) },
+      noKeyEnv,
+    );
+    expect(noKey.status).toBe(200);
+    await expect(noKey.json()).resolves.toEqual({ id: 'bridge', version: '1.4.2', jwks: null });
+
+    // 有签名钥：jwks = /.well-known/jwks.json 同一对象
+    const withKey = await app.request(
+      `https://t.example/api/modules/connect-manifest?keyHash=${keyHash}`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(realManifest) },
+      env,
+    );
+    expect(withKey.status).toBe(200);
+    const body = (await withKey.json()) as { jwks: { keys: unknown[] } };
+    expect(Array.isArray(body.jwks.keys)).toBe(true);
+    expect(body.jwks.keys[0]).toMatchObject({ kty: 'EC', use: 'sig' });
+
+    // 与 /.well-known/jwks.json 同源
+    const wellKnown = await app.request('https://t.example/.well-known/jwks.json', {}, env);
+    expect(await wellKnown.json()).toEqual(body.jwks);
+  });
+
   it('未注册 keyHash → 404；形状非法 keyHash → 403（lookupConnectModule fail-closed 口径）', async () => {
     const { env } = await envFor();
     const unknown = await app.request(
