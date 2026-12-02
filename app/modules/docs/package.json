@@ -1,6 +1,11 @@
 {
   "name": "@unself/docs",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/UN-Self/unself.git",
+    "directory": "app/modules/docs"
+  },
   "private": true,
   "type": "module",
   "exports": {
