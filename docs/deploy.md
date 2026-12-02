@@ -1,12 +1,12 @@
 # 部署指南
 
-平台和模块是分开装的。平台（core 和 workbench）有两条路。模块的装法见下（不由安装器部署）。两边可以混搭：所有的包都可以根据你的喜好部署 cf，裸机，docker，k8s，随意混搭。
+平台（core 和 workbench）有两条路。模块的装法见下（不由安装器部署）。两边可以混搭：所有的包都可以根据你的喜好部署 cf，裸机，docker，k8s，随意混搭。
 
 ## 平台
 
 ### 1. Cloudflare：安装器
 
-安装器只部署 core 和 workbench，默认不部署模块，如果需要可以在对应的 installer 步骤中添加想要安装的模块 npm 包。安装器不调用 wrangler，走自建的 Cloudflare REST 客户端；token 只在这次操作的内存里，不进库、不进日志。
+安装器默认只部署 core 和 workbench，默认不部署模块，如果需要可以在对应的 installer 步骤中添加想要安装的模块 npm 包。安装器不调用 wrangler，走自建的 Cloudflare REST 客户端；token 只在这次操作的内存里，不进库、不进日志。
 
 ```sh
 npx @unself/installer@latest
