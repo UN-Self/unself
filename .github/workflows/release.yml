@@ -29,6 +29,7 @@ on:
       - 'sdk-v*'
       - 'hello-v*'
       - 'chat-v*'
+      - 'docs-v*'
       - 'workbench-v*'
       - 'installer-v*'
   workflow_dispatch:
@@ -43,6 +44,7 @@ on:
           - workbench
           - hello
           - chat
+          - docs
       version:
         description: 版本号（留空自动生成 <版本>-test.<分支>.<短 sha>）
         type: string
@@ -96,6 +98,7 @@ jobs:
             workbench: { package: '@unself/workbench', kind: 'workspace', dir: 'app/workbench' },
             hello: { package: '@unself/hello', kind: 'module', dir: 'app/modules/hello' },
             chat: { package: '@unself/chat', kind: 'module', dir: 'app/modules/chat' },
+            docs: { package: '@unself/docs', kind: 'module', dir: 'app/modules/docs' },
           };
           const semver = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
           const ref = process.env.GITHUB_REF ?? '';
