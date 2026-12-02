@@ -112,7 +112,7 @@ export function consoleReporter(): StepReporter {
 
 /**
  * 模块发现（#77 A 方案：不再扫目录）：config `modules` 条目就是全部模块——官方模块也写
- * `npm:@unself/hello@0.1.0`，与第三方同一个解析器（包根在来源解析后回填 dir/resolved）。
+ * `npm:@unself/hello@^0.1.0`，与第三方同一个解析器（包根在来源解析后回填 dir/resolved）。
  * 未在 config 里的已部署模块（lock 有记录）由 `resolveSources` 的 removed 名单交给
  * 路由清理与注册表 disable（不再依赖「扫描出没选中的 builtin 模块」）。
  */

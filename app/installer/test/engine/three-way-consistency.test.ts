@@ -13,7 +13,7 @@ import type { UnselfConfig } from '../../src/engine/config';
 const DOMAIN = 'demo.handywote.top';
 const CONFIG = {
   domain: DOMAIN,
-  modules: [{ id: 'hello', source: 'npm:@unself/hello@0.1.0' }],
+  modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
   storage: { provider: 'r2', bucket: 'unself-storage' },
 } as UnselfConfig;
 

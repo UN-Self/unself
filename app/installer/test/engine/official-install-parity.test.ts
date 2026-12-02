@@ -19,7 +19,7 @@ import { RestClient } from '../../src/engine/rest/client';
 import { findRepoRoot } from '../helpers/repo-root';
 
 const REPO_ROOT = findRepoRoot();
-const HELLO_SOURCE = 'npm:@unself/hello@0.1.0';
+const HELLO_SOURCE = 'npm:@unself/hello@^0.1.0';
 
 const FIXED_JWKS = JSON.stringify({
   keys: [
@@ -124,7 +124,7 @@ describe('#284 B1/B4：npm 本地命中 与 同内容 tarball 的安装结果逐
     const manifestA = JSON.parse(rowA!.manifest_json) as Record<string, unknown>;
     expect(manifestA.permissions).toEqual(['storage']);
     expect(manifestA.id).toBe('hello');
-    expect(manifestA.version).toBe('0.1.0');
+    expect(manifestA.version).toBe('0.1.1');
     // #349 U9：快照不含地址；地址真值面 = 注册表 entry 列
     expect(manifestA).not.toHaveProperty('entry');
     expect(rowA!.entry).toBe('https://unself-module-hello.test-subdomain.workers.dev/');

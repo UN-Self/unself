@@ -24,10 +24,10 @@ describe('stripJsonc', () => {
 describe('parseUnselfConfigText', () => {
   it('样例配置（domain 空 → 默认空串；storage 缺省 r2 + unself-storage）', () => {
     const cfg = parseUnselfConfigText(
-      '// 头注释\n{\n "domain": "",\n "modules": [{"id":"hello","source":"npm:@unself/hello@0.1.0"}],\n}',
+      '// 头注释\n{\n "domain": "",\n "modules": [{"id":"hello","source":"npm:@unself/hello@^0.1.0"}],\n}',
     );
     expect(cfg.domain).toBe('');
-    expect(cfg.modules).toEqual([{ id: 'hello', source: 'npm:@unself/hello@0.1.0' }]);
+    expect(cfg.modules).toEqual([{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }]);
     expect(cfg.storage).toEqual({ provider: 'r2', bucket: 'unself-storage' });
   });
 
@@ -43,7 +43,7 @@ describe('parseUnselfConfigText', () => {
     expect(() => parseUnselfConfigText('{"modules":[{"id":"Bad_ID","source":"npm:x@1.0.0"}]}')).toThrow();
     expect(() => parseUnselfConfigText('{"modules":[{"id":"a","source":"npm:x@1.0.0"}],"storage":{"provider":"dropbox"}}')).toThrow();
     expect(() => parseUnselfConfigText('{"modules":["a"]}')).toThrow(/旧形态/);
-    expect(() => parseUnselfConfigText('{"modules":["a"]}')).toThrow(/npm:@unself\/hello@0.1.0/);
+    expect(() => parseUnselfConfigText('{"modules":["a"]}')).toThrow(/npm:@unself\/hello@\^0.1.0/);
   });
 
   it('空 modules 通过校验（全停用：storage 默认 r2/unself-storage）', () => {
@@ -66,9 +66,9 @@ describe('manifestId', () => {
 describe('modules 对象形态 {id, source}（#245/#77：只收对象）', () => {
   it('对象条目通过校验（官方模块也写 npm 串）', () => {
     const cfg = parseUnselfConfigText(
-      '{"modules":[{"id":"hello","source":"npm:@unself/hello@0.1.0"},{"id":"todo","source":"npm:@acme/unself-todo@1.2.0"},{"id":"sync","source":"github:acme/sync#v0.3.0"}]}',
+      '{"modules":[{"id":"hello","source":"npm:@unself/hello@^0.1.0"},{"id":"todo","source":"npm:@acme/unself-todo@1.2.0"},{"id":"sync","source":"github:acme/sync#v0.3.0"}]}',
     );
-    expect(cfg.modules[0]).toEqual({ id: 'hello', source: 'npm:@unself/hello@0.1.0' });
+    expect(cfg.modules[0]).toEqual({ id: 'hello', source: 'npm:@unself/hello@^0.1.0' });
     expect(cfg.modules[1]).toEqual({ id: 'todo', source: 'npm:@acme/unself-todo@1.2.0' });
     expect(cfg.modules[2]).toEqual({ id: 'sync', source: 'github:acme/sync#v0.3.0' });
   });
@@ -79,15 +79,15 @@ describe('modules 对象形态 {id, source}（#245/#77：只收对象）', () =>
   });
 
   it('normalizeModuleEntries：对象条目归一化为 {id, source}（source 必填）', () => {
-    const cfg = parseUnselfConfigText('{"modules":[{"id":"hello","source":"npm:@unself/hello@0.1.0"},{"id":"todo","source":"file:./app/modules/todo"}]}');
+    const cfg = parseUnselfConfigText('{"modules":[{"id":"hello","source":"npm:@unself/hello@^0.1.0"},{"id":"todo","source":"file:./app/modules/todo"}]}');
     expect(normalizeModuleEntries(cfg.modules)).toEqual([
-      { id: 'hello', source: 'npm:@unself/hello@0.1.0' },
+      { id: 'hello', source: 'npm:@unself/hello@^0.1.0' },
       { id: 'todo', source: 'file:./app/modules/todo' },
     ]);
   });
 
   it('normalizeModuleEntries：重复 id 拒绝', () => {
-    const cfg = parseUnselfConfigText('{"modules":[{"id":"hello","source":"npm:@unself/hello@0.1.0"},{"id":"hello","source":"npm:x@1.0.0"}]}');
+    const cfg = parseUnselfConfigText('{"modules":[{"id":"hello","source":"npm:@unself/hello@^0.1.0"},{"id":"hello","source":"npm:x@1.0.0"}]}');
     expect(() => normalizeModuleEntries(cfg.modules)).toThrow(/重复模块 id/);
   });
 
