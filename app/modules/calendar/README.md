@@ -14,7 +14,7 @@
 
 - `PATCH /api/events/:id`：改字段，必带 `version`；200 回 `{ event, version }`，409 回 `{ error: version_conflict, event, version, actorName }`
 - `GET /api/events/:id`：读详情，软删一律 404。归模块自有：变更流只给 eventId，撞车对比必须靠它取完整日程；后续查组若有详情接口再统一口径。
-- `GET /api/changes?since=`：变更流，`since` 含当毫秒，cursor 只前进，单次上限 200
+- `GET /api/events/changes?since=`：变更流，`since` 含当毫秒，cursor 只前进，单次上限 200
 - `GET /api/health`、`GET /life/export`、`POST /life/purge`：平台约定接口
 
 ## 运行
@@ -22,6 +22,8 @@
 ```bash
 pnpm --filter @unself/calendar dev
 ```
+
+起 worker 跑在 8787，读模块根目录 `.dev.vars` 里的 `CORE_JWKS_JSON` 与 `CORE_ISSUER`（不配则需认证的接口一律 503）。
 
 前端：
 
@@ -33,7 +35,7 @@ pnpm --filter @unself/calendar-frontend dev
 
 本地 D1 不会自动跑迁移，需先执行 `migrations/calendar/0001_events.sql` 并插入测试行。
 
-PATCH 只允许改自己的日程：行上 `organizer_id` 必须等于 token 的 `sub`，否则 403。
+编辑不限创建者：任何登录成员都能改，每次改动写一条变更流水（`actor_id`、`actor_name`、`from/to_version`、`changed_fields`），409 时靠最近一条流水告诉前端是谁改的。
 
 ## 校验与产物
 

@@ -5,8 +5,13 @@ import { isMock } from './mode'
 
 /** 接口客户端：mock 走内存假数据，live 打模块后端，模式由 mode.ts 决定。 */
 
-/** 真接口前缀：默认空串表示跟当前页面同源，/m/calendar 前缀由宿主剥掉。 */
-const API_BASE = import.meta.env.VITE_API_BASE ?? ''
+/** 模块可能被壳挂在同域 /m/<id>/ 下，同域 iframe 里直接请求 /api 会落到 workbench，必须保留挂载前缀。 */
+function apiBase(): string {
+  const override = import.meta.env.VITE_API_BASE
+  if (override) return override
+  const mount = location.pathname.match(/^(\/m\/[^/]+)(?:\/|$)/)?.[1] ?? ''
+  return `${mount}/api`
+}
 
 /** token 提供者：握手完成后由 App 注入，真接口请求时拼 Bearer。mock 模式下不使用。 */
 let getToken: (() => string | null) | null = null
@@ -120,7 +125,7 @@ export async function fetchEvent(id: string): Promise<CalendarEvent> {
     if (!mockEvent || mockEvent.id !== id) throw new ApiError('not_found', 404)
     return { ...mockEvent }
   }
-  const res = await fetch(`${API_BASE}/api/events/${encodeURIComponent(id)}`, {
+  const res = await fetch(`${apiBase()}/events/${encodeURIComponent(id)}`, {
     headers: authHeaders(),
   })
   if (res.status === 401) throw new AuthExpiredError()
@@ -145,7 +150,7 @@ export async function patchEvent(id: string, patch: EventPatch): Promise<Calenda
     mockEvent = next
     return { ...next }
   }
-  const res = await fetch(`${API_BASE}/api/events/${encodeURIComponent(id)}`, {
+  const res = await fetch(`${apiBase()}/events/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json', ...authHeaders() },
     body: JSON.stringify(patch),
@@ -172,7 +177,7 @@ export async function fetchChanges(since: number): Promise<ChangesResult> {
     return { changes: [...rows], cursor }
   }
   const params = new URLSearchParams({ since: String(since) })
-  const res = await fetch(`${API_BASE}/api/events/changes?${params.toString()}`, {
+  const res = await fetch(`${apiBase()}/events/changes?${params.toString()}`, {
     headers: authHeaders(),
   })
   if (res.status === 401) throw new AuthExpiredError()
