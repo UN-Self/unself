@@ -6,7 +6,7 @@ import {
   MAX_TITLE_LENGTH,
   READONLY_FIELDS,
   RESPONSE_STATES,
-  VERSION_FIELD,
+  BASE_VERSION_FIELD,
   rowToEvent,
 } from '../types';
 import type { EventRow } from '../types';
@@ -25,11 +25,11 @@ export interface EventPatch {
   status?: EventStatus;
   responseState?: ResponseState | null;
   rrule?: string | null;
-  version: number;
+  baseVersion: number;
 }
 
 /** API 名 → 数据库列名（校验通过后才转换，列名来自这里而不是用户输入）。 */
-const COLUMN_OF: Record<keyof Omit<EventPatch, 'version'>, string> = {
+const COLUMN_OF: Record<keyof Omit<EventPatch, 'baseVersion'>, string> = {
   title: 'title',
   description: 'description',
   location: 'location',
@@ -81,16 +81,16 @@ export function validatePatch(raw: unknown, base: EventRow): ValidateResult {
   }
 
   // 并发令牌：必填，正整数
-  if (!(VERSION_FIELD in raw)) {
-    return fail('version_required', VERSION_FIELD);
+  if (!(BASE_VERSION_FIELD in raw)) {
+    return fail('baseVersion_required', BASE_VERSION_FIELD);
   }
-  const version = raw[VERSION_FIELD];
-  if (!isInteger(version) || version < 1) {
-    return fail('version_invalid', VERSION_FIELD);
+  const baseVersion = raw[BASE_VERSION_FIELD];
+  if (!isInteger(baseVersion) || baseVersion < 1) {
+    return fail('baseVersion_invalid', BASE_VERSION_FIELD);
   }
 
   const baseEvent = rowToEvent(base);
-  const allowed = new Set<string>([...EDITABLE_FIELDS, VERSION_FIELD]);
+  const allowed = new Set<string>([...EDITABLE_FIELDS, BASE_VERSION_FIELD]);
 
   for (const key of Object.keys(raw)) {
     if (READONLY_FIELDS.includes(key as (typeof READONLY_FIELDS)[number])) {
@@ -101,7 +101,7 @@ export function validatePatch(raw: unknown, base: EventRow): ValidateResult {
     }
   }
 
-  const patch: EventPatch = { version };
+  const patch: EventPatch = { baseVersion };
   const columns: ColumnPatch[] = [];
 
   // title：1-200
@@ -163,7 +163,7 @@ export function validatePatch(raw: unknown, base: EventRow): ValidateResult {
     patch.responseState = value === null ? null : (value as ResponseState);
   }
 
-  // 至少改一个业务字段：只有 version 的请求没有意义，还会白写一条空变更记录
+  // 至少改一个业务字段：只有 baseVersion 的请求没有意义，还会白写一条空变更记录
   const touched = EDITABLE_FIELDS.filter((field) => field in patch);
   if (touched.length === 0) {
     return fail('empty_patch');
@@ -200,7 +200,7 @@ export function validatePatch(raw: unknown, base: EventRow): ValidateResult {
 }
 
 /** API 值 → 列值（allDay 布尔转 0/1，其余原样）。 */
-function toColumnValue(field: keyof Omit<EventPatch, 'version'>, patch: EventPatch): string | number | null {
+function toColumnValue(field: keyof Omit<EventPatch, 'baseVersion'>, patch: EventPatch): string | number | null {
   if (field === 'allDay') {
     return patch.allDay === true ? 1 : 0;
   }

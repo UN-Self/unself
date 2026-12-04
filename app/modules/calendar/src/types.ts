@@ -91,8 +91,8 @@ export const EDITABLE_FIELDS = [
 ] as const;
 export type EditableField = (typeof EDITABLE_FIELDS)[number];
 
-/** 并发令牌字段：请求必须带，但不是可改字段。 */
-export const VERSION_FIELD = 'version';
+/** 并发令牌字段：请求必须带，但不是可改字段。与删除侧同名，语义都是提交时的基准版本。 */
+export const BASE_VERSION_FIELD = 'baseVersion';
 
 /** 只读字段：出现在 PATCH 请求里直接 400。 */
 export const READONLY_FIELDS = [

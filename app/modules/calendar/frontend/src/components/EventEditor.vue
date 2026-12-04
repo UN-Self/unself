@@ -87,7 +87,7 @@ async function onSave(): Promise<void> {
     startAt: draft.startAt,
     endAt: draft.endAt,
     status: draft.status,
-    version: props.event.version,
+    baseVersion: props.event.version,
   }
 
   saving.value = true
