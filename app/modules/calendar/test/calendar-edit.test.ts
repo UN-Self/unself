@@ -192,14 +192,23 @@ describe('PATCH 401 / 503：认证面', () => {
   });
 });
 
-describe('PATCH 403 / 404', () => {
-  it('非组织者 → 403', async () => {
+describe('PATCH 权限 / 404', () => {
+  // #363：非创建者也能改，改动靠流水留痕（actor_id 为实际改动人）
+  it('非组织者 → 200，流水记下实际改动人', async () => {
     const { makeToken } = await mintSetup(env);
-    const token = await makeToken({ sub: 'u_b' });
-    seedEvent(db, { id: 'evt_1', organizerId: 'u_a' });
+    const token = await makeToken({ sub: 'u_b', name: '黄二' });
+    seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
 
     const res = await patchEvent('evt_1', { title: '改', version: 3 }, authHeaders(token));
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(200);
+
+    const changes = db.query<{ actor_id: string; actor_name: string; to_version: number }>(
+      'SELECT actor_id, actor_name, to_version FROM calendar_event_changes',
+    );
+    expect(changes).toHaveLength(1);
+    expect(changes[0]!.actor_id).toBe('u_b');
+    expect(changes[0]!.actor_name).toBe('黄二');
+    expect(changes[0]!.to_version).toBe(4);
   });
 
   it('记录不存在 → 404', async () => {
