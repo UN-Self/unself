@@ -11,7 +11,7 @@ import {
   type CalendarTestDb,
 } from './calendar-test-factory.ts';
 
-/** A-3 路由级集成测试：真路由 + 真 SQLite + 真 JWKS，覆盖 200/400/401/403/404/409 与并发唯一成功。 */
+/** A-3 路由级集成测试：真路由 + 真 SQLite + 真 JWKS，覆盖 200/400/401/404/409 与并发唯一成功。 */
 
 let db: CalendarTestDb;
 let env: Record<string, unknown>;
@@ -47,7 +47,7 @@ describe('PATCH /api/events/:id 正常路径', () => {
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
 
-    const res = await patchEvent('evt_1', { title: '项目周会（改）', version: 3 }, authHeaders(token));
+    const res = await patchEvent('evt_1', { title: '项目周会（改）', baseVersion: 3 }, authHeaders(token));
     expect(res.status).toBe(200);
     const body = (await res.json()) as { event: { title: string; version: number }; version: number };
     expect(body.event.title).toBe('项目周会（改）');
@@ -75,7 +75,7 @@ describe('PATCH /api/events/:id 正常路径', () => {
 
     const res = await patchEvent(
       'evt_1',
-      { startAt: 1_700_100_000_000, endAt: 1_700_104_000_000, timezone: 'Asia/Tokyo', version: 1 },
+      { startAt: 1_700_100_000_000, endAt: 1_700_104_000_000, timezone: 'Asia/Tokyo', baseVersion: 1 },
       authHeaders(token),
     );
     expect(res.status).toBe(200);
@@ -90,7 +90,7 @@ describe('PATCH /api/events/:id 正常路径', () => {
     const token = await makeToken({ sub: 'u_a' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3, title: '周会' });
 
-    const res = await patchEvent('evt_1', { title: '周会', version: 3 }, authHeaders(token));
+    const res = await patchEvent('evt_1', { title: '周会', baseVersion: 3 }, authHeaders(token));
     expect(res.status).toBe(200);
     const body = (await res.json()) as { version: number };
     expect(body.version).toBe(3);
@@ -102,7 +102,7 @@ describe('PATCH /api/events/:id 正常路径', () => {
     const token = await makeToken({ sub: 'u_a' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 5, title: '周会' });
 
-    const res = await patchEvent('evt_1', { title: '周会', version: 3 }, authHeaders(token));
+    const res = await patchEvent('evt_1', { title: '周会', baseVersion: 3 }, authHeaders(token));
     expect(res.status).toBe(409);
     const body = (await res.json()) as {
       error: string;
@@ -118,18 +118,18 @@ describe('PATCH /api/events/:id 正常路径', () => {
 
 describe('PATCH 400：校验拒绝', () => {
   it.each([
-    ['空标题', { title: '   ', version: 3 }, 'title_required', 'title'],
-    ['标题超长', { title: 'x'.repeat(201), version: 3 }, 'title_too_long', 'title'],
-    ['开始不早于结束', { startAt: 1_700_000_000_000, endAt: 1_700_000_000_000, version: 3 }, 'start_must_be_before_end', 'startAt'],
-    ['时区不存在', { timezone: 'Mars/Olympus', version: 3 }, 'timezone_invalid', 'timezone'],
-    ['状态非法', { status: 'done', version: 3 }, 'status_invalid', 'status'],
-    ['只读字段', { id: 'evt_1', version: 3 }, 'readonly_field', 'id'],
-    ['未知字段', { titel: '拼错', version: 3 }, 'unknown_field', 'titel'],
-    ['空补丁', { version: 3 }, 'empty_patch', undefined],
-    ['版本缺失', { title: '改' }, 'version_required', 'version'],
-    ['版本非整数', { title: '改', version: '3' }, 'version_invalid', 'version'],
-    ['allDay 非布尔', { allDay: 1, version: 3 }, 'allDay_must_be_boolean', 'allDay'],
-    ['startAt 非整数', { startAt: 1.5, version: 3 }, 'startAt_must_be_integer_ms', 'startAt'],
+    ['空标题', { title: '   ', baseVersion: 3 }, 'title_required', 'title'],
+    ['标题超长', { title: 'x'.repeat(201), baseVersion: 3 }, 'title_too_long', 'title'],
+    ['开始不早于结束', { startAt: 1_700_000_000_000, endAt: 1_700_000_000_000, baseVersion: 3 }, 'start_must_be_before_end', 'startAt'],
+    ['时区不存在', { timezone: 'Mars/Olympus', baseVersion: 3 }, 'timezone_invalid', 'timezone'],
+    ['状态非法', { status: 'done', baseVersion: 3 }, 'status_invalid', 'status'],
+    ['只读字段', { id: 'evt_1', baseVersion: 3 }, 'readonly_field', 'id'],
+    ['未知字段', { titel: '拼错', baseVersion: 3 }, 'unknown_field', 'titel'],
+    ['空补丁', { baseVersion: 3 }, 'empty_patch', undefined],
+    ['版本缺失', { title: '改' }, 'baseVersion_required', 'baseVersion'],
+    ['版本非整数', { title: '改', baseVersion: '3' }, 'baseVersion_invalid', 'baseVersion'],
+    ['allDay 非布尔', { allDay: 1, baseVersion: 3 }, 'allDay_must_be_boolean', 'allDay'],
+    ['startAt 非整数', { startAt: 1.5, baseVersion: 3 }, 'startAt_must_be_integer_ms', 'startAt'],
   ])('%s → 400', async (_name, body, error, field) => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a' });
@@ -174,7 +174,7 @@ describe('PATCH 401 / 503：认证面', () => {
     ];
     for (const [name, tokenPromise] of cases) {
       const headers = tokenPromise === undefined ? {} : authHeaders(await tokenPromise);
-      const res = await patchEvent('evt_1', { title: '改', version: 3 }, {
+      const res = await patchEvent('evt_1', { title: '改', baseVersion: 3 }, {
         ...headers,
       });
       expect(res.status, name).toBe(401);
@@ -187,7 +187,7 @@ describe('PATCH 401 / 503：认证面', () => {
     const token = await makeToken({ sub: 'u_a' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a' });
 
-    const res = await patchEvent('evt_1', { title: '改', version: 3 }, authHeaders(token));
+    const res = await patchEvent('evt_1', { title: '改', baseVersion: 3 }, authHeaders(token));
     expect(res.status).toBe(503);
   });
 });
@@ -199,7 +199,7 @@ describe('PATCH 权限 / 404', () => {
     const token = await makeToken({ sub: 'u_b', name: '黄二' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
 
-    const res = await patchEvent('evt_1', { title: '改', version: 3 }, authHeaders(token));
+    const res = await patchEvent('evt_1', { title: '改', baseVersion: 3 }, authHeaders(token));
     expect(res.status).toBe(200);
 
     const changes = db.query<{ actor_id: string; actor_name: string; to_version: number }>(
@@ -215,7 +215,7 @@ describe('PATCH 权限 / 404', () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a' });
 
-    const res = await patchEvent('evt_missing', { title: '改', version: 3 }, authHeaders(token));
+    const res = await patchEvent('evt_missing', { title: '改', baseVersion: 3 }, authHeaders(token));
     expect(res.status).toBe(404);
   });
 
@@ -224,7 +224,7 @@ describe('PATCH 权限 / 404', () => {
     const token = await makeToken({ sub: 'u_a' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', deletedAt: 1_700_000_000_500 });
 
-    const res = await patchEvent('evt_1', { title: '改', version: 3 }, authHeaders(token));
+    const res = await patchEvent('evt_1', { title: '改', baseVersion: 3 }, authHeaders(token));
     expect(res.status).toBe(404);
   });
 });
@@ -238,7 +238,7 @@ describe('PATCH 409：版本冲突', () => {
     // 别人先改成 v4
     db.run('UPDATE calendar_events SET version = 4 WHERE id = ?', 'evt_1');
 
-    const res = await patchEvent('evt_1', { title: '我的改法', version: 3 }, authHeaders(token));
+    const res = await patchEvent('evt_1', { title: '我的改法', baseVersion: 3 }, authHeaders(token));
     expect(res.status).toBe(409);
     const body = (await res.json()) as { error: string; event: { version: number }; version: number };
     expect(body.error).toBe('version_conflict');
@@ -256,8 +256,8 @@ describe('PATCH 409：版本冲突', () => {
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
 
     const [resA, resB] = await Promise.all([
-      patchEvent('evt_1', { title: 'A 的标题', version: 3 }, authHeaders(a)),
-      patchEvent('evt_1', { title: 'B 的标题', version: 3 }, authHeaders(b)),
+      patchEvent('evt_1', { title: 'A 的标题', baseVersion: 3 }, authHeaders(a)),
+      patchEvent('evt_1', { title: 'B 的标题', baseVersion: 3 }, authHeaders(b)),
     ]);
     const statuses = [resA.status, resB.status].sort();
     expect(statuses).toEqual([200, 409]);
@@ -278,7 +278,7 @@ describe('认证：CORE_ISSUER 对 iss 的实际校验', () => {
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
     seedEvent(db, { id: 'evt_iss_ok', organizerId: 'u_a', version: 1 });
 
-    const res = await patchEvent('evt_iss_ok', { title: '新标题', version: 1 }, authHeaders(token));
+    const res = await patchEvent('evt_iss_ok', { title: '新标题', baseVersion: 1 }, authHeaders(token));
     expect(res.status).toBe(200);
   });
 
@@ -288,7 +288,7 @@ describe('认证：CORE_ISSUER 对 iss 的实际校验', () => {
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
     seedEvent(db, { id: 'evt_iss_bad', organizerId: 'u_a', version: 1 });
 
-    const res = await patchEvent('evt_iss_bad', { title: '新标题', version: 1 }, authHeaders(token));
+    const res = await patchEvent('evt_iss_bad', { title: '新标题', baseVersion: 1 }, authHeaders(token));
     expect(res.status).toBe(401);
   });
 });
@@ -300,7 +300,7 @@ describe('认证：按装配器注入的实例 id 校验 aud', () => {
     const token = await makeToken({ sub: 'u_a', name: '黄一', aud: 'team-calendar' });
     seedEvent(db, { id: 'evt_aud_ok', organizerId: 'u_a', version: 1 });
 
-    const res = await patchEvent('evt_aud_ok', { title: '新标题', version: 1 }, authHeaders(token));
+    const res = await patchEvent('evt_aud_ok', { title: '新标题', baseVersion: 1 }, authHeaders(token));
     expect(res.status).toBe(200);
   });
 
@@ -310,7 +310,7 @@ describe('认证：按装配器注入的实例 id 校验 aud', () => {
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
     seedEvent(db, { id: 'evt_aud_bad', organizerId: 'u_a', version: 1 });
 
-    const res = await patchEvent('evt_aud_bad', { title: '新标题', version: 1 }, authHeaders(token));
+    const res = await patchEvent('evt_aud_bad', { title: '新标题', baseVersion: 1 }, authHeaders(token));
     expect(res.status).toBe(401);
   });
 
@@ -319,7 +319,7 @@ describe('认证：按装配器注入的实例 id 校验 aud', () => {
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
     seedEvent(db, { id: 'evt_aud_default', organizerId: 'u_a', version: 1 });
 
-    const res = await patchEvent('evt_aud_default', { title: '新标题', version: 1 }, authHeaders(token));
+    const res = await patchEvent('evt_aud_default', { title: '新标题', baseVersion: 1 }, authHeaders(token));
     expect(res.status).toBe(200);
   });
 });
@@ -331,7 +331,7 @@ describe('PATCH 409：带回最近改动人', () => {
     seedEvent(db, { id: 'evt_conf', organizerId: 'u_a', version: 2 });
     seedChange(db, { id: 'ch_1', eventId: 'evt_conf', actorName: '黄二', toVersion: 2, createdAt: 1_700_000_000_500 });
 
-    const res = await patchEvent('evt_conf', { title: '新标题', version: 1 }, authHeaders(token));
+    const res = await patchEvent('evt_conf', { title: '新标题', baseVersion: 1 }, authHeaders(token));
     expect(res.status).toBe(409);
     const body = (await res.json()) as { actorName: string | null };
     expect(body.actorName).toBe('黄二');
@@ -344,7 +344,7 @@ describe('软删口径', () => {
     const token = await makeToken({ sub: 'u_a' });
     seedEvent(db, { id: 'evt_del', organizerId: 'u_a', version: 1, deletedAt: 1_700_000_000_900 });
 
-    const res = await patchEvent('evt_del', { title: '新标题', version: 1 }, authHeaders(token));
+    const res = await patchEvent('evt_del', { title: '新标题', baseVersion: 1 }, authHeaders(token));
     expect(res.status).toBe(404);
   });
 
@@ -364,7 +364,7 @@ describe('变更流水 id', () => {
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
     seedEvent(db, { id: 'evt_rid', organizerId: 'u_a', version: 1 });
 
-    await patchEvent('evt_rid', { title: '新标题', version: 1 }, authHeaders(token));
+    await patchEvent('evt_rid', { title: '新标题', baseVersion: 1 }, authHeaders(token));
     const id = db.first<{ id: string }>('SELECT id FROM calendar_event_changes')?.id ?? '';
     expect(id).toMatch(/^[0-9A-Za-z_-]{21}$/);
   });

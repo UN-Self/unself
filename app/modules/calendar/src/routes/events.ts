@@ -48,7 +48,7 @@ export async function patchEvent(c: Context<AppEnv>): Promise<Response> {  const
 
   // 无字段变化时不写库不写流水；但版本已过期必须报 409，否则前端会把旧视图当成保存成功。
   if (result.changedFields.length === 0) {
-    if (result.patch.version !== row.version) {
+    if (result.patch.baseVersion !== row.version) {
       const latest = (await findEvent(c.env.DB, id)) ?? row;
       return await conflict(c, rowToEvent(latest));
     }
@@ -59,7 +59,7 @@ export async function patchEvent(c: Context<AppEnv>): Promise<Response> {  const
   const changed = await updateEventConditional(
     c.env.DB,
     row.id,
-    result.patch.version,
+    result.patch.baseVersion,
     result.columns,
     now,
   );
