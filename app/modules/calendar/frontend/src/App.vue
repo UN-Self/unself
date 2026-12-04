@@ -104,9 +104,9 @@ function onConflict(payload: {
 async function onRetry(): Promise<void> {
   if (!banner.value?.retry) return
   const { patch, draft } = banner.value.retry
-  const version = banner.value.latest?.version ?? patch.version
+  const baseVersion = banner.value.latest?.version ?? patch.baseVersion
   try {
-    const updated = await patchEvent(EVENT_ID, { ...patch, version })
+    const updated = await patchEvent(EVENT_ID, { ...patch, baseVersion })
     event.value = updated
     banner.value = null
   } catch (err) {

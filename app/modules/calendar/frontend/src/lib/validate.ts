@@ -25,8 +25,8 @@ const ERROR_LABELS: Record<string, string> = {
   title_required: '标题不能为空',
   title_too_long: '标题太长（最多 200 字）',
   title_must_be_string: '标题格式不对',
-  version_required: '版本号缺失，请刷新页面',
-  version_invalid: '版本号无效，请刷新页面',
+  baseVersion_required: '版本号缺失，请刷新页面',
+  baseVersion_invalid: '版本号无效，请刷新页面',
   start_must_be_before_end: '开始时间必须早于结束时间',
   startAt_must_be_integer_ms: '开始时间格式不对',
   endAt_must_be_integer_ms: '结束时间格式不对',
@@ -47,7 +47,7 @@ const FIELD_LABELS: Record<string, string> = {
   endAt: '结束时间',
   status: '状态',
   timezone: '时区',
-  version: '版本号',
+  baseVersion: '版本号',
 }
 
 /** 把后端 400 的 error/field 翻成人话；都不认识就给原始错误码，方便排查。 */

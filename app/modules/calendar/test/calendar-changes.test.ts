@@ -118,7 +118,7 @@ describe('GET /api/events/changes', () => {
       {
         method: 'PATCH',
         headers: { 'content-type': 'application/json', ...authHeaders(token) },
-        body: JSON.stringify({ title: '改一下', version: 1 }),
+        body: JSON.stringify({ title: '改一下', baseVersion: 1 }),
       },
       env,
     );

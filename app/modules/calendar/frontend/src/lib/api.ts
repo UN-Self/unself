@@ -63,7 +63,7 @@ export interface EventPatch {
   startAt?: number
   endAt?: number
   status?: EventStatus
-  version: number
+  baseVersion: number
 }
 
 export interface ChangesResult {
@@ -138,7 +138,7 @@ export async function patchEvent(id: string, patch: EventPatch): Promise<Calenda
   if (isMock()) {
     loadMock()
     if (!mockEvent || mockEvent.id !== id) throw new ApiError('not_found', 404)
-    if (patch.version !== mockEvent.version) {
+    if (patch.baseVersion !== mockEvent.version) {
       throw new VersionConflictError({ ...mockEvent }, mockEvent.version, '同学 A')
     }
     const next: CalendarEvent = {
