@@ -79,6 +79,95 @@ importers:
         specifier: ^4.1.0
         version: 4.5.4
 
+  app/modules/calendar:
+    dependencies:
+      '@unself/sdk':
+        specifier: workspace:*
+        version: link:../../../core/sdk
+      hono:
+        specifier: ^4.10.0
+        version: 4.13.7
+      ical.js:
+        specifier: 2.2.1
+        version: 2.2.1
+      rrule:
+        specifier: ^2.8.1
+        version: 2.8.1
+      timezones-ical-library:
+        specifier: 3.0.0
+        version: 3.0.0
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: ^4.0.0
+        version: 4.20260702.1
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.13.3
+      '@unself/contracts':
+        specifier: workspace:*
+        version: link:../../../core/contracts
+      esbuild:
+        specifier: ^0.28.0
+        version: 0.28.2
+      jose:
+        specifier: ^6.1.0
+        version: 6.2.12
+      tsx:
+        specifier: ^4.20.0
+        version: 4.23.13
+      typescript:
+        specifier: ^5.9.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.0
+        version: 3.2.7(@types/node@24.13.3)(jiti@2.7.0)(jsdom@27.4.0(supports-color@10.2.2))(lightningcss@1.32.0)(supports-color@10.2.2)(tsx@4.23.13)
+
+  app/modules/calendar/frontend:
+    dependencies:
+      '@schedule-x/calendar':
+        specifier: ^4.9.2
+        version: 4.9.2(@preact/signals@2.11.4(preact@10.29.8))(preact@10.29.8)(temporal-polyfill@0.3.2)
+      '@schedule-x/events-service':
+        specifier: ^4.9.2
+        version: 4.9.2
+      '@schedule-x/scroll-controller':
+        specifier: 4.9.2
+        version: 4.9.2(@preact/signals@2.11.4(preact@10.29.8))
+      '@schedule-x/theme-default':
+        specifier: ^4.9.2
+        version: 4.9.2
+      '@schedule-x/vue':
+        specifier: ^4.1.0
+        version: 4.1.0(@schedule-x/calendar@4.9.2(@preact/signals@2.11.4(preact@10.29.8))(preact@10.29.8)(temporal-polyfill@0.3.2))(@schedule-x/date-picker@4.2.0(@preact/signals@2.11.4(preact@10.29.8))(preact@10.29.8))(vue@3.5.42(typescript@5.9.3))
+      '@unself/sdk':
+        specifier: workspace:*
+        version: link:../../../../core/sdk
+      lucide-vue-next:
+        specifier: ^0.544.0
+        version: 0.544.0(vue@3.5.42(typescript@5.9.3))
+      temporal-polyfill:
+        specifier: ^0.3.2
+        version: 0.3.2
+      vue:
+        specifier: ^3.5.0
+        version: 3.5.42(typescript@5.9.3)
+    devDependencies:
+      '@vitejs/plugin-vue':
+        specifier: ^6.0.0
+        version: 6.0.8(vite@7.3.6(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.13))(vue@3.5.42(typescript@5.9.3))
+      typescript:
+        specifier: ^5.9.0
+        version: 5.9.3
+      vite:
+        specifier: ^7.0.0
+        version: 7.3.6(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.13)
+      vitest:
+        specifier: ^3.2.0
+        version: 3.2.7(@types/node@24.13.3)(jiti@2.7.0)(jsdom@27.4.0(supports-color@10.2.2))(lightningcss@1.32.0)(supports-color@10.2.2)(tsx@4.23.13)
+      vue-tsc:
+        specifier: ^3.0.0
+        version: 3.3.11(typescript@5.9.3)
+
   app/modules/chat:
     dependencies:
       '@unself/sdk':
@@ -1265,6 +1354,14 @@ packages:
   '@poppinss/exception@1.2.3':
     resolution: {integrity: sha512-dCED+QRChTVatE9ibtoaxc+WkdzOSjYTKi/+uacHWIsfodVfpsueo3+DKpgU5Px8qXjgmXkSvhXvSCz3fnP9lw==}
 
+  '@preact/signals-core@1.14.5':
+    resolution: {integrity: sha512-vcRv7Ityz5JVmeiVqIluLFzT/PDS/AlhHUpw3/aUWqcVUs6bDGIPXE/6RSC4evBNWYvnniozg5Syfj33al3gkg==}
+
+  '@preact/signals@2.11.4':
+    resolution: {integrity: sha512-Rb+5RPo9gWSaHtzJeauhHxiC8KP/IF2DEPkHPEOGOnuy2wnJzRqyeLRankUCYd6ADqtxS6GnWGv6Ie343d8aYw==}
+    peerDependencies:
+      preact: '>= 10.25.0 || >=11.0.0-0'
+
   '@rolldown/pluginutils@1.0.1':
     resolution: {integrity: sha512-2j9bGt5Jh8hj+vPtgzPtl72j0yRxHAyumoo6TNfAjsLB04UtpSvPbPcDcBMxz7n+9CYB0c1GxQFxYRg2jimqGw==}
 
@@ -1405,6 +1502,37 @@ packages:
     resolution: {integrity: sha512-at8QVep6S3h5Y6gSbdGU06bRY5WJkf6WUduM9YtvYMbYhB1MOFfUgc6kehitQXzOtMSaT70q7f9ydPhpqu821w==}
     cpu: [x64]
     os: [win32]
+
+  '@schedule-x/calendar@4.9.2':
+    resolution: {integrity: sha512-PLWU6D24s4XGCbdbyu9zSyk4FkoBrEwD4el4x2MM2/Rld4ctW5CEGbJM0L+pX8pDNmuhwRUFVEUQl0IJU8n77A==}
+    peerDependencies:
+      '@preact/signals': ^2.0.2
+      preact: ^10.19.2
+      temporal-polyfill: 0.3.2
+
+  '@schedule-x/date-picker@4.2.0':
+    resolution: {integrity: sha512-qgGgG3+MccTCLd2Acw1hGpDWOrlsrFMvG75lScsNi6KHwVIHc2ckKUmV8rhe0ObvbHZqOKM6YQmAJO0lkMyW/w==}
+    peerDependencies:
+      '@preact/signals': ^2.0.2
+      preact: ^10.19.2
+
+  '@schedule-x/events-service@4.9.2':
+    resolution: {integrity: sha512-rYpSAHON9GpvQwamNsnZsaFC00nk5qrsncUdtLlK558DU/lVFZu7LpVQgWQwLlQNjgJ1Eu4jaReZnQwjKDFNzQ==}
+
+  '@schedule-x/scroll-controller@4.9.2':
+    resolution: {integrity: sha512-8Uk4Vpsj45Hr+hCgAkoABl6Rw4voA1lTyXR7bM46IMtLXkN6QTOEzzSFD2Fgtvsu4p2gWKFrpoqyEdnnEJpZmg==}
+    peerDependencies:
+      '@preact/signals': ^2.0.2
+
+  '@schedule-x/theme-default@4.9.2':
+    resolution: {integrity: sha512-upBgC+46I+kYoCgvENMfS7nV7XXdMpd7h5BuJ3l8jc3ycNQnCZBOlCUEAZEw6csQaxOUDSl2FmT9B2DeiIQk2A==}
+
+  '@schedule-x/vue@4.1.0':
+    resolution: {integrity: sha512-PYOkl28cgJVS6RLidbE2cbrS8cns2xxnqjfdmWTUu6AW/UmB5JTcy1g5okeCMTVKAURpcB6rHj+LoXMdhbDhFQ==}
+    peerDependencies:
+      '@schedule-x/calendar': ^3.4.0 || ^4.0.0
+      '@schedule-x/date-picker': 4.2.0
+      vue: ^3
 
   '@sindresorhus/is@7.2.0':
     resolution: {integrity: sha512-P1Cz1dWaFfR4IR+U13mqqiGsLFf1KbayybWwdd2vfctdV6hDpUkgCY0nKOLLTMSoRd/jJNjtbqzf13K8DCCXQw==}
@@ -1974,6 +2102,9 @@ packages:
     resolution: {integrity: sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw==}
     engines: {node: '>= 14'}
 
+  ical.js@2.2.1:
+    resolution: {integrity: sha512-yK/UlPbEs316igb/tjRgbFA8ZV75rCsBJp/hWOatpyaPNlgw0dGDmU+FoicOcwX4xXkeXOkYiOmCqNPFpNPkQg==}
+
   ignore@7.0.9:
     resolution: {integrity: sha512-brTTsvFRt5C1gGHtPst/281UjPD5t9fBqbgoMPlVWy11ZLTPfu7HxK4ZYqO9H7o/yC9rSTCI85EaQ4OoY12qYw==}
     engines: {node: '>= 4'}
@@ -2255,6 +2386,14 @@ packages:
     resolution: {integrity: sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ==}
     engines: {node: '>=0.10.0'}
 
+  preact@10.29.8:
+    resolution: {integrity: sha512-ej2aVZ+vZ8WO7tvlQWRM9N63A0KzF9q4mWJfDUHgYaIofWY9hu74QdnQrjoPMmZi2/nZ5gN0bJCQF49xQqx09Q==}
+    peerDependencies:
+      preact-render-to-string: '>=5'
+    peerDependenciesMeta:
+      preact-render-to-string:
+        optional: true
+
   prosemirror-changeset@2.4.4:
     resolution: {integrity: sha512-Gyuz9jYdrAeA9I7AholyOes9KUmv/lEwsC5O9s5xF5VB3EgTPsXMGUxz4+H1B+wKVPdZbvRcg1Cp3x8qX+8ofA==}
 
@@ -2329,6 +2468,9 @@ packages:
   rope-sequence@1.3.4:
     resolution: {integrity: sha512-UT5EDe2cu2E/6O4igUr5PSFs23nvvukicWHx6GnOPlHAiiYbzNuCRQCuiUdHJQcqKalLKlrYJnjY0ySGsXNQXQ==}
 
+  rrule@2.8.1:
+    resolution: {integrity: sha512-hM3dHSBMeaJ0Ktp7W38BJZ7O1zOgaFEsn41PDk+yHoEtfLV+PoJt9E9xAlZiWgf/iqEqionN0ebHFZIDAp+iGw==}
+
   saxes@6.0.0:
     resolution: {integrity: sha512-xAg7SOnEhrm5zI3puOOKyy1OMcMlIJZYNJY7xLBwSze0UjhPLnWfj2GF2EpT0jmzaJKIWKHLsaSSajf35bcYnA==}
     engines: {node: '>=v12.22.7'}
@@ -2384,6 +2526,15 @@ packages:
   tapable@2.3.3:
     resolution: {integrity: sha512-uxc/zpqFg6x7C8vOE7lh6Lbda8eEL9zmVm/PLeTPBRhh1xCgdWaQ+J1CUieGpIfm2HdtsUpRv+HshiasBMcc6A==}
     engines: {node: '>=6'}
+
+  temporal-polyfill@0.3.2:
+    resolution: {integrity: sha512-TzHthD/heRK947GNiSu3Y5gSPpeUDH34+LESnfsq8bqpFhsB79HFBX8+Z834IVX68P3EUyRPZK5bL/1fh437Eg==}
+
+  temporal-spec@0.3.1:
+    resolution: {integrity: sha512-B4TUhezh9knfSIMwt7RVggApDRJZo73uZdj8AacL2mZ8RP5KtLianh2MXxL06GN9ESYiIsiuoLQhgVfwe55Yhw==}
+
+  timezones-ical-library@3.0.0:
+    resolution: {integrity: sha512-z4pz4GqxS2lFuJadGwGSOhraBtQ277sjvjNpajaIfJb7dkQ3RnO/Ps5M8eLFhyklSMzX7gOVmI9YUs+GPSFPIw==}
 
   tinybench@2.9.0:
     resolution: {integrity: sha512-0+DUvqWMValLmha6lr4kD8iAMK1HzV0/aKnCtWb9v9641TnP/MFb7Pc2bxoxQjTXAErryXVgUOfv2YqNllqGeg==}
@@ -3230,6 +3381,13 @@ snapshots:
 
   '@poppinss/exception@1.2.3': {}
 
+  '@preact/signals-core@1.14.5': {}
+
+  '@preact/signals@2.11.4(preact@10.29.8)':
+    dependencies:
+      '@preact/signals-core': 1.14.5
+      preact: 10.29.8
+
   '@rolldown/pluginutils@1.0.1': {}
 
   '@rollup/rollup-android-arm-eabi@4.63.1':
@@ -3306,6 +3464,31 @@ snapshots:
 
   '@rollup/rollup-win32-x64-msvc@4.63.1':
     optional: true
+
+  '@schedule-x/calendar@4.9.2(@preact/signals@2.11.4(preact@10.29.8))(preact@10.29.8)(temporal-polyfill@0.3.2)':
+    dependencies:
+      '@preact/signals': 2.11.4(preact@10.29.8)
+      preact: 10.29.8
+      temporal-polyfill: 0.3.2
+
+  '@schedule-x/date-picker@4.2.0(@preact/signals@2.11.4(preact@10.29.8))(preact@10.29.8)':
+    dependencies:
+      '@preact/signals': 2.11.4(preact@10.29.8)
+      preact: 10.29.8
+
+  '@schedule-x/events-service@4.9.2': {}
+
+  '@schedule-x/scroll-controller@4.9.2(@preact/signals@2.11.4(preact@10.29.8))':
+    dependencies:
+      '@preact/signals': 2.11.4(preact@10.29.8)
+
+  '@schedule-x/theme-default@4.9.2': {}
+
+  '@schedule-x/vue@4.1.0(@schedule-x/calendar@4.9.2(@preact/signals@2.11.4(preact@10.29.8))(preact@10.29.8)(temporal-polyfill@0.3.2))(@schedule-x/date-picker@4.2.0(@preact/signals@2.11.4(preact@10.29.8))(preact@10.29.8))(vue@3.5.42(typescript@5.9.3))':
+    dependencies:
+      '@schedule-x/calendar': 4.9.2(@preact/signals@2.11.4(preact@10.29.8))(preact@10.29.8)(temporal-polyfill@0.3.2)
+      '@schedule-x/date-picker': 4.2.0(@preact/signals@2.11.4(preact@10.29.8))(preact@10.29.8)
+      vue: 3.5.42(typescript@5.9.3)
 
   '@sindresorhus/is@7.2.0': {}
 
@@ -3973,6 +4156,8 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  ical.js@2.2.1: {}
+
   ignore@7.0.9:
     optional: true
 
@@ -4246,6 +4431,8 @@ snapshots:
     dependencies:
       xtend: 4.0.2
 
+  preact@10.29.8: {}
+
   prosemirror-changeset@2.4.4:
     dependencies:
       prosemirror-transform: 1.12.2
@@ -4384,6 +4571,10 @@ snapshots:
 
   rope-sequence@1.3.4: {}
 
+  rrule@2.8.1:
+    dependencies:
+      tslib: 2.8.1
+
   saxes@6.0.0:
     dependencies:
       xmlchars: 2.2.0
@@ -4453,6 +4644,14 @@ snapshots:
   tailwindcss@4.3.3: {}
 
   tapable@2.3.3: {}
+
+  temporal-polyfill@0.3.2:
+    dependencies:
+      temporal-spec: 0.3.1
+
+  temporal-spec@0.3.1: {}
+
+  timezones-ical-library@3.0.0: {}
 
   tinybench@2.9.0: {}
 
