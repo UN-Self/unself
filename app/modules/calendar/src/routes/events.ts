@@ -5,7 +5,7 @@ import { findEvent, findLatestActorName, insertChange, updateEventConditional } 
 import { validatePatch } from '../events/validate';
 import { rowToEvent } from '../types';
 
-/** PATCH 顺序固定：验 token → 查记录（软删 404）→ 判组织者 → 校验 → 条件更新 → 写流水。先判组织者再校验，否则非组织者能从 400/409 的差别探出字段内容。 */
+/** PATCH 顺序固定：验 token → 查记录（软删 404）→ 校验 → 条件更新 → 写流水。任何登录成员都能改（团队单一日历，#363），改动一律落流水留痕。 */
 
 /** 21 位 URL-safe id，字符集与接口文档的 nanoid 口径一致。 */
 function newChangeId(): string {
@@ -28,9 +28,6 @@ export async function patchEvent(c: Context<AppEnv>): Promise<Response> {  const
   const row = await findEvent(c.env.DB, id);
   if (!row || row.deleted_at !== null) {
     return c.json({ error: 'not_found' }, 404);
-  }
-  if (row.organizer_id !== claims.sub) {
-    return c.json({ error: 'forbidden' }, 403);
   }
 
   let raw: unknown;
