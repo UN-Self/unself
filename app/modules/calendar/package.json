@@ -11,6 +11,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "dev": "wrangler dev",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "node scripts/build.mjs"
@@ -27,10 +28,7 @@
     "jose": "^6.1.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",
-    "vitest": "^3.2.0"
-  },
-  "files": [
-    "dist",
-    "worker.js"
-  ]
+    "vitest": "^3.2.0",
+    "wrangler": "^4.0.0"
+  }
 }

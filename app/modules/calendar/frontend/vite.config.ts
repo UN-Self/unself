@@ -18,6 +18,8 @@ function excludeDevShimFromBuild(): Plugin {
 }
 
 export default defineConfig({
+  // 壳把模块挂在 /m/<id>/ 下，资源必须走相对路径，否则根路径下 404
+  base: './',
   plugins: [vue(), excludeDevShimFromBuild()],
   server: {
     port: 5175,
