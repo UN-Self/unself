@@ -67,7 +67,7 @@ function latestValue(field: string): unknown {
   return (props.latest as unknown as Record<string, unknown>)[field] ?? null
 }
 
-// 只有 409 撞车才有双方完整值；轮询的 changes 只有字段名，不显示对比
+// 只有 409 撞车才有双方完整值；变更流给的 changes 只有字段名，不显示对比
 const showDiff = computed(() => Boolean(props.mine && props.latest && props.fields.length))
 </script>
 

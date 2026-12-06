@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { onMounted, onUnmounted, ref } from 'vue'
+import { ref } from 'vue'
 import type { EventChange } from '../../../src/types'
 import { AuthExpiredError, fetchChanges } from './api'
-
-const POLL_INTERVAL = 3000
 
 /** 其它日程的变更计数：先累计给界面提示，做列表时再改成按需拉取。 */
 const pendingCount = ref(0)
 
-/** 每 3 秒拉变更流，游标推进、按 eventId 去重；切后台暂停切回补拉，自己产生的变更按版本过滤。 */
+/**
+ * 变更流按操作触发拉取：进页面、切回可见、保存后、点刷新各拉一次。
+ * 不设定时器：CF 按请求计费，挂机轮询的账单随页面数线性涨；冲突兜底在 409，正确性不依赖轮询。
+ */
 export function useEventChanges(options: {
   eventId: string
   getVersion: () => number
@@ -17,9 +18,8 @@ export function useEventChanges(options: {
 }) {
   const cursor = ref(0)
   const latestByEvent = new Map<string, number>()
-  let timer: ReturnType<typeof setInterval> | undefined
 
-  async function poll(): Promise<void> {
+  async function refresh(): Promise<void> {
     try {
       const { changes, cursor: next } = await fetchChanges(cursor.value)
       cursor.value = next
@@ -38,38 +38,10 @@ export function useEventChanges(options: {
         options.onHit(change)
       }
     } catch (err) {
-      // 401 交给界面提示，其余错误（网络抖动、5xx）忽略，下一轮再试
+      // 401 交给界面提示，其余错误（网络抖动、5xx）忽略，下次操作再试
       if (err instanceof AuthExpiredError) options.onAuthExpired()
     }
   }
 
-  function start(): void {
-    if (timer !== undefined) return
-    timer = setInterval(() => void poll(), POLL_INTERVAL)
-  }
-
-  function stop(): void {
-    if (timer !== undefined) clearInterval(timer)
-    timer = undefined
-  }
-
-  function onVisibility(): void {
-    if (document.hidden) stop()
-    else {
-      void poll()
-      start()
-    }
-  }
-
-  onMounted(() => {
-    document.addEventListener('visibilitychange', onVisibility)
-    if (!document.hidden) start()
-  })
-
-  onUnmounted(() => {
-    document.removeEventListener('visibilitychange', onVisibility)
-    stop()
-  })
-
-  return { poll, pendingCount }
+  return { refresh, pendingCount }
 }
