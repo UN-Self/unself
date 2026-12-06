@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import EventEditor from './components/EventEditor.vue'
 import RemoteEditBanner from './components/RemoteEditBanner.vue'
 import type { CalendarEvent, EventChange } from '../../src/types'
@@ -31,6 +31,7 @@ const banner = ref<{
   latest: CalendarEvent | null
   retry: { patch: EventPatch; draft: EditableDraft } | null
 } | null>(null)
+const refreshing = ref(false)
 
 // 会话先建、先握手：壳（或 dev-shim）下发 token 后才加载日程
 const session = createCalendarSession()
@@ -49,12 +50,24 @@ async function bootstrap(): Promise<void> {
     }
     handshakeReady.value = true
     await load()
+    // 进入页面即算一次操作：拉一次变更流，后面都靠操作触发
+    await refresh()
   } catch (err) {
     handshakeError.value = err instanceof Error ? err.message : String(err)
   }
 }
 
-onBeforeUnmount(() => session.dispose())
+function onVisibility(): void {
+  // 从别的页面切回来算一次操作；不挂定时器，避免挂机页面白烧请求
+  if (!document.hidden) void refresh()
+}
+
+onMounted(() => document.addEventListener('visibilitychange', onVisibility))
+
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibility)
+  session.dispose()
+})
 
 async function load(): Promise<void> {
   try {
@@ -64,24 +77,34 @@ async function load(): Promise<void> {
     loadError.value = '加载日程失败'
   }
 }
-void bootstrap()
 
 function onRemoteChange(change: EventChange): void {
-  // 轮询提前提示：changes 里没有完整 event，刷新时走 GET；这种横幅不提供重试
+  // 操作触发拉到的变更里没有完整 event，刷新时走 GET；这种横幅不提供重试
   banner.value = { actorName: change.actorName, fields: change.changedFields, latest: null, retry: null }
 }
 
-const { pendingCount } = useEventChanges({
+const { refresh, pendingCount } = useEventChanges({
   eventId: EVENT_ID,
-  // 把当前表单的版本号交给轮询，用来过滤自己刚保存产生的变更
+  // 把当前表单的版本号交给变更流，用来过滤自己刚保存产生的变更
   getVersion: () => event.value?.version ?? 0,
   onHit: onRemoteChange,
   onAuthExpired: () => { authExpired.value = true },
 })
 
+/** 手动刷新：拉一次变更流，按钮是唯一的高频入口 */
+async function onManualRefresh(): Promise<void> {
+  refreshing.value = true
+  await refresh()
+  refreshing.value = false
+}
+
+void bootstrap()
+
 function onSaved(updated: CalendarEvent): void {
   // version 写回本地：下次保存带新的，避免拿新版本配旧 patch
   event.value = updated
+  // 保存也算一次操作：顺带拉一次，能及时发现别人刚改过
+  void refresh()
 }
 
 /** 保存撞到 409：用返回的最新值弹对比横幅，不自动覆盖。 */
@@ -137,7 +160,7 @@ function keepMine(): void {
   banner.value = null
 }
 
-/** 演示按钮：模拟另一个人保存了一条变更，3 秒内触发黄条。 */
+/** 演示按钮：模拟另一个人保存了一条变更，点刷新变更后触发黄条。 */
 function simulateRemote(): void {
   mockSimulateRemoteEdit(['title', 'location'])
 }
@@ -147,6 +170,12 @@ function simulateRemote(): void {
   <main class="page">
     <h1 class="page-title">日历 · 编辑日程</h1>
     <p class="page-note">{{ isMock() ? 'mock 演示：保存走假接口，撞车弹对比横幅。' : '真接口模式：数据读写走模块后端。' }}</p>
+
+    <div class="toolbar">
+      <button type="button" class="refresh" :disabled="refreshing" @click="onManualRefresh">
+        {{ refreshing ? '刷新中…' : '刷新变更' }}
+      </button>
+    </div>
 
     <p v-if="handshakeError" class="msg err">{{ handshakeError }}</p>
     <p v-if="!handshakeReady && !handshakeError" class="msg">正在连接平台…</p>
@@ -186,6 +215,18 @@ function simulateRemote(): void {
 .page-note { font-size: var(--unself-font-size-sm, 13px); color: var(--unself-color-text-secondary, #666); }
 .msg { font-size: var(--unself-font-size-sm, 13px); }
 .err { color: var(--unself-color-danger, #c0392b); }
+.toolbar { display: flex; justify-content: flex-end; }
+.refresh {
+  padding: 6px 12px;
+  font: inherit;
+  font-size: var(--unself-font-size-sm, 13px);
+  border: 1px solid var(--unself-color-border, #ccc);
+  border-radius: var(--unself-radius-md, 8px);
+  background: transparent;
+  color: var(--unself-color-text, #1a1a1a);
+  cursor: pointer;
+}
+.refresh:disabled { opacity: 0.6; cursor: default; }
 .demo-tools { margin-top: 16px; }
 .demo-tools button {
   padding: 6px 12px;

@@ -5,7 +5,7 @@
 ## 目录
 
 - `src/`：worker 入口、认证、路由、事件读写与校验
-- `frontend/`：Vue 前端，含 409 对比横幅与 3 秒轮询提示
+- `frontend/`：Vue 前端，含 409 对比横幅与操作触发式变更提示
 - `test/`：真 SQLite 跑真迁移的路由级集成测试
 - `migrations/calendar/`：D1 迁移
 - `scripts/build.mjs`：打包、校验 manifest

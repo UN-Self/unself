@@ -4,7 +4,7 @@ import { requireAuth, type AppEnv } from '../auth';
 import { listChanges as listChangeRows } from '../events/store';
 import type { EventChange } from '../types';
 
-/** 变更流（A-4）：前端每 3 秒拉一次按 cursor 推进；since 含当毫秒，单次上限 200，重复尾由前端去重（硬约定第 4 条）。 */
+/** 变更流（A-4）：前端按操作触发拉取（进页面、切回可见、保存后、手动刷新），cursor 只前进；since 含当毫秒，单次上限 200，重复尾由前端去重（硬约定第 4 条）。 */
 
 const MAX_CHANGES = 200;
 
