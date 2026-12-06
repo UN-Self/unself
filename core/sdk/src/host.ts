@@ -173,6 +173,12 @@ export interface DialHomeHandle {
   /** 本地 HTTP 服务实际地址（listen 完成后可用）。 */
   addr: () => string | null;
   /**
+   * 实例 id（core 在 connect-manifest 响应下发，契约 modules.md §8「host 负责交给模块」；
+   * 与 jwks 同一次往返）。null = 尚未取到（未拨号 / 建连未成）——模块不得回退默认 id 锁 aud，
+   * 否则部署在非默认实例 id 下每个请求都 401。
+   */
+  moduleId: () => string | null;
+  /**
    * core 签名公钥（JWKS 对象，T0 下发通道；env 显式值优先）。
    * null = 尚未取到（未拨号 / 建连未成 / core 未配签名钥）——需要验签的接口应 503（fail-closed）。
    */
@@ -267,13 +273,17 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
   /** env 显式给的公钥（覆盖建连下发）；无 = null。 */
   const envJwks = process.env.CORE_JWKS_JSON?.trim() || null;
   let jwks: unknown | null = envJwks ? JSON.parse(envJwks) : null;
+  /** 实例 id：core 侧注册时定死，随 connect-manifest 响应下发（无显式 env 覆盖语义）。 */
+  let instanceId: string | null = null;
 
   /**
    * manifest 自报（#349 U8）：ready 后把模块配置清单 POST 给 core（keyHash 定位模块）。
-   * 响应体带 `jwks`（T0：与 { id } 同一次往返，契约 modules.md §8 身份·反连通道）：
-   * 解析成功则更新句柄，模块经 `coreJwks()` 读；失败 / jwks null 不覆盖已有值，
-   * 由模块侧 fail-closed（验签接口 503），下次重连再取。本调用只在带 manifest 时发生；
-   * 无 manifest 模块不走这条路（下发的 jwks 拿不到，回 env / 后续通道）。
+   * 响应体带 `jwks` 与实例 `id`（T0：同一次往返，契约 modules.md §8 身份·反连通道）：
+   * 解析成功则更新句柄，模块经 `coreJwks()` 读公钥、`moduleId()` 读实例 id；
+   * 实例 id 同时写进共享 moduleEnv 的 `MODULE_ID`（与 CF 装配态 installer 注入的 vars 同名同义，
+   * 模块源码两形态同一份：锁 aud / 分存储子域用）；失败 / 字段缺失不覆盖已有值，
+   * 由模块侧 fail-closed（id 缺失不锁 aud，验签接口 503），下次重连再取。本调用只在带 manifest 时发生；
+   * 无 manifest 模块不走这条路（下发的 jwks / id 拿不到，回 env / 后续通道）。
    * 尽力而为：失败 warn 不阻塞隧道、不重试（下次重连再报）；缺省 manifest = 不发任何 HTTP。
    */
   async function reportManifest(hash: string, manifest: unknown): Promise<void> {
@@ -287,11 +297,16 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
         console.warn(`module-sdk: manifest 上报未成功（HTTP ${res.status}），将在下次重连时再报`);
         return;
       }
-      const body = (await res.json().catch(() => null)) as { jwks?: unknown } | null;
+      const body = (await res.json().catch(() => null)) as { id?: unknown; jwks?: unknown } | null;
       // env 显式值优先（契约）：下发值不覆盖；只在拿到新对象且无 env 值时才更新。
       // null / 畸形不清空已有值（换钥看 kid，不设空窗）。
       if (!envJwks && body && typeof body === 'object' && body.jwks && typeof body.jwks === 'object') {
         jwks = body.jwks;
+      }
+      // 实例 id：非空字符串才收（core 定死的注册 id，无 env 覆盖语义）；写共享 env 供业务直读。
+      if (body && typeof body.id === 'string' && body.id.length > 0) {
+        instanceId = body.id;
+        moduleEnv.MODULE_ID = body.id;
       }
     } catch (error) {
       console.warn(`module-sdk: manifest 上报失败，将在下次重连时再报：${error instanceof Error ? error.message : String(error)}`);
@@ -378,6 +393,7 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
       },
       isOnline: () => false,
       addr: () => addrNow,
+      moduleId: () => instanceId,
       coreJwks: () => jwks,
       env: moduleEnv,
     };
@@ -520,6 +536,7 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
     },
     isOnline: () => online,
     addr: () => addrNow,
+    moduleId: () => instanceId,
     coreJwks: () => jwks,
     env: moduleEnv,
   };

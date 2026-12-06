@@ -5,8 +5,16 @@
 // 验签复用 core/sdk/src/verify.ts 的 verifyModuleToken（jose createLocalJWKSet + jwtVerify + 契约解析），不手搓。
 import { verifyModuleToken } from '@unself/sdk';
 
-/** aud 锁定：token 不能跨模块重放（§5.2）。红灯验证即临时改此常量。 */
-export const AUDIENCE = 'chat';
+/**
+ * 实例 id 从 env 读（契约 modules.md §8：模块不得硬编码 id）：
+ * - CF 装配态：chat-provision 生成 vars.MODULE_ID（installer 注入，注册时定死的实例 id）；
+ * - 反连态：sdk/host 握手把 core 下发的 id 写进共享 env 的 MODULE_ID。
+ * 两形态同名同义，模块源码同一份。
+ */
+export function audienceFromEnv(env) {
+  const id = typeof env.MODULE_ID === 'string' ? env.MODULE_ID.trim() : '';
+  return id || null;
+}
 
 /**
  * 验证模块 token（HTTP Bearer / ?token= / WS 续期帧共用唯一收口）。
@@ -23,11 +31,16 @@ export async function verifyAccessToken(env, token) {
   if (!env.CORE_JWKS_JSON) {
     return { ok: false, status: 503, message: 'jwks not provisioned' };
   }
+  // 实例 id 缺失 = 部署不完整（vars 未注入 / 握手未成）：503 fail-closed，不回退默认值。
+  const audience = audienceFromEnv(env);
+  if (!audience) {
+    return { ok: false, status: 503, message: 'module id not provisioned' };
+  }
 
   try {
     const claims = await verifyModuleToken(token, {
       coreJwksJson: env.CORE_JWKS_JSON,
-      audience: AUDIENCE
+      audience
     });
     if (env.CORE_ISSUER && claims.iss !== env.CORE_ISSUER) {
       return { ok: false, status: 401, message: '请先登录' };

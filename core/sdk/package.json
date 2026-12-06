@@ -1,6 +1,6 @@
 {
   "name": "@unself/sdk",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "unself 模块 SDK：模块页/模块 worker 与 core 的握手、token 验签、存储代理与主题契约客户端",
   "license": "AGPL-3.0-only",
   "type": "module",

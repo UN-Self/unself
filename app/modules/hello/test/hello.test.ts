@@ -66,6 +66,7 @@ async function makeToken(overrides: Record<string, unknown> = {}): Promise<strin
 /** 每次测试生成真实 ES256 密钥对；CORE_JWKS_JSON 注入 env（§5.2 B 方案：本地验签，不 stub、不发起任何网络）。 */
 async function envFor(): Promise<{
   CORE_API: Fetcher;
+  MODULE_ID: string;
   CORE_JWKS_JSON: string;
   stub: ReturnType<typeof makeCoreApiStub>;
 }> {
@@ -77,6 +78,7 @@ async function envFor(): Promise<{
   const stub = makeCoreApiStub();
   return {
     CORE_API: stub as unknown as Fetcher,
+    MODULE_ID: 'hello',
     CORE_JWKS_JSON: coreJwksJson,
     stub,
   };
@@ -86,6 +88,17 @@ describe('module-hello（#13 垂直切片载体）', () => {
   it('GET /api/health 保持可用', async () => {
     const res = await app.request('/api/health');
     expect(res.status).toBe(200);
+  });
+
+  it('缺 MODULE_ID（部署不完整，如未注入 vars/未握手）→ 503 且 error=module id not provisioned', async () => {
+    const env = await envFor();
+    const token = await makeToken();
+    const res = await app.request('https://m.example/api/count', {
+      headers: { authorization: `Bearer ${token}` },
+    }, { CORE_API: env.CORE_API, CORE_JWKS_JSON: env.CORE_JWKS_JSON });
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error?: string };
+    expect(body.error).toBe('module id not provisioned');
   });
 
   it('缺 CORE_JWKS_JSON（其余 env 正常）→ 503 且 error=jwks not provisioned', async () => {

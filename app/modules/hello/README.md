@@ -19,6 +19,7 @@ Dockerfile / compose.yml  docker 跑法（镜像 = 包的薄壳）
 |---|---|---|
 | `UNSELF_CORE_URL` | 反连时 | core 可达地址（域名 / 局域网 IP / Tailscale IP，模块能连到即可） |
 | `UNSELF_MODULE_KEY` | 反连时 | 管理台「生成接入码」给出的凭据明文；core 只存哈希 |
+| `MODULE_ID` | 否 | 实例 id（注册时定死）：反连态由 sdk/host 握手自动下发并写入 env（同名，契约 modules.md §8）；CF 装配态由装配器 vars 注入。缺失时需验签的接口 503 |
 | `UNSELF_MODULE_ADDR` | 否 | 本地 HTTP 监听地址，默认 `127.0.0.1:8790` |
 
 宿主只认进程 env、不读 .env 文件；文件加载归调用方（下面 ① 用 `tsx --env-file`，

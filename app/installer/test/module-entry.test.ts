@@ -214,7 +214,7 @@ describe('#269 ③ 来源入口（向导）', () => {
       for (let i = 0; i < 50 && captures.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
       expect(captures).toHaveLength(1);
       expect(captures[0]!.modules).toEqual([
-        { id: 'hello', source: 'npm:@unself/hello@0.1.1' },
+        { id: 'hello', source: 'npm:@unself/hello@0.1.2' },
         { id: 'todo', source: PREVIEW.source },
       ]);
       expect(captures[0]!.yes).toBe(true);
@@ -339,10 +339,10 @@ describe('#269 状态机纯函数', () => {
     const added = addModule(s, { ...PREVIEW, storageAccepts: [...PREVIEW.storageAccepts] }).state;
     // #77：一律对象条目（官方模块写 npm 串，来源模块写原串）
     expect(deployModules(added)).toEqual([
-      { id: 'hello', source: 'npm:@unself/hello@0.1.1' },
+      { id: 'hello', source: 'npm:@unself/hello@0.1.2' },
       { id: 'todo', source: PREVIEW.source },
     ]);
-    expect(deployModules({ ...added, modules: ['hello'] })).toEqual([{ id: 'hello', source: 'npm:@unself/hello@0.1.1' }]);
+    expect(deployModules({ ...added, modules: ['hello'] })).toEqual([{ id: 'hello', source: 'npm:@unself/hello@0.1.2' }]);
   });
 });
 

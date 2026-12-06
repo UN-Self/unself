@@ -5,7 +5,7 @@ id: hello
 route: /m/hello
 runtimes:
   - worker
-version: 0.1.1
+version: 0.1.2
 description: hello world 演示模块（SDK 存储计数器）
 # 门禁词表见 @unself/contracts MODULE_PERMISSIONS；hello 只经 SDK 存储读写
 permissions:

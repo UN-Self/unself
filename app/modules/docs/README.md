@@ -39,6 +39,7 @@ Dockerfile / compose.yml  docker 跑法（镜像 = 包的薄壳，数据落卷 /
 |---|---|---|
 | `UNSELF_CORE_URL` | 反连时 | core 可达地址，模块能连到即可 |
 | `UNSELF_MODULE_KEY` | 反连时 | 管理台「生成接入码」给出的凭据明文；core 只存哈希 |
+| `MODULE_ID` | 否 | 实例 id（注册时定死）：反连态由 sdk/host 握手自动下发并写入 env（同名，契约 modules.md §8）；反连建连前或本地裸跑时缺失，需验签的接口 503 |
 | `CORE_JWKS_JSON` | 否 | core 签名公钥（JWKS JSON），env 显式值优先于建连下发。默认不填：反连建连时随 connect-manifest 响应自动取回（T0 通道，契约 modules.md §8），无需手配；换钥过渡或自建地址形态可用它覆盖下发的值。两路都没有 = 带鉴权的接口一律 503；env 坏值 = 进程起不来 |
 | `DOCS_DB_PATH` | 否 | SQLite 路径，默认 `data/docs.sqlite`（相对包根；compose 卷正好接住） |
 | `UNSELF_MODULE_ADDR` | 否 | 本地监听地址，默认 `127.0.0.1:8790`（sdk/host 认领；compose 跑法已显式覆盖为 `0.0.0.0:8791`，否则端口映射不通） |

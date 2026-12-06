@@ -352,6 +352,34 @@ describe('manifest 自报（#349 U8：模块可配置选项）', () => {
     handle.stop();
   });
 
+  it('connect-manifest 响应下发实例 id：写进 env 的 UNSELF_INSTANCE_ID，handle.moduleId() 可读', async () => {
+    const { handle } = setup({
+      manifest,
+      fetchImpl: async () => okJson({ id: 'calendar-team-a', version: '0.1.0', jwks: { keys: [] } }),
+    });
+    await settle();
+    FakeSocket.instances[0]!.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await settle();
+
+    expect(handle.moduleId()).toBe('calendar-team-a');
+    expect(handle.env.MODULE_ID).toBe('calendar-team-a');
+    handle.stop();
+  });
+
+  it('响应缺 id / 非字符串：不覆盖已有值（保持 null），env 不出现 UNSELF_INSTANCE_ID', async () => {
+    const { handle } = setup({
+      manifest,
+      fetchImpl: async () => okJson({ version: '0.1.0', jwks: { keys: [] } }),
+    });
+    await settle();
+    FakeSocket.instances[0]!.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await settle();
+
+    expect(handle.moduleId()).toBeNull();
+    expect(handle.env.MODULE_ID).toBeUndefined();
+    handle.stop();
+  });
+
   it('上报失败（fetch reject / 500）不炸连接不重试：隧道帧照常处理，重连循环继续', async () => {
     const { handle, fetchCalls } = setup({
       manifest,
