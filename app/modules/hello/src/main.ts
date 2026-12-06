@@ -17,7 +17,10 @@ const manifest = await loadModuleManifest();
 // dist 型包：@unself/sdk 的 types 指向 dist/，工作区 dist/ 已随 W3 同步重建过则 manifest 为
 // 契约字段；未重建环境（如 CI 冷树）下此交叉类型断言只放宽到 unknown，行为不变
 // （对齐 U8 任务书：模块传解析好的对象，sdk 不做 yaml/json 解析）。
-const options = { handler: (request: Request) => app.fetch(request, {}, {} as ExecutionContext), manifest } as StartDialHomeOptions;
+const options = {
+  handler: (request: Request, env: Record<string, unknown>) => app.fetch(request, env, {} as ExecutionContext),
+  manifest,
+} as StartDialHomeOptions;
 const handle = startDialHome(options);
 const addr = handle.addr();
 console.log(`hello 模块已就绪：${addr ? `http://${addr}/` : '（监听中）'}${manifest ? `（manifest v${manifest.version}，config ${manifest.config?.length ?? 0} 项）` : '（无 manifest，不自报）'}`);

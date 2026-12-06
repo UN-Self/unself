@@ -80,7 +80,14 @@ function assertUsableKey(key: unknown, index: number): void {
 }
 
 const manifest = await loadModuleManifest();
-const moduleId = manifest?.id ?? 'docs';
+
+// ---- 实例 id（§8 契约：模块不硬编码 id，注册时定死）----
+// 反连态由 host 握手交付（随 connect-manifest 响应，与公钥同一次往返）；
+// 本地裸跑（不拨号）无下发通道 → 保持 null，请求回 503，不回退 manifest.id（那是默认名不是实例身份）。
+const moduleIdBox: { get: () => string | null; set: (id: string | null) => void } = (() => {
+  let current: string | null = null;
+  return { get: () => current, set: (id: string | null) => { current = id; } };
+})();
 
 // ---- 公钥取值：env 显式值优先（覆盖下发），否则等反连建连后 host 交付（T0）----
 // env 有值：启动现场建验签器，坏值即退（与原口径一致）。
@@ -91,7 +98,9 @@ const envJwks = envJwksText ? (JSON.parse(envJwksText) as unknown) : null;
 // 验签器装在可变引用里：env 显式值启动即装配；否则等反连建连下发后由下方轮询回填。
 // 应用与生命周期拿的是这个盒子的只读视图（getter），回填后新请求立即生效。
 const verifierBox: { get: () => TokenVerifier | null; set: (v: TokenVerifier | null) => void } = (() => {
-  let current = createVerifier(envJwks, moduleId);
+  // env 无 MODULE_ID：先不建验签器（本地裸跑/未握手时 id 未定），等 host 交付 id 后再装配。
+  const envModuleId = process.env.MODULE_ID?.trim() || null;
+  let current = envModuleId ? createVerifier(envJwks, envModuleId) : null;
   if (current !== null) {
     console.log('公钥来源：env CORE_JWKS_JSON（覆盖建连下发）');
   } else {
@@ -117,7 +126,7 @@ console.log(`docs 迁移就绪：新增 ${outcome.applied.length}，已跳过 ${
 // ---- 应用装配：健康检查 + 生命周期 + 业务路由，同一个 Hono ----
 const app = createDocsApp({ verifierSource: verifierBox.get, db: createSqliteExecutor(sqlite) });
 app.route('/', createHealthApp({ version: manifest?.version }));
-app.route('/', createLifeApp({ verifierSource: verifierBox.get, db: createSqliteExecutor(sqlite), moduleId }));
+app.route('/', createLifeApp({ verifierSource: verifierBox.get, db: createSqliteExecutor(sqlite), moduleIdSource: moduleIdBox.get }));
 
 // 页面请求（assets/ 下的静态文件 + 单页回退）先于业务路由；/api/*、/life/* 不被认领，落回 Hono
 const assetsDir = join(PACKAGE_ROOT, 'assets');
@@ -133,18 +142,22 @@ const handler = async (request: Request): Promise<Response> =>
 
 const handle = startDialHome({ handler, manifest } as StartDialHomeOptions);
 
-// T0：反连建连成功后 host 交付公钥（env 显式时 host 内部不会覆盖），装配验签器。
+// T0：反连建连成功后 host 交付公钥与实例 id（同一响应，§8 契约「host 负责交给模块」）。
+// env 显式 MODULE_ID 时 id 启动即定，公钥到位即装配；无 env 则两者都等下发，到位后一并装配。
 // 只轮询到装配成功为止；一直取不到（如只跑本地 HTTP 不拨号）则保持 503 口径。
 void (async () => {
   for (;;) {
-    if (verifierBox.get() !== null) return;
+    const ready = verifierBox.get() !== null && moduleIdBox.get() !== null;
+    if (ready) return;
     const delivered = handle.coreJwks();
-    if (delivered !== null && delivered !== undefined) {
+    const deliveredId = handle.moduleId();
+    if (deliveredId) moduleIdBox.set(deliveredId);
+    if (delivered !== null && delivered !== undefined && moduleIdBox.get() !== null) {
       try {
-        const v = createVerifier(delivered, moduleId);
+        const v = createVerifier(delivered, moduleIdBox.get()!);
         if (v !== null && verifierBox.get() === null) {
           verifierBox.set(v);
-          console.log('公钥来源：反连建连下发（T0）');
+          console.log(`公钥与实例 id 来源：反连建连下发（T0，id=${moduleIdBox.get()}）`);
         }
       } catch (error) {
         console.warn(`建连下发的公钥不可用：${error instanceof Error ? error.message : String(error)}；保持 503，等下次重连`);
@@ -163,7 +176,7 @@ function logReady(): void {
     setImmediate(logReady);
     return;
   }
-  console.log(`docs 模块已就绪：http://${addr}/（${moduleId} v${manifest?.version ?? '?'}，数据落 self）`);
+  console.log(`docs 模块已就绪：http://${addr}/（${moduleIdBox.get() ?? manifest?.id ?? 'docs'} v${manifest?.version ?? '?'}，数据落 self）`);
   if (process.env.UNSELF_CORE_URL && process.env.UNSELF_MODULE_KEY) {
     console.log(`已开始反连 ${process.env.UNSELF_CORE_URL}`);
   } else {

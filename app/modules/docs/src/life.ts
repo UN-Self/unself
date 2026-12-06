@@ -17,8 +17,8 @@ export interface LifeAppOptions {
   verifierSource: TokenVerifierSource;
   /** 文档库（node:sqlite 适配器；结构兼容真实 D1Database）。 */
   db: import('./d1').D1Like;
-  /** 模块 id（manifest.id），进导出包的 moduleId 字段。 */
-  moduleId: string;
+  /** 模块 id 供应器：实例 id（§8 契约，不硬编码）；返回 `null` = 未定（请求 503）。 */
+  moduleIdSource: () => string | null;
 }
 
 const LIFE_ROUTES = [
@@ -36,8 +36,10 @@ export function createLifeApp(options: LifeAppOptions): Hono {
         verifierSource: options.verifierSource,
       });
       if (!auth.ok) return c.json(auth.body, auth.status as import('hono/utils/http-status').ContentfulStatusCode);
+      const moduleId = options.moduleIdSource();
+      if (!moduleId) return c.json({ error: 'module id not provisioned' }, 503);
       if (route.path === '/life/export') {
-        return c.json(await exportAllData(options.db, options.moduleId));
+        return c.json(await exportAllData(options.db, moduleId));
       }
       const purged = await purgeAllData(options.db);
       // 破坏性操作留审计痕迹是刻意定案（审查 D6 定）：sub 是核心内部 id，取前 8 位定位

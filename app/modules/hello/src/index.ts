@@ -19,14 +19,19 @@ import { createCoreApiStorage, verifyModuleToken, type ModuleStorage } from '@un
 export interface Bindings {
   /** core-api worker 的 Service Binding。CF 态才有；npm / docker 走 UNSELF_CORE_URL。 */
   CORE_API?: Fetcher;
+  /** 实例 id（注册时定死）：CF 装配态由 installer vars 注入，反连态由 sdk/host 握手下发（同名）。 */
+  MODULE_ID?: string;
   /** Core 公钥 JWKS 的 JSON 序列化（部署期注入，§5.2 B 方案：模块本地验签，零运行时网络）。 */
   CORE_JWKS_JSON?: string;
   /** Core issuer（可选校验；M0 以 aud 锁定为主）。 */
   CORE_ISSUER?: string;
 }
 
-/** 模块 id：aud 锁定 + SDK 存储子域 + 表前缀三处一致。 */
-const MODULE_ID = 'hello';
+/** 实例 id 从 env 解析（两种形态同名 MODULE_ID）：缺失 = 部署不完整，fail-closed 503，不回退默认值（契约 modules.md §8：模块不得硬编码 id）。 */
+function instanceIdFrom(env: Bindings): string | null {
+  const id = env.MODULE_ID?.trim();
+  return id ? id : null;
+}
 
 /** Service Binding 调用用的占位 origin（host 不参与路由；core-api 按路径匹配，决策 #63）。 */
 const CORE_API_ORIGIN = 'https://core-api.internal';
@@ -296,10 +301,14 @@ async function requireAuth(
   if (!coreJwksJson) {
     return c.json({ error: 'jwks not provisioned', requestId: c.req.header('x-request-id') }, 503);
   }
+  const moduleId = instanceIdFrom(c.env);
+  if (!moduleId) {
+    return c.json({ error: 'module id not provisioned', requestId: c.req.header('x-request-id') }, 503);
+  }
   try {
     const claims = await verifyModuleToken(auth.slice(7), {
       coreJwksJson,
-      audience: MODULE_ID,
+      audience: moduleId,
     });
     c.set('claims', claims);
     return null;
@@ -316,6 +325,10 @@ app.get('/life/export', async (c) => {
   }
   const authError = await requireAuth(c);
   if (authError) return authError;
+  const moduleId = instanceIdFrom(c.env);
+  if (!moduleId) {
+    return c.json({ error: 'module id not provisioned' }, 503);
+  }
   // core 级落点（#248）：模块没有自己的表，导出 = 本模块在 Core API 代理侧的键值行
   // （表名 module_kv 是平台基建表，行已由 core-api 按 aud 收口到本模块子域）。
   const store = storeFor(c);
@@ -325,7 +338,7 @@ app.get('/life/export', async (c) => {
   }
   return c.json({
     version: 1,
-    moduleId: MODULE_ID,
+    moduleId,
     exportedAt: new Date().toISOString(),
     tables: {
       module_kv: { schemaVersion: 1, rows },

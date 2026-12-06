@@ -136,7 +136,7 @@ describe('runNineSteps（平台产物形态：空 rootDir 也能装配出实例�
     // 官方模块是普通 npm 包：注册表快照里的 version 来自本地命中的包
     const hello = fake.state.registry.get('hello');
     expect(hello?.enabled).toBe(1);
-    expect(JSON.parse(hello!.manifest_json).version).toBe('0.1.1');
+    expect(JSON.parse(hello!.manifest_json).version).toBe('0.1.2');
     // 模块 worker 上传（源码形态 → 装配期 esbuild 打包）
     const upload = fake.state.uploads.find((u) => u.worker === 'unself-module-hello');
     expect(upload).toBeDefined();

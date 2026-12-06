@@ -176,6 +176,17 @@ describe('chat 认证面（#217：模块 JWT 验签 + JIT 建档）', () => {
     expect(body.error).toBe('jwks not provisioned');
   });
 
+  it('缺 MODULE_ID（部署不完整）→ 503 module id not provisioned（不回退默认 id，§8 契约）', async () => {
+    const { makeToken } = await mintSetup();
+    delete env.MODULE_ID;
+    const token = await makeToken();
+
+    const res = await app.request('https://chat.example/api/me', { headers: authHeaders(token) });
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe('module id not provisioned');
+  });
+
   it('行被停用（is_disabled=1）后原 token → 401 账号已停用（HTTP 停用语义）', async () => {
     const { makeToken } = await mintSetup();
     const token = await makeToken({ sub: 'u_ban' });

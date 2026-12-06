@@ -94,8 +94,8 @@ describe('#284 npm 本地优先解析（零网络）', () => {
   const REPO_ROOT = findRepoRoot();
 
   it('本地命中：仓库 workspace 符号链接（@unself/hello → app/modules/hello，源码形态）', () => {
-    const hit = resolveLocalNpmPackage({ pkg: '@unself/hello', version: '0.1.1', rootDir: REPO_ROOT });
-    expect(hit).toMatchObject({ version: '0.1.1', form: 'source' });
+    const hit = resolveLocalNpmPackage({ pkg: '@unself/hello', version: '0.1.2', rootDir: REPO_ROOT });
+    expect(hit).toMatchObject({ version: '0.1.2', form: 'source' });
     expect(hit!.dir).toContain(join('node_modules', '@unself', 'hello'));
   });
 

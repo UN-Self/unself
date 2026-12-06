@@ -44,7 +44,7 @@ async function tempDir(tag: string): Promise<string> {
 
 /** 官方模块安装串（与安装器 dependencies 预装版本一致，见 app/installer/package.json）。 */
 const HELLO_SOURCE = 'npm:@unself/hello@^0.1.0';
-const HELLO_VERSION = '0.1.1';
+const HELLO_VERSION = '0.1.2';
 
 /** 写一个「npm 发布形态」包到 <rootDir>/node_modules/<pkg>（包根 manifest.json）。 */
 async function writePackedPackage(input: {

@@ -224,7 +224,7 @@ describe('#245 验收：来源安装 × 装配器路径（runNineSteps）', () =
     // 官方模块也进 lock（决策 #60/#77：写 npm 串，没有 builtin 合成来源）
     const hello = lock.modules.hello!;
     expect(hello.source).toBe('npm:@unself/hello@^0.1.0');
-    expect(hello.version).toBe('0.1.1');
+    expect(hello.version).toBe("0.1.2");
     // 摘要含 todo
     expect(summary.modules.map((m) => m.id)).toContain('todo');
   });
