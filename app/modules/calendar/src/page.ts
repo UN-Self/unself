@@ -148,6 +148,7 @@ export function renderCalendarPage(): string {
       <h1>日程</h1>
       <span class="who" id="who">加载中…</span>
       <span class="spacer"></span>
+      <button class="btn-ghost" id="btn-refresh" type="button">刷新日程</button>
       <button class="btn-primary" id="btn-new" type="button">新增日程</button>
       <p class="status" id="err" role="alert" hidden></p>
     </header>
@@ -273,6 +274,8 @@ export function renderCalendarPage(): string {
     }
 
     async function loadEvents() {
+      var refreshButton = $('btn-refresh');
+      refreshButton.disabled = true;
       try {
         var res = await fetch('api/events', { headers: { authorization: 'Bearer ' + token } });
         if (res.status === 401) { fail('登录已过期，请刷新页面'); return; }
@@ -282,6 +285,8 @@ export function renderCalendarPage(): string {
         $('err').hidden = true;
       } catch (e) {
         fail('网络不可用，请重试');
+      } finally {
+        refreshButton.disabled = false;
       }
     }
 
@@ -510,6 +515,10 @@ export function renderCalendarPage(): string {
 
     $('btn-new').addEventListener('click', function () { openModal(null); });
     $('btn-new-day').addEventListener('click', function () { openModal(state.selected || null); });
+    $('btn-refresh').addEventListener('click', async function () {
+      await loadEvents();
+      renderCalendar();
+    });
     $('btn-cancel').addEventListener('click', closeModal);
     $('form').addEventListener('submit', submitEvent);
     $('cal-prev').addEventListener('click', function () {

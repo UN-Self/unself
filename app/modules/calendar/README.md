@@ -1,18 +1,16 @@
 # @unself/calendar
 
-日历与日程管理模块。同一份业务代码支持 Cloudflare Worker，以及通过 Workbench 反连接入的 Node/Docker 本地运行方式。
+日历与日程管理模块。同一份业务代码支持 Cloudflare Worker，以及通过 Workbench 反连接入的 Node/Docker 本地运行方式。日程写入模块专属 SQL 数据库，不调用 Core `module-api/storage` 或 `module_kv`。
 
 ## 本地运行
 
-先启动本地 Workbench，并在管理台「新增模块 → 反连接入」创建 `calendar`，取得模块 key。
+Node 22+、pnpm 和依赖已安装时，在仓库根目录执行：
 
-```bash
-cp .env.example .env
-# 填写 UNSELF_CORE_URL 与 UNSELF_MODULE_KEY
-pnpm --filter @unself/calendar dev
+```powershell
+npm run dev --prefix app/modules/calendar
 ```
 
-宿主默认监听 `127.0.0.1:8790`（Docker 部署在 `compose.yml` 里显式设 `0.0.0.0:8791` 以打通端口映射），同时主动连接 Workbench。连接成功后即可在模块列表打开 Calendar。
+启动不要求 `.env` 或 Core 在线。宿主监听 `127.0.0.1:8790`，健康检查可访问 `http://127.0.0.1:8790/api/health`。本地数据库自动迁移，默认写到用户目录下的 `.unself/modules/calendar.sqlite`；可用 `UNSELF_MODULE_DB_PATH` 覆盖。配好 `UNSELF_CORE_URL` 和 `UNSELF_MODULE_KEY` 后会额外连接 Workbench；`MODULE_ID` 未设置时本地默认为 `calendar`，部署由装配器注入实例 id。
 
 ## Docker
 
@@ -21,15 +19,14 @@ pnpm --filter @unself/calendar pack --pack-destination app/modules/calendar
 docker compose -f app/modules/calendar/compose.yml up --build
 ```
 
-Dockerfile 会安装刚生成的 `unself-calendar-*.tgz`，运行与本地 Node 模式相同的 `unself-calendar` 入口。
+Dockerfile 安装刚生成的包并运行同一 Node 入口。数据库文件路径应通过 `UNSELF_MODULE_DB_PATH` 映射到持久化卷。
 
 ## 验证
 
 ```bash
-pnpm --filter @unself/calendar test
-pnpm --filter @unself/calendar build
+npm run typecheck --prefix app/modules/calendar
+npm run build --prefix app/modules/calendar
+npm run start --prefix app/modules/calendar
 ```
 
-日程数据使用 Core 的 `module-api/storage` 接口，因此不依赖 Cloudflare R2。
-
-> AI生成
+`npm run start` 需要先构建。页面只在首次打开、点击“刷新日程”或用户保存日程时请求数据；没有定时轮询。其他成员的更改由用户手动刷新后读取。

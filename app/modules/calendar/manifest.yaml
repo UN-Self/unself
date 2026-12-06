@@ -9,9 +9,9 @@ runtimes:
   - node
 version: 0.1.0
 description: 日程管理模块
-permissions:
-  - storage
 storage:
   accepts:
     - core
   preferred: core
+tables:
+  - calendar_events

@@ -1,73 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono, type Context } from 'hono';
 import type { ModuleTokenClaims } from '@unself/contracts';
-import { createCoreApiStorage, verifyModuleToken, type ModuleStorage } from '@unself/sdk';
+import { verifyModuleToken } from '@unself/sdk';
 
 import { renderCalendarPage } from './page';
 
 export interface Bindings {
-  /** core-api worker 的 Service Binding。CF 态才有；Node/Docker 态走 UNSELF_CORE_URL。 */
-  CORE_API?: Fetcher;
+  DB?: D1Database;
+  MODULE_ID?: string;
   /** Core 公钥 JWKS 的 JSON 序列化（部署期注入，§5.2 B 方案：模块本地验签，零运行时网络）。 */
   CORE_JWKS_JSON?: string;
   /** Core issuer（可选校验；M0 以 aud 锁定为主）。 */
   CORE_ISSUER?: string;
+  UNSELF_CORE_URL?: string;
 }
 
-/** 模块 id（manifest.id 默认命名）：aud 锁定 + SDK 存储子域一致。实例 id 由 core 定、部署者
- *  可覆盖（docs/modules.md §8），其下发机制（反连握手响应 { id } 交模块）待 @unself/sdk/host
- *  落地——落地前沿用默认命名（hello/chat 同构）。 */
-const MODULE_ID = 'calendar';
-
-/** Service Binding 调用用的占位 origin（host 不参与路由；core-api 按路径匹配，决策 #63）。 */
-const CORE_API_ORIGIN = 'https://core-api.internal';
-
-/** Node/Docker 反连态的 core 地址；worker 态不设置。 */
-function coreUrlFromEnv(): string {
-  return (process.env.UNSELF_CORE_URL ?? '').replace(/\/+$/, '');
-}
-
-/**
- * 构造 core 级存储客户端（#248 收敛（a)）：token 取当前请求的模块 token（原样转交 core-api 验签），
- * CF 态走 Service Binding；Node/Docker 态走 UNSELF_CORE_URL，数据形状完全一致。
- */
-function storeFor(c: Context<{ Bindings: Bindings; Variables: { claims: ModuleTokenClaims } }>): ModuleStorage {
-  const bearer = bearerFor(c);
-  if (c.env.CORE_API) {
-    return createCoreApiStorage({
-      coreApiOrigin: CORE_API_ORIGIN,
-      getToken: () => bearer,
-      fetchImpl: (url, init) => c.env.CORE_API!.fetch(url, init),
-    });
-  }
-  const coreUrl = coreUrlFromEnv();
-  return createCoreApiStorage({
-    coreApiOrigin: coreUrl,
-    getToken: () => bearer,
-    fetchImpl: (url, init) => {
-      const target = new URL(url);
-      return fetch(`${coreUrl}${target.pathname}${target.search}`, init);
-    },
-  });
-}
-
-function storageReady(c: Context<{ Bindings: Bindings; Variables: { claims: ModuleTokenClaims } }>): boolean {
-  return Boolean(c.env.CORE_API) || coreUrlFromEnv() !== '';
-}
-
-function bearerFor(c: Context<{ Bindings: Bindings; Variables: { claims: ModuleTokenClaims } }>): string {
-  return (c.req.header('authorization') ?? '').slice(7);
-}
-
-/** 事件键列举（业务面只取 event_ 前缀；生命周期面 /life/* 用全量 list，见各路由）。 */
-async function listEventKeys(
-  c: Context<{ Bindings: Bindings; Variables: { claims: ModuleTokenClaims } }>,
-): Promise<string[]> {
-  return storeFor(c).list(EVENT_PREFIX);
-}
-
-/** 事件键前缀：SDK 键为模块子域裸键（core-api 侧落 module_kv(module_id='calendar', key='event_<id>')）。 */
-const EVENT_PREFIX = 'event_';
+const DEFAULT_MODULE_ID = 'calendar';
 
 interface CalendarEvent {
   id: string;
@@ -80,36 +28,34 @@ interface CalendarEvent {
   created_at: string;
 }
 
-async function saveEvent(
-  store: ModuleStorage,
-  event: CalendarEvent,
-): Promise<void> {
-  await store.put(
-    `${EVENT_PREFIX}${event.id}`,
-    JSON.stringify(event),
-  );
+type AppEnvironment = {
+  Bindings: Bindings;
+  Variables: { claims: ModuleTokenClaims; db?: D1Database };
+};
+
+function moduleId(c: Context<AppEnvironment>): string {
+  return c.env?.MODULE_ID || DEFAULT_MODULE_ID;
 }
 
-async function getEvents(
-  c: Context<{ Bindings: Bindings; Variables: { claims: ModuleTokenClaims } }>,
-  store: ModuleStorage,
-): Promise<CalendarEvent[]> {
-  const keys = (await listEventKeys(c)).filter((key) => key.startsWith(EVENT_PREFIX));
-  const events: CalendarEvent[] = [];
+function dbFor(c: Context<AppEnvironment>): D1Database {
+  const db = c.get('db');
+  if (!db) throw new Error('database binding missing');
+  return db;
+}
 
-  for (const key of keys) {
-    const raw = await store.get(key);
-    if (raw) {
-      events.push(JSON.parse(raw) as CalendarEvent);
-    }
+const app = new Hono<AppEnvironment>();
+
+app.use('*', async (c, next) => {
+  const bindingName = `${moduleId(c).toUpperCase().replaceAll('-', '_')}_DB`;
+  const bindings = (c.env ?? {}) as unknown as Record<string, D1Database | undefined>;
+  const db = bindings.DB ?? bindings[bindingName];
+  if (db) {
+    c.set('db', db);
+  } else if (c.req.path !== '/' && c.req.path !== '/api/health') {
+    return c.json({ error: 'database binding missing' }, 503);
   }
-
-  return events.sort(
-    (a, b) => a.start_time.localeCompare(b.start_time),
-  );
-}
-
-const app = new Hono<{ Bindings: Bindings; Variables: { claims: ModuleTokenClaims } }>();
+  await next();
+});
 
 /** 模块页：月历 + 新增日程（本模块前端，见 src/page.ts）。
  *  页面 fetch/import 全用相对路径（不带前导 /）：同一路径制下模块同时挂载在
@@ -117,25 +63,26 @@ const app = new Hono<{ Bindings: Bindings; Variables: { claims: ModuleTokenClaim
  *  CSP（docs/modules.md §8「自托管的模块页必须带 frame-ancestors」）：反连态页面经 core
  *  /m/<id>/ 同源装载，'self' 即壳；直连跨域时壳 origin = core 地址（UNSELF_CORE_URL）。 */
 app.get('/', (c) => {
-  const coreUrl = coreUrlFromEnv();
+  const coreUrl = (c.env?.UNSELF_CORE_URL ?? '').replace(/\/+$/, '');
   const ancestors = coreUrl ? `'self' ${coreUrl}` : "'self'";
   c.header('Content-Security-Policy', `frame-ancestors ${ancestors}`);
   return c.html(renderCalendarPage());
 });
 
-app.get('/api/health', (c) => c.json({ ok: true, service: 'module-calendar' }));
+app.get('/api/health', (c) => c.get('db')
+  ? c.json({ ok: true, service: 'module-calendar' })
+  : c.json({ ok: false, error: 'database binding missing' }, 503));
 app.post('/api/events', async (c) => {
-  if (!storageReady(c)) {
-    return c.json({ error: 'storage binding missing' }, 503);
-  }
-
   const authError = await requireAuth(c);
   if (authError) return authError;
 
-  try {
-    const body = await c.req.json();
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: 'invalid event data' }, 400);
+  }
 
-    const { title, description, location, start_time, end_time } = body;
+  try {
+    const { title, description, location, start_time, end_time } = body as Record<string, unknown>;
 
     if (
       typeof title !== 'string' || !title.trim() ||
@@ -166,26 +113,40 @@ app.post('/api/events', async (c) => {
       created_at: new Date().toISOString(),
     };
 
-    await saveEvent(storeFor(c), event);
+    await dbFor(c).prepare(
+      `INSERT INTO calendar_events
+        (id, title, description, location, start_time, end_time, creator_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      event.id,
+      event.title,
+      event.description ?? '',
+      event.location ?? '',
+      event.start_time,
+      event.end_time,
+      event.creator_id,
+      event.created_at,
+    ).run();
 
     return c.json({ event }, 201);
-  } catch {
+  } catch (error) {
+    console.error('Calendar create event failed:', error instanceof Error ? error.message : String(error));
     return c.json({ error: 'failed to create event' }, 500);
   }
 });
 
 app.get('/api/events', async (c) => {
-  if (!storageReady(c)) {
-    return c.json({ error: 'storage binding missing' }, 503);
-  }
-
   const authError = await requireAuth(c);
   if (authError) return authError;
 
   try {
-    const events = await getEvents(c, storeFor(c));
+    const { results: events } = await dbFor(c).prepare(
+      `SELECT id, title, description, location, start_time, end_time, creator_id, created_at
+         FROM calendar_events
+        ORDER BY start_time ASC, id ASC`,
+    ).all<CalendarEvent>();
     return c.json({ events });
-    } catch (error) {
+  } catch (error) {
     console.error(
       'Calendar get events failed:',
       error instanceof Error ? error.message : String(error),
@@ -200,10 +161,6 @@ app.get('/api/events', async (c) => {
 
 /** 删除指定日历事件 */
 app.delete('/api/events/:id', async (c) => {
-  if (!storageReady(c)) {
-    return c.json({ error: 'storage binding missing' }, 503);
-  }
-
   const authError = await requireAuth(c);
   if (authError) return authError;
 
@@ -214,15 +171,12 @@ app.delete('/api/events/:id', async (c) => {
       return c.json({ error: 'invalid event id' }, 400);
     }
 
-    const store = storeFor(c);
-    const key = `${EVENT_PREFIX}${id}`;
-    const raw = await store.get(key);
-
-    if (!raw) {
+    const result = await dbFor(c).prepare(
+      'DELETE FROM calendar_events WHERE id = ?',
+    ).bind(id).run();
+    if (result.meta.changes === 0) {
       return c.json({ error: 'event not found' }, 404);
     }
-
-    await store.delete(key);
 
     return c.json({ success: true, id });
   } catch (error) {
@@ -236,21 +190,24 @@ app.delete('/api/events/:id', async (c) => {
 
 /** 用请求内 Bearer 做一次性验签（全模块认证唯一收口：本地 JWKS，零运行时网络）。 */
 async function requireAuth(
-  c: Context<{ Bindings: Bindings; Variables: { claims: ModuleTokenClaims } }>,
+  c: Context<AppEnvironment>,
 ): Promise<Response | null> {
   const auth = c.req.header('authorization');
   if (!auth?.startsWith('Bearer ')) {
     return c.json({ error: 'missing bearer token', requestId: c.req.header('x-request-id') }, 401);
   }
-  const coreJwksJson = c.env.CORE_JWKS_JSON ?? (await fetchCoreJwks());
+  const coreJwksJson = c.env.CORE_JWKS_JSON;
   if (!coreJwksJson) {
     return c.json({ error: 'jwks not provisioned', requestId: c.req.header('x-request-id') }, 503);
   }
   try {
     const claims = await verifyModuleToken(auth.slice(7), {
       coreJwksJson,
-      audience: MODULE_ID,
+      audience: moduleId(c),
     });
+    if (c.env.CORE_ISSUER && claims.iss !== c.env.CORE_ISSUER) {
+      return c.json({ error: 'token invalid or expired', requestId: c.req.header('x-request-id') }, 401);
+    }
     c.set('claims', claims);
     return null;
   } catch (error) {
@@ -262,57 +219,29 @@ async function requireAuth(
   }
 }
 
-/** Node/Docker 态从 core 公钥端点取 JWKS；worker 态仍由部署期注入，零运行时网络。 */
-async function fetchCoreJwks(): Promise<string> {
-  const coreUrl = coreUrlFromEnv();
-  if (!coreUrl) return '';
-  try {
-    const res = await fetch(`${coreUrl}/.well-known/jwks.json`);
-    if (!res.ok) return '';
-    return await res.text();
-  } catch {
-    return '';
-  }
-}
-
 /** 生命周期骨架（§5.4 契约；M0 返回契约形状，全量实现随 M1 卸载剧本）。
- * 认证与 /api/events 同规（#45 遗留项②）：storage 缺绑定 503，验签不过 401。 */
+ * 认证与 /api/events 同规（#45 遗留项②）：数据库缺绑定 503，验签不过 401。 */
 app.get('/life/export', async (c) => {
-  if (!storageReady(c)) {
-    return c.json({ error: 'storage binding missing' }, 503);
-  }
   const authError = await requireAuth(c);
   if (authError) return authError;
-  // core 级落点（#248）：模块没有自己的表，导出 = 本模块在 Core API 代理侧的键值行
-  // （表名 module_kv 是平台基建表，行已由 core-api 按 aud 收口到本模块子域）。
-  // 全量键（不止 event_ 前缀）：将来新增的业务键同样导出（评审：只列前缀会漏键）。
-  const store = storeFor(c);
-  const rows: Array<{ key: string; value: string }> = [];
-  for (const key of await store.list()) {
-    rows.push({ key, value: (await store.get(key)) ?? '' });
-  }
+  const { results: rows } = await dbFor(c).prepare(
+    'SELECT id, title, description, location, start_time, end_time, creator_id, created_at FROM calendar_events ORDER BY created_at ASC',
+  ).all<CalendarEvent>();
   return c.json({
     version: 1,
-    moduleId: MODULE_ID,
+    moduleId: moduleId(c),
     exportedAt: new Date().toISOString(),
     tables: {
-      module_kv: { schemaVersion: 1, rows },
+      calendar_events: { schemaVersion: 1, rows },
     },
     files: [],
   });
 });
 
 app.post('/life/purge', async (c) => {
-  if (!storageReady(c)) {
-    return c.json({ error: 'storage binding missing' }, 503);
-  }
   const authError = await requireAuth(c);
   if (authError) return authError;
-  const store = storeFor(c);
-  // 全量键（不止 event_ 前缀）：清除须覆盖模块全部数据（评审：只列前缀会留残留键）。
-  for (const key of await store.list()) {
-    await store.delete(key);
-  }
+  await dbFor(c).prepare('DELETE FROM calendar_events').run();
   return c.json({ ok: true });
 });
 

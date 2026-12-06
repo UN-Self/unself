@@ -3,10 +3,17 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-09-01",
   "compatibility_flags": ["nodejs_compat"],
-  "services": [
+  "d1_databases": [
     {
-      "binding": "CORE_API",
-      "service": "unself-workbench"
+      "binding": "DB",
+      "database_name": "unself-calendar",
+      "database_id": "REPLACE_ME",
+      "migrations_dir": "migrations/calendar"
     }
-  ]
+  ],
+  "vars": {
+    "CORE_JWKS_JSON": "",
+    "CORE_ISSUER": "",
+    "MODULE_ID": "calendar"
+  }
 }

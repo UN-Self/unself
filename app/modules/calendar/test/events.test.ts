@@ -1,5 +1,8 @@
 
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
+import { fileURLToPath, URL } from 'node:url';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SignJWT,
@@ -7,66 +10,18 @@ import {
   exportJWK,
   generateKeyPair,
 } from 'jose';
+import { createSqliteD1 } from '@unself/sdk/host';
 
 import app from '../src/index';
+import type { Bindings } from '../src/index';
+
+type TestEnvironment = Bindings & { DB: NonNullable<Bindings['DB']> };
+const databases: ReturnType<typeof createSqliteD1>[] = [];
 
 afterEach(() => {
+  for (const database of databases.splice(0)) database.close();
   vi.unstubAllGlobals();
-  delete process.env.UNSELF_CORE_URL;
 });
-
-// 模拟 Core API Storage
-function makeCoreApiStub() {
-  const kv = new Map<string, string>();
-
-  const fetch = async (
-    input: RequestInfo | URL,
-    init?: RequestInit,
-  ): Promise<Response> => {
-    const url = new URL(String(input));
-    const method = init?.method ?? 'GET';
-    const body =
-      typeof init?.body === 'string'
-        ? JSON.parse(init.body)
-        : undefined;
-
-    if (url.pathname === '/api/module-api/storage' || url.pathname === '/api/module-api/storage/') {
-      const prefix = url.searchParams.get('prefix') ?? '';
-      return Response.json({
-        keys: [...kv.keys()].filter((item) => item.startsWith(prefix)).sort(),
-      });
-    }
-
-    const match = /^\/api\/module-api\/storage\/(.+)$/.exec(url.pathname);
-
-    if (!match) {
-      return Response.json({ error: 'not found' }, { status: 404 });
-    }
-
-    const key = decodeURIComponent(match[1] ?? '');
-
-    if (method === 'GET') {
-      if (!kv.has(key)) {
-        return Response.json({ error: 'key not found' }, { status: 404 });
-      }
-      return Response.json({ key, value: kv.get(key) });
-    }
-
-    if (method === 'PUT') {
-      kv.set(key, String((body as { value?: unknown })?.value ?? ''));
-      return Response.json({ ok: true });
-    }
-
-    if (method === 'DELETE') {
-      kv.delete(key);
-      return Response.json({ ok: true });
-    }
-
-    return Response.json({ error: 'method not allowed' }, { status: 405 });
-  };
-
-  return { fetch, kv };
-}
 
 let privateKey: CryptoKey;
 let kid: string;
@@ -86,21 +41,25 @@ async function makeToken(
     .sign(privateKey);
 }
 
-async function envFor() {
+async function envFor(): Promise<TestEnvironment> {
   const pair = await generateKeyPair('ES256', { extractable: true });
   privateKey = pair.privateKey;
 
   const publicJwk = await exportJWK(pair.publicKey);
   kid = await calculateJwkThumbprint(publicJwk);
 
-  const stub = makeCoreApiStub();
+  const sqlite = createSqliteD1({ path: ':memory:' });
+  databases.push(sqlite);
+  sqlite.raw.exec(readFileSync(
+    fileURLToPath(new URL('../migrations/calendar/0001_events.sql', import.meta.url)),
+    'utf8',
+  ));
 
   return {
-    CORE_API: stub as unknown as Fetcher,
+    DB: sqlite.db as unknown as NonNullable<Bindings['DB']>,
     CORE_JWKS_JSON: JSON.stringify({
       keys: [{ ...publicJwk, kid, use: 'sig', alg: 'ES256' }],
     }),
-    stub,
   };
 }
 
@@ -148,7 +107,10 @@ describe('module-calendar events API', () => {
     expect(body.event.start_time).toBe('2026-11-16T01:00:00.000Z');
     expect(body.event.end_time).toBe('2026-11-16T02:00:00.000Z');
 
-    expect(env.stub.kv.has(`event_${body.event.id}`)).toBe(true);
+    const stored = await env.DB.prepare('SELECT id FROM calendar_events WHERE id = ?')
+      .bind(body.event.id)
+      .first<{ id: string }>();
+    expect(stored?.id).toBe(body.event.id);
   });
 
   it('缺少 Token 时返回 401', async () => {
@@ -277,19 +239,13 @@ describe('module-calendar events API', () => {
     ]);
   });
 
-  it('Node/Docker 反连态经 UNSELF_CORE_URL 访问 Core API，并保留日程持久化', async () => {
+  it('本地 SQLite D1 绑定持久化日程且不调用 Core KV API', async () => {
     const env = await envFor();
     const token = await makeToken();
-    process.env.UNSELF_CORE_URL = 'https://core.example';
-
     const calls: string[] = [];
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(String(input));
-      calls.push(url.pathname);
-      if (url.pathname === '/.well-known/jwks.json') {
-        return Response.json(JSON.parse(env.CORE_JWKS_JSON));
-      }
-      return env.stub.fetch(url, init);
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return new Response(null, { status: 500 });
     });
 
     const created = await app.request(
@@ -306,19 +262,18 @@ describe('module-calendar events API', () => {
           end_time: '2026-11-16T10:00:00+08:00',
         }),
       },
-      {},
+      env,
     );
     expect(created.status).toBe(201);
 
     const listed = await app.request(
       'https://calendar.internal/api/events',
       { headers: { authorization: `Bearer ${token}` } },
-      {},
+      env,
     );
     expect(listed.status).toBe(200);
     const body = (await listed.json()) as { events: Array<{ title: string }> };
     expect(body.events.map((event) => event.title)).toEqual(['本地容器日程']);
-    expect(calls).toContain('/.well-known/jwks.json');
-    expect(calls).toContain('/api/module-api/storage/');
+    expect(calls).toEqual([]);
   });
 });

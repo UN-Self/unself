@@ -19,6 +19,7 @@ await build({
   format: 'esm',
   platform: 'node',
   target: 'es2022',
+  external: ['ws'],
   legalComments: 'none',
   banner: { js: '#!/usr/bin/env node\n' + SPDX_BANNER },
   logLevel: 'warning',
