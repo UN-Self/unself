@@ -12,6 +12,7 @@
 # 发布路径都在本文件里（npm Trusted Publishing 按 workflow 文件名授权，另开 yml 没有发布权限）：
 #   正式包：只在 main 上打 tag（如 workbench-v0.1.3）触发，dist-tag = latest。
 #           版本形态 <包版本>，tag 必须在 main 上（本 workflow 会校验）。
+#           支持的 tag 前缀见 on.push.tags；镜像 job（docker-publish）对 calendar/docs/hello 自动跟进。
 #   测试包：workflow_dispatch 从任意分支触发，dist-tag = test，**永不**写 latest。
 #           version 留空时自动生成 <包当前版本>-test.<清洗后的分支名>.<短 sha>，
 #           例 0.1.1-test.feat-369-360-entry-mode-and-selfhost.01361fe。
@@ -40,6 +41,7 @@ on:
       - 'docs-v*'
       - 'workbench-v*'
       - 'installer-v*'
+      - 'calendar-v*'
   workflow_dispatch:
     inputs:
       package:
