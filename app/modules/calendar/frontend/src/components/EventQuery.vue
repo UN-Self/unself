@@ -10,7 +10,14 @@ import { isMock } from '../lib/mode'
 import { listMockEvents, type EventOccurrence, type EventQueryParams } from '../lib/query-api'
 import { fromZonedInput } from '../lib/time'
 
-const QUERY_ZONE = 'Asia/Shanghai'
+// 查询窗口按浏览器本地时区计算（评审附加项：不写死上海）；识别不了时回 UTC
+const QUERY_ZONE = (() => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  } catch {
+    return 'UTC'
+  }
+})()
 const today = () => Temporal.Now.plainDateISO(QUERY_ZONE)
 const DEFAULT_START = today().toString()
 const DEFAULT_END = DEFAULT_START
@@ -110,7 +117,7 @@ function queryList(): void {
     clearSelection()
     return
   }
-  // Advance the calendar date before interpreting the next midnight in Shanghai.
+  // Advance the calendar date before interpreting the next midnight in the query zone.
   const nextDay = new Date(endDay)
   nextDay.setUTCDate(nextDay.getUTCDate() + 1)
   const nextMidnight = nextDay.toISOString().split('T')[0] + 'T00:00'
@@ -171,7 +178,7 @@ onMounted(submit)
       <button type="button" @click="navigate(1)">{{ view === 'month' ? '下个月' : '下一周' }}</button>
     </div>
     <form @submit.prevent="submit">
-      <p>查询日期按上海时区计算</p>
+      <p>查询日期按本地时区（{{ QUERY_ZONE }}）计算</p>
       <template v-if="view === 'list'">
         <p><label>开始日期 <input v-model="start" type="date" required /></label></p>
         <p><label>结束日期 <input v-model="end" type="date" required /></label></p>

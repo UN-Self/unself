@@ -17,7 +17,7 @@
 - `GET /api/events/:id`：读详情，软删一律 404。归模块自有：变更流只给 eventId，撞车对比必须靠它取完整日程；后续查组若有详情接口再统一口径。
 - `GET /api/events/changes?since=`：变更流，`since` 含当毫秒，cursor 只前进，单次上限 200
 - `GET /api/events?from=&to=&keyword=`：日程窗口查询（含 RRULE 展开与排序，上限 500 条），详情仍走 `GET /api/events/:id`
-- `POST /api/feed-token`、`DELETE /api/feed-token`：生成和撤销订阅链接；`GET /feed/:token.ics` 输出日历。
+- `POST /api/feed-token`：生成订阅链接，200 回 `{ feedPath, instanceId }`（`instanceId` 取 token 的 aud，可空）；`DELETE /api/feed-token` 撤销；`GET /api/feed/:token.ics` 输出日历（挂 `/api/` 下：装配态非 `/api/` 的 GET 由静态资产层接管）。数据库只存令牌 SHA-256 哈希。
 - `GET /api/health`、`GET /life/export`、`POST /life/purge`：平台约定接口
 
 ## 运行
@@ -86,7 +86,14 @@ MODULE_ID=calendar pnpm --filter @unself/calendar dev
 VITE_USE_MOCK=false pnpm --filter @unself/calendar-frontend dev
 ```
 
-查询样例可使用 `GET /api/events?from=1795622400000&to=1795708800000`（上海时间 2026-11-26）。登录后应查到跨天值班、全天培训、取消的会议和项目会议，已删除日程不出现。
+查询样例可使用 `GET /api/events?from=1795622400000&to=1795708800000`（上海时间 2026-11-26）。登录后应查到跨天值班、全天培训、取消的会议和项目会议，已删除日程不出现。查询页（月/周/列表与关键词）连真接口；下方编辑器仍固定读样例 `demo-1`（样例数据里没有这条，编辑演示请插入该 id 的行）。
+
+## 已知限制
+
+- 订阅令牌不过期；停用成员无法自撤已发出的订阅链接（撤销需要登录态，走 `DELETE /api/feed-token`）。
+- 订阅链接即凭证：拿到链接即拥有该实例全部日程（含软删除之外的所有数据）的读权限，请勿外传；泄露后在页面上「撤销订阅」换新链接，旧链接立即失效。
+- 默认日志级别（info）下，Wrangler 会把每次请求路径（含订阅令牌明文）写进日志；本地启动命令建议带 `--log-level warn`，部署环境按平台日志策略自查。
+- 查询超 500 条返回 400（`too_many_events`）要求缩小范围，是报错不是截断。
 
 ## 校验与产物
 

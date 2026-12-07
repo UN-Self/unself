@@ -1,19 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-<<<<<<< HEAD
 # 模块契约 v1（docs/modules.md §3 字段冻结；决策 #56/#57）
 # 地址不在此声明：壳装载与白名单只读注册表 entry 列
-=======
 # 交付形态含 Dockerfile / compose / 反连入口（main.ts）；
 # Docker 是分发形式不是运行体（容器里跑的仍是 node），故声明 node。
 # 未声明的运行体按契约在安装时直接拒绝（docs/modules.md §3/§4）。
->>>>>>> 44075ac (fix(calendar): per review - host-served SDK assets, CSP frame-ancestors, full-key lifecycle, drop unversioned PUT, token timeout, runtimes+=node (docker 是分发形式非运行体), compose 0.0.0.0:8791, lockfile LF)
 id: calendar
 route: /m/calendar
 runtimes:
   - worker
   - node
 version: 0.1.0
-description: 团队日历（日程编辑与变更流）
+description: 团队日历（日程查询、重复展开与 iCal 订阅）
 # 直连专属 D1，不走 Core API 的 storage 代理，因此不声明 permissions
 storage:
   accepts:

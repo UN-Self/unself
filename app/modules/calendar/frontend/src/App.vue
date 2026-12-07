@@ -14,7 +14,7 @@ import {
   VersionConflictError,
   type EventPatch,
 } from './lib/api'
-import { MODE_LOCKED, isMock, mode } from './lib/mode'
+import { MOCK_FALLBACK_ALLOWED, MODE_LOCKED, isMock, mode } from './lib/mode'
 import { createCalendarSession } from './lib/session'
 import { useEventChanges } from './lib/use-event-changes'
 import { diffEditableFields, type EditableDraft } from './lib/validate'
@@ -43,13 +43,14 @@ setTokenProvider(() => session.getToken())
 
 async function bootstrap(): Promise<void> {
   try {
-    // 没写环境变量时先试握手：成则真接口，壳不在则回落 mock
+    // 没写环境变量时先试握手：成则真接口。dev 壳不在回落 mock 供联调；
+    // 生产不回落（评审 #2），握手失败直接亮错误，不静默换假数据。
     if (!isMock() || MODE_LOCKED === null) {
       try {
         await session.handshake(1500)
         mode.value = 'live'
       } catch (err) {
-        if (MODE_LOCKED === 'live') throw err
+        if (MODE_LOCKED === 'live' || !MOCK_FALLBACK_ALLOWED) throw err
       }
     }
     handshakeReady.value = true

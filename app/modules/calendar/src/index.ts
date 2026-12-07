@@ -29,9 +29,10 @@ app.get('/api/events', listEvents);
 app.get('/api/events/:id', getEvent);
 app.patch('/api/events/:id', patchEvent);
 app.delete('/api/events/:id', deleteEvent);
+// feed 挂 /api/ 下：装配态 wrapper 把非 /api/ 的 GET 交给静态资产层，/feed/… 会被吞（见 routes/feed.ts）
 app.post('/api/feed-token', createFeedToken);
 app.delete('/api/feed-token', deleteFeedToken);
-app.get('/feed/:filename', getFeed);
+app.get('/api/feed/:filename', getFeed);
 
 app.get('/life/export', exportData);
 app.post('/life/purge', purgeData);

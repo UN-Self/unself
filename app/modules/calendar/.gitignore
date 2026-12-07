@@ -1,3 +1,4 @@
 *.tgz
+assets/
 worker.js
 .env

@@ -42,6 +42,21 @@ async function patchEvent(
 }
 
 describe('PATCH /api/events/:id 正常路径', () => {
+  it('设 RRULE（UNTIL=…Z）→ 200：合法 UTC 截止不被拒（评审 #3）', async () => {
+    const { makeToken } = await mintSetup(env);
+    const token = await makeToken({ sub: 'u_a' });
+    seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 1 });
+
+    const res = await patchEvent(
+      'evt_1',
+      { rrule: 'FREQ=WEEKLY;BYDAY=MO;UNTIL=20270101T000000Z', baseVersion: 1 },
+      authHeaders(token),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { event: { rrule: string | null } };
+    expect(body.event.rrule).toBe('FREQ=WEEKLY;BYDAY=MO;UNTIL=20270101T000000Z');
+  });
+
   it('改标题 → 200 且版本 +1、流水记录了 changedFields', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
@@ -130,6 +145,12 @@ describe('PATCH 400：校验拒绝', () => {
     ['版本非整数', { title: '改', baseVersion: '3' }, 'baseVersion_invalid', 'baseVersion'],
     ['allDay 非布尔', { allDay: 1, baseVersion: 3 }, 'allDay_must_be_boolean', 'allDay'],
     ['startAt 非整数', { startAt: 1.5, baseVersion: 3 }, 'startAt_must_be_integer_ms', 'startAt'],
+    // RRULE 校验（评审 #3）：合法 UNTIL=…Z 必须放行，畸形规则拒绝
+    ['rrule 非法频率', { rrule: 'FREQ=EVERY;UNTIL=20270101T000000Z', baseVersion: 3 }, 'rrule_invalid', 'rrule'],
+    ['rrule 未知键', { rrule: 'FREQ=DAILY;FOO=BAR', baseVersion: 3 }, 'rrule_invalid', 'rrule'],
+    ['rrule 展开式 UNTIL', { rrule: 'FREQ=DAILY;UNTIL=2027-01-01T00:00:00Z', baseVersion: 3 }, 'rrule_invalid', 'rrule'],
+    ['rrule 本地时刻 UNTIL（缺 Z）', { rrule: 'FREQ=DAILY;UNTIL=20270101T000000', baseVersion: 3 }, 'rrule_invalid', 'rrule'],
+    ['rrule 非正 COUNT', { rrule: 'FREQ=DAILY;COUNT=0', baseVersion: 3 }, 'rrule_invalid', 'rrule'],
   ])('%s → 400', async (_name, body, error, field) => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a' });
