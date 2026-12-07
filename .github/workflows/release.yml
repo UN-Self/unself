@@ -1,6 +1,6 @@
 # 发布流水线（决策 #79；W5 预期行为清单 E1–E10）
 #
-# 只做四件事：检出 → 装依赖 → 构建 → 推 npm。
+# 只做五件事：检出 → 装依赖 → 构建 → 推 npm；calendar 发包成功后自动构建同版本号 Docker 镜像推 GHCR。
 # **不跑测试套件**：PR 阶段的 CI（.github/workflows/ci.yml）已经跑过。
 #
 # 认证 = npm Trusted Publishing（GitHub Actions OIDC）：仓库里**不存任何 npm token/secret**。
@@ -9,7 +9,7 @@
 # （**必须显式勾选允许直接 `npm publish`**——2026-09-03 之后新建的配置默认只允许 `npm stage publish`）。
 # provenance 由 Trusted Publishing 自动生成，不需要 `--provenance`。
 #
-# 两条发布路径都在本文件里（npm Trusted Publishing 按 workflow 文件名授权，另开 yml 没有发布权限）：
+# 发布路径都在本文件里（npm Trusted Publishing 按 workflow 文件名授权，另开 yml 没有发布权限）：
 #   正式包：只在 main 上打 tag（如 workbench-v0.1.3）触发，dist-tag = latest。
 #           版本形态 <包版本>，tag 必须在 main 上（本 workflow 会校验）。
 #   测试包：workflow_dispatch 从任意分支触发，dist-tag = test，**永不**写 latest。
@@ -17,6 +17,11 @@
 #           例 0.1.1-test.feat-369-360-entry-mode-and-selfhost.01361fe。
 #           支持两档：@unself/workbench；docs 模块（自包含 bundle，运行期无 workspace 依赖，
 #           没有改写旧版本号的坑）。其余包不放（workspace:* 会指向仓库里的旧版本）。
+#
+# 镜像：npm 发包成功后自动构建 Docker 镜像推 GHCR（docker-publish job）。
+#       本期只挂 calendar：镜像 ghcr.io/un-self/unself-calendar，tag = 这次发布的版本号，
+#       由发布 job 原样传递，不重算——镜像 tag 与 npm 包一一对应。
+#       组织包首次推送后默认 private，转 public 要到 GitHub 组织 Packages 设置手动改。
 #
 # 打 tag 前的三条前提：
 #   ① tag 必须在 main 上（本 workflow 会校验）
@@ -55,14 +60,18 @@ on:
 permissions:
   contents: read
   id-token: write # Trusted Publishing 的关键授权（OIDC）
+  packages: write # GHCR 镜像推送授权，用内置 GITHUB_TOKEN，不需要配 secrets
 
 concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  publish:
+  npm-publish:
     runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.rel.outputs.name }}
+      version: ${{ steps.rel.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -231,3 +240,46 @@ jobs:
         env:
           PKG_DIR: ${{ github.workspace }}/${{ steps.rel.outputs.dir }}
           DIST_TAG: ${{ steps.rel.outputs.dist_tag }}
+
+  # npm 发包成功后，用同一个 commit 构建同版本号的 Docker 镜像推 GHCR。
+  # 版本由发布 job 原样传递，不重算——镜像 tag 与 npm 包一一对应；发布失败则不产镜像。
+  docker-publish:
+    needs: npm-publish
+    if: needs.npm-publish.outputs.name == 'calendar'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.24.0 # 与根 package.json 的 packageManager 一致
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: 装依赖并打测试包
+        working-directory: app/modules/calendar
+        env:
+          VERSION: ${{ needs.npm-publish.outputs.version }}
+        run: |
+          pnpm install --frozen-lockfile
+          npm pkg set version="$VERSION" # 先注版本再构建：dist/build-info.json 读的是构建时的 package.json
+          pnpm build
+          pnpm pack --pack-destination . # 产出 unself-calendar-<版本>.tgz，文件名正好匹配 Dockerfile 的 COPY 模式；tgz 里的 private:true 对本地安装无害，不用剥
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 构建并推送
+        working-directory: app/modules/calendar
+        env:
+          VERSION: ${{ needs.npm-publish.outputs.version }}
+        run: |
+          docker build -t ghcr.io/un-self/unself-calendar:"$VERSION" .
+          docker push ghcr.io/un-self/unself-calendar:"$VERSION"
