@@ -18,6 +18,9 @@
 
 FROM node:22-slim
 
+# OCI source 标签让 GHCR 把包自动关联到源码仓库——首推即关联，不再依赖手动配 Actions access。
+LABEL org.opencontainers.image.source=https://github.com/UN-Self/unself
+
 # npm dist-tag 或精确版本号（split 自 release.yml 的分支规则：main tag → latest，其他 → test）。
 ARG UNSELF_VERSION=latest
 

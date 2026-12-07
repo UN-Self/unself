@@ -20,7 +20,9 @@
 #           没有改写旧版本号的坑）；calendar（运行期依赖已上 npm，@unself/sdk@0.3.0）。其余包不放。
 #
 # 镜像：npm 发包成功后自动构建 Docker 镜像推 GHCR（docker-publish job）。
-#       挂钩模块：calendar、docs、hello（运行期依赖都已上 npm，workspace:* 改写指向已发布版本）。
+#       模块挂 calendar、docs、hello（运行期依赖都已上 npm，workspace:* 改写指向已发布版本）；
+#       平台挂 workbench：用的是 docker/Dockerfile（参数化装 npm 包，UNSELF_VERSION=本次发布版本），
+#       不是模块那套 pack-then-install。
 #       镜像 ghcr.io/un-self/<模块名>，tag = 这次发布的版本号，
 #       由发布 job 原样传递，不重算——镜像 tag 与 npm 包一一对应。
 #       组织包首次推送后默认 private，转 public 要到 GitHub 组织 Packages 设置手动改；
@@ -250,7 +252,7 @@ jobs:
   # 版本由发布 job 原样传递，不重算——镜像 tag 与 npm 包一一对应；发布失败则不产镜像。
   docker-publish:
     needs: npm-publish
-    if: needs.npm-publish.outputs.name == 'calendar' || needs.npm-publish.outputs.name == 'docs' || needs.npm-publish.outputs.name == 'hello'
+    if: needs.npm-publish.outputs.name == 'calendar' || needs.npm-publish.outputs.name == 'docs' || needs.npm-publish.outputs.name == 'hello' || needs.npm-publish.outputs.name == 'workbench'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -265,6 +267,7 @@ jobs:
           cache: pnpm
 
       - name: 装依赖并打测试包
+        if: needs.npm-publish.outputs.name != 'workbench'
         working-directory: ${{ needs.npm-publish.outputs.dir }}
         env:
           VERSION: ${{ needs.npm-publish.outputs.version }}
@@ -274,7 +277,25 @@ jobs:
           pnpm build
           pnpm pack --pack-destination . # 产出 unself-<模块>-<版本>.tgz，文件名正好匹配 Dockerfile 的 COPY 模式；tgz 里的 private:true 对本地安装无害，不用剥
 
+      # workbench：npm job 已把包发上 registry，镜像只是参数化装这个包，不需要本仓库的依赖与产物。
       - name: 登录 GHCR
+        if: needs.npm-publish.outputs.name == 'workbench'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 构建并推送（workbench，docker/Dockerfile）
+        if: needs.npm-publish.outputs.name == 'workbench'
+        env:
+          VERSION: ${{ needs.npm-publish.outputs.version }}
+        run: |
+          docker build --build-arg UNSELF_VERSION="$VERSION" -t "ghcr.io/un-self/workbench:$VERSION" .
+          docker push "ghcr.io/un-self/workbench:$VERSION"
+
+      - name: 登录 GHCR
+        if: needs.npm-publish.outputs.name != 'workbench'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -282,6 +303,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: 构建并推送
+        if: needs.npm-publish.outputs.name != 'workbench'
         working-directory: ${{ needs.npm-publish.outputs.dir }}
         env:
           MODULE: ${{ needs.npm-publish.outputs.name }}
