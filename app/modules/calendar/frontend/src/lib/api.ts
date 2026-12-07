@@ -207,7 +207,7 @@ export async function deleteEvent(id: string, baseVersion: number): Promise<Dele
     })
     return { id, version }
   }
-  const res = await fetch(`${API_BASE}/api/events/${encodeURIComponent(id)}`, {
+  const res = await fetch(`${apiBase()}/events/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: { 'content-type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ baseVersion }),
