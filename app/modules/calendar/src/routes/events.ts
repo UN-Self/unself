@@ -150,7 +150,7 @@ export async function deleteEvent(c: Context<AppEnv>): Promise<Response> {
     return await conflict(c, rowToEvent(latest));
   }
 
-  // 删除也要进变更流，否则别人的 3 秒轮询看不到这条已经消失
+  // 删除也要进变更流：别人的前端在下次进页面／切可见／保存／手动刷新时拉流才能看到这条已经消失
   try {
     await insertChange(
       c.env.DB,

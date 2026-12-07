@@ -199,9 +199,6 @@ export function validatePatch(raw: unknown, base: EventRow): ValidateResult {
   return { ok: true, patch, columns, next, changedFields };
 }
 
-/** 删除请求体里的并发令牌字段名（与 PATCH 的 version 分开，避免误当补丁字段）。 */
-export const BASE_VERSION_FIELD = 'baseVersion';
-
 export type DeleteValidateResult =
   | { ok: true; baseVersion: number }
   | { ok: false; error: string; field?: string };
