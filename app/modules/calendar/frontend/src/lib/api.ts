@@ -102,7 +102,6 @@ function loadMock(): void {
     organizerId: 'u1',
     responseState: 'accepted',
     rrule: null,
-    exdates: [],
     status: 'confirmed',
     version: 3,
     createdAt: Date.now(),
@@ -168,11 +167,16 @@ async function requestFeedToken(method: 'POST' | 'DELETE'): Promise<Response> {
 }
 
 export async function generateFeedUrl(): Promise<string> {
-  const { feedPath } = await (await requestFeedToken('POST')).json() as { feedPath?: string }
-  if (!feedPath || !/^feed\/[a-f0-9]{64}\.ics$/.test(feedPath)) {
+  // feedPath 相对模块根（api/feed/<token>.ics）。instanceId（397 新增，可空）是实例元数据
+  // 不是挂载前缀——dev 根挂载、CF /m/<id>/ 前缀挂载各不相同，外链基准一律取页面自己的
+  // 挂载根；instanceId 按「可空、不参与拼 URL」消费，缺字段/为 null 不报错。
+  const body = await (await requestFeedToken('POST')).json() as { feedPath?: string; instanceId?: string | null }
+  const { feedPath } = body
+  if (!feedPath || !/^api\/feed\/[a-f0-9]{64}\.ics$/.test(feedPath)) {
     throw new Error('订阅路径无效')
   }
-  return new URL(feedPath, `${apiBase()}/`).href
+  const mount = location.pathname.match(/^(\/m\/[^/]+)(?:\/|$)/)?.[1] ?? ''
+  return `${location.origin}${mount}/${feedPath}`
 }
 
 export async function revokeFeedUrl(): Promise<void> {

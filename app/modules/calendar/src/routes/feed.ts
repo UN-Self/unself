@@ -5,13 +5,20 @@ import { isFeedTokenValid, replaceFeedToken, revokeFeedToken } from '../feed/tok
 import { listFeedEvents } from '../feed/events';
 import { FeedDataError, serializeFeed } from '../feed/serialize';
 
+/** 前缀含 /api/：装配态模块 wrapper 把非 /api/ 的 GET 全交给静态资产层（review #1 形态），
+ *  /feed/… 会被 ASSETS 404 吞掉；挂 /api/feed/… 才能进 worker。 */
+export const FEED_PATH_PREFIX = 'api/feed';
+
 export async function createFeedToken(c: Context<AppEnv>): Promise<Response> {
   c.header('Cache-Control', 'no-store');
   const blocked = await requireAuth(c);
   if (blocked) return blocked;
   const token = await replaceFeedToken(c.env.DB, c.get('claims').sub);
   // 相对于模块根地址，外部地址由注册表确定，不能由请求 Host 推导。
-  return c.json({ feedPath: `feed/${token}.ics` });
+  // instanceId 可空（397 新约束）：装配态/握手完成 = aud；无实例 id 的部署形态 = null，
+  // 前端拿到 null 退回挂载根拼链接。
+  const instanceId = c.get('claims').aud ?? null;
+  return c.json({ feedPath: `${FEED_PATH_PREFIX}/${token}.ics`, instanceId });
 }
 
 export async function deleteFeedToken(c: Context<AppEnv>): Promise<Response> {
@@ -28,8 +35,21 @@ export async function getFeed(c: Context<AppEnv>): Promise<Response> {
   if (!filename.endsWith('.ics') || !await isFeedTokenValid(c.env.DB, filename.slice(0, -4))) {
     return c.notFound();
   }
+  // 逐条隔离（review 附加项）：一条坏数据只跳过那一条（warn 留痕），不再整份 500。
+  // 序列化仍整份跑一遍：单条预检通过但拼装层（如时区块）出错时照常 500。
+  const rows = await listFeedEvents(c.env.DB);
+  const good: typeof rows = [];
+  for (const row of rows) {
+    try {
+      serializeFeed([row]);
+      good.push(row);
+    } catch (error) {
+      if (!(error instanceof FeedDataError)) throw error;
+      console.warn(`feed: skip invalid event ${row.id}: ${error.message}`);
+    }
+  }
   try {
-    const body = serializeFeed(await listFeedEvents(c.env.DB));
+    const body = serializeFeed(good);
     c.header('Content-Type', 'text/calendar; charset=utf-8');
     return c.body(body);
   } catch (error) {

@@ -12,7 +12,7 @@ function excludeDevShimFromBuild(): Plugin {
   return {
     name: 'unself-exclude-dev-shim',
     closeBundle() {
-      rmSync(join(HERE, '..', 'assets', 'frontend', 'dev-shim.html'), { force: true })
+      rmSync(join(HERE, '..', 'assets', 'dev-shim.html'), { force: true })
     },
   }
 }
@@ -31,7 +31,9 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: '../assets/frontend',
+    // 产物落模块包 assets/ 根（index.html 直下）：装配器只搬 assets/**，wrapper 对
+    // 「/」先取 assets/index.html，404 才回落 Hono 占位页（评审 #1；对齐 chat 先例）
+    outDir: '../assets',
     emptyOutDir: true,
   },
 })

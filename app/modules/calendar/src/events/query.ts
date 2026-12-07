@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { RRule } from 'rrule';
+import { isValidRecurrence } from './validate';
 import { rowToEvent, type CalendarEvent, type EventRow } from '../types';
 
 export interface EventOccurrence {
@@ -47,9 +48,7 @@ export async function queryEvents(db: D1Database, from: number, to: number, keyw
       continue;
     }
     try {
-      const excluded: unknown = JSON.parse(row.exdates);
-      if (!Array.isArray(excluded) || !excluded.every(Number.isSafeInteger)) throw new Error('invalid exdates');
-      if (!/^FREQ=[A-Z]+(?:;[A-Z]+=[A-Z0-9,+-]+)*$/i.test(row.rrule)) throw new Error('invalid rule');
+      if (!isValidRecurrence(row.rrule)) throw new Error('invalid rule');
       const options = RRule.parseString(row.rrule);
       const startClock = localClock(row.start_at, row.timezone);
       const localDuration = localClock(row.end_at, row.timezone) - startClock;
@@ -71,10 +70,8 @@ export async function queryEvents(db: D1Database, from: number, to: number, keyw
         if (localClock(start, row.timezone) !== date.getTime()) return true;
         if (until !== undefined && start > until) return false;
         validCount++;
-        if (!excluded.includes(start)) {
-          const end = row.all_day ? localToUtc(localClock(start, row.timezone) + localDuration, row.timezone) : start + duration;
-          append(start, end);
-        }
+        const end = row.all_day ? localToUtc(localClock(start, row.timezone) + localDuration, row.timezone) : start + duration;
+        append(start, end);
         return options.count == null || validCount < options.count;
       });
     } catch (error) {

@@ -75,11 +75,34 @@ function isInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && Number.isFinite(value);
 }
 
-/** 校验写入规则，使用与查询展开相同的格式和解析器。 */
-function isValidRecurrence(value: string): boolean {
+/** 校验写入规则，使用与查询展开相同的格式和解析器。
+ * 不用 new RRule(parsed) 直接验：不带 dtstart 时 rrule 隐式补「现在」，UNTIL 早于现在会在构造时炸，
+ * 与规则本身合不合法无关——结构字段不带 until/dtstart 单独验，UNTIL 只验 iCal 紧凑格式（RFC 5545：
+ * DATE 或 UTC 时刻）。实测 rrule 2.8.1 放行 UNTIL=…Z，查询/订阅的 UNTIL 分支不再死代码（评审 #3）。 */
+export function isValidRecurrence(value: string): boolean {
   if (!/^FREQ=[A-Z]+(?:;[A-Z]+=[A-Z0-9,+-]+)*$/i.test(value)) return false;
   try {
-    new RRule(RRule.parseString(value));
+    const options = RRule.parseString(value);
+    new RRule({
+      freq: options.freq,
+      interval: options.interval,
+      count: options.count,
+      wkst: options.wkst,
+      byweekday: options.byweekday,
+      bymonth: options.bymonth,
+      bymonthday: options.bymonthday,
+      byyearday: options.byyearday,
+      byweekno: options.byweekno,
+      byhour: options.byhour,
+      byminute: options.byminute,
+      bysecond: options.bysecond,
+      byeaster: options.byeaster,
+    });
+    if (options.count != null && options.count < 1) return false;
+    if (options.until) {
+      const match = /(?:^|;)UNTIL=([^;]+)/i.exec(value);
+      if (!match || !/^\d{8}(T\d{6}Z)?$/.test(match[1]!)) return false;
+    }
     return true;
   } catch {
     return false;

@@ -68,9 +68,6 @@ export function serializeFeed(rows: EventRow[]): string {
         }
         event.addPropertyWithValue('rrule', rule);
       }
-      const exdates: unknown = JSON.parse(row.exdates);
-      if (!Array.isArray(exdates) || !exdates.every(Number.isSafeInteger)) throw new FeedDataError('invalid_exdates');
-      for (const exdate of exdates as number[]) addTime(event, 'exdate', exdate, row.timezone, tzid, row.all_day !== 0);
       calendar.addSubcomponent(event);
     }
     return `${calendar.toString()}\r\n`;
