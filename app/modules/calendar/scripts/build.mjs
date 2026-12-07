@@ -1,13 +1,46 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-/** 打包 src 成 dist/worker.js，并校验 manifest 生成 dist/manifest.json。 */
-import { build } from 'esbuild';
+/** Calendar 发布产物：Node 宿主入口、Worker 入口和 manifest 快照。
+ * SDK 浏览器资产不拷进包（契约 §8「SDK 只有一种用法」）：node 宿主态由 @unself/sdk/host
+ * 自供（serveSdkAssetsFrom 定位包内产物），CF 部署态由装配资产拦截——模块不自带副本。 */
 import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+
+import { join } from 'node:path';
+
+import { build } from 'esbuild';
 
 const SPDX_BANNER = '// SPDX-License-Identifier: AGPL-3.0-only';
 const HERE = fileURLToPath(new URL('..', import.meta.url));
 
+// SDK 未构建时 esbuild 只会报「找不到 @unself/sdk/host」，不指向真正的原因——这里先拦一道。
+if (!existsSync(join(HERE, '..', '..', '..', 'core', 'sdk', 'dist', 'host.js'))) {
+  throw new Error(
+    '@unself/sdk 尚未构建（core/sdk/dist 不存在）。先执行：pnpm --filter @unself/sdk run build',
+  );
+}
+
+// ① node bin：发布形态的宿主入口（Docker/npm 全走它）
+await build({
+  entryPoints: ['src/main.ts'],
+  bundle: true,
+  absWorkingDir: HERE,
+  outfile: 'dist/main.js',
+  format: 'esm',
+  platform: 'node',
+  target: 'es2022',
+  // ws 保持 external：sdk/host 的反连服务端真依赖它，bundle 进 ESM 产物会把 CJS
+  // 内建模块 require（events/zlib/…）一起裹进来，纯 ESM 运行时直接炸；
+  // external 后由安装方的 node_modules 解析（package.json dependencies 已声明）。
+  external: ['ws'],
+  legalComments: 'none',
+  banner: { js: '#!/usr/bin/env node\n' + SPDX_BANNER },
+  logLevel: 'warning',
+});
+chmodSync(join(HERE, 'dist', 'main.js'), 0o755);
+
+// ② worker 入口：CF 装配形态（installer 源码形态也会复用 esbuild 打这份）
 await build({
   entryPoints: ['src/index.ts'],
   bundle: true,
@@ -21,22 +54,26 @@ await build({
   logLevel: 'warning',
 });
 
-console.log('▣ calendar 产物就绪：dist/worker.js（CF 装配入口）');
-
-const require2 = createRequire(import.meta.url);
-// 用 node 直接跑 tsx 的 cli：Windows 上 execFileSync 执行 .mjs 会走可执行文件查找并报 spawn ENOENT
-execFileSync(
-  process.execPath,
+// ③ manifest 副本。@unself/contracts 的入口是无扩展名相对导入，node 原生解析不了，
+// 经 tsx 加载（Windows 上不能直接 spawn .mjs，须经 node 执行）。
+const require = createRequire(import.meta.url);
+const manifestStep = [
+  require.resolve('tsx/cli'),
+  '--eval',
   [
-    require2.resolve('tsx/cli'),
-    '--eval',
-    [
-      "import { readFileSync, writeFileSync } from 'node:fs';",
-      "import { ModuleManifestSchema, manifestFromYamlText } from '@unself/contracts';",
-      "const manifest = ModuleManifestSchema.parse(manifestFromYamlText(readFileSync('manifest.yaml', 'utf8')));",
-      "writeFileSync('dist/manifest.json', JSON.stringify(manifest, null, 2) + '\\n');",
-      "console.log('▣ dist/manifest.json 就绪（manifest.yaml 副本，schema 已校验）');",
-    ].join('\n'),
-  ],
-  { cwd: HERE, stdio: 'inherit' },
-);
+    "import { readFileSync, writeFileSync } from 'node:fs';",
+    "import { ModuleManifestSchema, manifestFromYamlText } from '@unself/contracts';",
+    "const manifest = ModuleManifestSchema.parse(manifestFromYamlText(readFileSync('manifest.yaml', 'utf8')));",
+    "writeFileSync('dist/manifest.json', JSON.stringify(manifest, null, 2) + '\\n');",
+    "console.log('▣ dist/manifest.json 就绪（manifest.yaml 副本，schema 已校验）');",
+  ].join('\n'),
+];
+try {
+  execFileSync(process.execPath, manifestStep, { cwd: HERE, stdio: 'inherit' });
+} catch (error) {
+  // execFileSync 的错误对象不带子进程输出（已走 inherit 打到终端）；只补一句定位再抛。
+  console.error('manifest.json 生成失败：见上方 tsx 输出（清单没过 ModuleManifestSchema）');
+  throw error;
+}
+
+console.log('▣ calendar 产物就绪：dist/main.js、dist/worker.js、dist/manifest.json');

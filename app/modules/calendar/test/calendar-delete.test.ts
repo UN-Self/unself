@@ -17,7 +17,7 @@ let env: Record<string, unknown>;
 
 beforeEach(() => {
   db = createCalendarDb();
-  env = { DB: db.d1, CORE_JWKS_JSON: '', CORE_ISSUER: '' };
+  env = { DB: db.d1, CORE_JWKS_JSON: '', CORE_ISSUER: '', MODULE_ID: 'calendar' };
 });
 
 afterEach(() => {
@@ -39,6 +39,27 @@ async function deleteEvent(
     env,
   );
 }
+
+/** 实例 id fail-closed：部署不完整（未注入）时带 token 的请求 503，不验签不回退默认名。 */
+describe('DELETE 认证：缺 MODULE_ID → 503 module id not provisioned', () => {
+  it('没注 MODULE_ID → 503，事件未被动过', async () => {
+    const { makeToken } = await mintSetup(env);
+    delete env.MODULE_ID;
+    const token = await makeToken({ sub: 'u_a', name: '黄一' });
+    seedEvent(db, { id: 'evt_uncfg_del', organizerId: 'u_a', version: 2 });
+
+    const res = await deleteEvent('evt_uncfg_del', { baseVersion: 2 }, authHeaders(token));
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe('module id not provisioned');
+    // 事件原样（没被当成 404/403 路径处理，更没被删）
+    const row = db.first<{ deleted_at: number | null }>(
+      'SELECT deleted_at FROM calendar_events WHERE id = ?',
+      'evt_uncfg_del',
+    );
+    expect(row?.deleted_at).toBeNull();
+  });
+});
 
 describe('DELETE /api/events/:id 正常路径', () => {
   it('创建者带当前版本删除 → 200，主表软删且版本 +1', async () => {

@@ -18,7 +18,7 @@ let env: Record<string, unknown>;
 
 beforeEach(() => {
   db = createCalendarDb();
-  env = { DB: db.d1, CORE_JWKS_JSON: '', CORE_ISSUER: '' };
+  env = { DB: db.d1, CORE_JWKS_JSON: '', CORE_ISSUER: '', MODULE_ID: 'calendar' };
 });
 
 afterEach(() => {
@@ -314,13 +314,27 @@ describe('认证：按装配器注入的实例 id 校验 aud', () => {
     expect(res.status).toBe(401);
   });
 
-  it('没注 MODULE_ID 时回落 manifest.id，aud=calendar → 200', async () => {
+  it('没注 MODULE_ID（部署不完整）→ 503 module id not provisioned，不回退 manifest.id', async () => {
     const { makeToken } = await mintSetup(env);
+    // aud=calendar（manifest.id）；fail-closed 后没有注入就没有实例身份，token 再合法也不验
+    delete env.MODULE_ID;
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
-    seedEvent(db, { id: 'evt_aud_default', organizerId: 'u_a', version: 1 });
+    seedEvent(db, { id: 'evt_aud_uncfg', organizerId: 'u_a', version: 1 });
 
-    const res = await patchEvent('evt_aud_default', { title: '新标题', baseVersion: 1 }, authHeaders(token));
-    expect(res.status).toBe(200);
+    const res = await patchEvent('evt_aud_uncfg', { title: '新标题', baseVersion: 1 }, authHeaders(token));
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe('module id not provisioned');
+  });
+
+  it('MODULE_ID 是空白串视同未注入 → 503（token aud 与空白后的名字一致也不行）', async () => {
+    const { makeToken } = await mintSetup(env);
+    env.MODULE_ID = '   ';
+    const token = await makeToken({ sub: 'u_a', name: '黄一' });
+    seedEvent(db, { id: 'evt_aud_blank', organizerId: 'u_a', version: 1 });
+
+    const res = await patchEvent('evt_aud_blank', { title: '新标题', baseVersion: 1 }, authHeaders(token));
+    expect(res.status).toBe(503);
   });
 });
 
