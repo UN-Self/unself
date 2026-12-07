@@ -4,8 +4,8 @@ import type { ModuleTokenClaims } from '@unself/contracts';
 import { verifyModuleToken } from '@unself/sdk';
 
 /** 实例 id 从 env 解析（两种形态同名 MODULE_ID）：缺失 = 部署不完整，fail-closed 503，不回退 manifest.id/默认名（契约 modules.md §8：模块不得硬编码 id）。 */
-export function instanceIdFrom(env: Bindings): string | null {
-  const id = env.MODULE_ID?.trim();
+export function instanceIdFrom(env: Bindings | undefined): string | null {
+  const id = env?.MODULE_ID?.trim();
   return id ? id : null;
 }
 

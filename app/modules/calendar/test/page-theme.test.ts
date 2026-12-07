@@ -32,8 +32,8 @@ describe('module-calendar 模块页主题（§6.5）', () => {
     expect(used).toEqual(
       expect.arrayContaining([
         '--unself-space-6',
-        '--unself-radius-md',
-        '--unself-font-size-base',
+        '--unself-radius-lg',
+        '--unself-font-size-lg',
       ]),
     );
 
