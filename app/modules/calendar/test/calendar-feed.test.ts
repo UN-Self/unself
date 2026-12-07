@@ -10,7 +10,7 @@ import {
   type CalendarTestDb,
 } from './calendar-test-factory.ts';
 
-/** iCal 订阅路由级用例：令牌签发/替换/撤销/鉴权、instanceId 来自 aud、坏数据单条跳过。 */
+/** iCal 订阅路由级用例：令牌签发/替换/撤销/鉴权、坏数据单条跳过。 */
 
 let db: CalendarTestDb;
 let env: Record<string, unknown>;
@@ -24,12 +24,12 @@ afterEach(() => {
   db.close();
 });
 
-async function createToken(): Promise<{ feedPath: string; instanceId: string | null }> {
+async function createToken(): Promise<{ feedPath: string }> {
   const { makeToken } = await mintSetup(env);
   const jwt = await makeToken({ sub: 'u_a', aud: env.MODULE_ID });
   const res = await app.request('https://calendar.example/api/feed-token', { method: 'POST', headers: authHeaders(jwt) }, env);
   expect(res.status).toBe(200);
-  return (await res.json()) as { feedPath: string; instanceId: string | null };
+  return (await res.json()) as { feedPath: string };
 }
 
 function feedTokenOf(feedPath: string): string {
@@ -37,11 +37,10 @@ function feedTokenOf(feedPath: string): string {
 }
 
 describe('POST /api/feed-token', () => {
-  it('生成 → feedPath + instanceId（= aud 实例 id，397 新字段）', async () => {
+  it('生成 → feedPath 指向订阅地址，库中只存令牌哈希', async () => {
     env.MODULE_ID = 'cal-prod-1';
-    const { feedPath, instanceId } = await createToken();
+    const { feedPath } = await createToken();
     expect(feedPath).toMatch(/^api\/feed\/[a-f0-9]{64}\.ics$/);
-    expect(instanceId).toBe('cal-prod-1');
     // 数据库只存哈希，不存明文（已知限制：链接即凭证，泄露即订阅权）
     const rows = db.query<{ token_hash: string }>('SELECT token_hash FROM calendar_feed_tokens');
     expect(rows).toHaveLength(1);

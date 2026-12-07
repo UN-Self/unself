@@ -15,10 +15,7 @@ export async function createFeedToken(c: Context<AppEnv>): Promise<Response> {
   if (blocked) return blocked;
   const token = await replaceFeedToken(c.env.DB, c.get('claims').sub);
   // 相对于模块根地址，外部地址由注册表确定，不能由请求 Host 推导。
-  // instanceId 可空（397 新约束）：装配态/握手完成 = aud；无实例 id 的部署形态 = null，
-  // 前端拿到 null 退回挂载根拼链接。
-  const instanceId = c.get('claims').aud ?? null;
-  return c.json({ feedPath: `${FEED_PATH_PREFIX}/${token}.ics`, instanceId });
+  return c.json({ feedPath: `${FEED_PATH_PREFIX}/${token}.ics` });
 }
 
 export async function deleteFeedToken(c: Context<AppEnv>): Promise<Response> {
