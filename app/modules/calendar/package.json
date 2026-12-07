@@ -1,6 +1,11 @@
 {
   "name": "@unself/calendar",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/UN-Self/unself.git",
+    "directory": "app/modules/calendar"
+  },
   "private": true,
   "type": "module",
   "exports": {
