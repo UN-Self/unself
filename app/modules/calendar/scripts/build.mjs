@@ -47,6 +47,8 @@ await build({
   outfile: 'dist/worker.js',
   format: 'esm',
   platform: 'neutral',
+  // neutral 平台忽略 main 字段：rrule 只有 main/module，须显式给 mainFields 才能解析
+  mainFields: ['module', 'main'],
   target: 'es2022',
   legalComments: 'none',
   banner: { js: SPDX_BANNER },
