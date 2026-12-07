@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# 手动补发 Docker 镜像：给「npm 正式包已发、镜像通道当时还没建」的版本补镜像。
+#
+# 背景：npm 发布走 Trusted Publishing，按 workflow 文件名授权，只能在 release.yml 里做；
+#       镜像 job 是后来才挂上的，早先发的正式包（如 docs@0.1.1、hello@0.1.2）没有镜像。
+#       正式 tag 已存在于 npm，不能重打（npm 拒绝重复发布），镜像只能手动补。
+#
+# 输入 module + version：从当前 main 构建并推 ghcr.io/un-self/<module>:<version> 和 :latest。
+# 前提：该版本发布后模块源码未变（镜像内容与 npm 包一致由人保证，CI 无法自动校验）。
+name: Docker Image (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      module:
+        description: 要补发镜像的模块
+        type: choice
+        default: docs
+        options:
+          - docs
+          - hello
+          - calendar
+      version:
+        description: 镜像 tag（必须等于已发布的 npm 版本号，如 0.1.1）
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: write # GHCR 推送授权，用内置 GITHUB_TOKEN，不需要配 secrets
+
+concurrency:
+  group: docker-manual-${{ inputs.module }}
+  cancel-in-progress: false
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.24.0 # 与根 package.json 的 packageManager 一致
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: 校验版本号
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)*$'; then
+            echo "::error::版本号不合法：$VERSION"
+            exit 1
+          fi
+
+      - name: 装依赖并打匹配版本的包
+        working-directory: app/modules/${{ inputs.module }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          pnpm install --frozen-lockfile
+          npm pkg set version="$VERSION" # 与 npm 已发布版本对齐
+          pnpm build
+          pnpm pack --pack-destination .
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 构建并推送（版本 tag + latest）
+        working-directory: app/modules/${{ inputs.module }}
+        env:
+          MODULE: ${{ inputs.module }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          docker build -t "ghcr.io/un-self/$MODULE:$VERSION" -t "ghcr.io/un-self/$MODULE:latest" .
+          docker push "ghcr.io/un-self/$MODULE:$VERSION"
+          docker push "ghcr.io/un-self/$MODULE:latest"
