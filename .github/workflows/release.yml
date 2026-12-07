@@ -15,13 +15,15 @@
 #   测试包：workflow_dispatch 从任意分支触发，dist-tag = test，**永不**写 latest。
 #           version 留空时自动生成 <包当前版本>-test.<清洗后的分支名>.<短 sha>，
 #           例 0.1.1-test.feat-369-360-entry-mode-and-selfhost.01361fe。
-#           支持两档：@unself/workbench；docs 模块（自包含 bundle，运行期无 workspace 依赖，
-#           没有改写旧版本号的坑）。其余包不放（workspace:* 会指向仓库里的旧版本）。
+#           支持三档：@unself/workbench；docs 与 hello（自包含 bundle，运行期无 workspace 依赖，
+#           没有改写旧版本号的坑）；calendar（运行期依赖已上 npm，@unself/sdk@0.3.0）。其余包不放。
 #
 # 镜像：npm 发包成功后自动构建 Docker 镜像推 GHCR（docker-publish job）。
-#       本期只挂 calendar：镜像 ghcr.io/un-self/calendar，tag = 这次发布的版本号，
+#       挂钩模块：calendar、docs、hello（运行期依赖都已上 npm，workspace:* 改写指向已发布版本）。
+#       镜像 ghcr.io/un-self/<模块名>，tag = 这次发布的版本号，
 #       由发布 job 原样传递，不重算——镜像 tag 与 npm 包一一对应。
-#       组织包首次推送后默认 private，转 public 要到 GitHub 组织 Packages 设置手动改。
+#       组织包首次推送后默认 private，转 public 要到 GitHub 组织 Packages 设置手动改；
+#       Dockerfile 的 OCI source 标签让首推自动关联仓库，不再需要手动配 Actions access。
 #
 # 打 tag 前的三条前提：
 #   ① tag 必须在 main 上（本 workflow 会校验）
@@ -41,7 +43,7 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: 要发布的包（测试包支持 workbench、docs 与 calendar）
+        description: 要发布的包（测试包支持 workbench、docs、hello 与 calendar）
         type: choice
         default: workbench
         options:
@@ -71,6 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       name: ${{ steps.rel.outputs.name }}
+      dir: ${{ steps.rel.outputs.dir }}
       version: ${{ steps.rel.outputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -139,8 +142,8 @@ jobs:
             }
             // 测试包白名单：workbench 与自包含模块包（运行期依赖已上 npm，workspace:* 改写指向已发布版本）。
             // installer 的 workspace:* 会指向仓库里的旧版本号，测试包会指向不含新代码的依赖，不放。
-            if (name !== 'workbench' && name !== 'docs' && name !== 'calendar') {
-              console.error('::error::测试包白名单：workbench / docs / calendar（@unself/sdk@0.3.0 已上 npm，calendar 的 workspace:* 改写指向它）');
+            if (name !== 'workbench' && name !== 'docs' && name !== 'calendar' && name !== 'hello') {
+              console.error('::error::测试包白名单：workbench / docs / hello / calendar（运行期依赖都在 npm 上，workspace:* 改写指向已发布版本）');
               process.exit(1);
             }
             const pkg = JSON.parse(
@@ -245,7 +248,7 @@ jobs:
   # 版本由发布 job 原样传递，不重算——镜像 tag 与 npm 包一一对应；发布失败则不产镜像。
   docker-publish:
     needs: npm-publish
-    if: needs.npm-publish.outputs.name == 'calendar'
+    if: needs.npm-publish.outputs.name == 'calendar' || needs.npm-publish.outputs.name == 'docs' || needs.npm-publish.outputs.name == 'hello'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -260,14 +263,14 @@ jobs:
           cache: pnpm
 
       - name: 装依赖并打测试包
-        working-directory: app/modules/calendar
+        working-directory: ${{ needs.npm-publish.outputs.dir }}
         env:
           VERSION: ${{ needs.npm-publish.outputs.version }}
         run: |
           pnpm install --frozen-lockfile
           npm pkg set version="$VERSION" # 先注版本再构建：dist/build-info.json 读的是构建时的 package.json
           pnpm build
-          pnpm pack --pack-destination . # 产出 unself-calendar-<版本>.tgz，文件名正好匹配 Dockerfile 的 COPY 模式；tgz 里的 private:true 对本地安装无害，不用剥
+          pnpm pack --pack-destination . # 产出 unself-<模块>-<版本>.tgz，文件名正好匹配 Dockerfile 的 COPY 模式；tgz 里的 private:true 对本地安装无害，不用剥
 
       - name: 登录 GHCR
         uses: docker/login-action@v3
@@ -277,9 +280,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: 构建并推送
-        working-directory: app/modules/calendar
+        working-directory: ${{ needs.npm-publish.outputs.dir }}
         env:
+          MODULE: ${{ needs.npm-publish.outputs.name }}
           VERSION: ${{ needs.npm-publish.outputs.version }}
         run: |
-          docker build -t ghcr.io/un-self/calendar:"$VERSION" .
-          docker push ghcr.io/un-self/calendar:"$VERSION"
+          docker build -t "ghcr.io/un-self/$MODULE:$VERSION" .
+          docker push "ghcr.io/un-self/$MODULE:$VERSION"
