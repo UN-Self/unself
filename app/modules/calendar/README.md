@@ -4,11 +4,12 @@
 
 ## 目录
 
-- `src/`：worker 入口、认证、路由、事件读写与校验
+- `src/`：worker 入口（`index.ts`）、node 入口（`main.ts`）、认证、路由、事件读写与校验
 - `frontend/`：Vue 前端，含 409 对比横幅与操作触发式变更提示
 - `test/`：真 SQLite 跑真迁移的路由级集成测试
 - `migrations/calendar/`：D1 迁移
-- `scripts/build.mjs`：打包、校验 manifest
+- `scripts/build.mjs`：打包 node/worker 双入口、校验 manifest
+- `Dockerfile` / `compose.yml` / `.dockerignore`：本地容器分发（镜像只装 npm 包、跑同一 node 入口）
 
 ## 接口
 
@@ -19,11 +20,35 @@
 
 ## 运行
 
+worker 态（wrangler）：
+
 ```bash
 pnpm --filter @unself/calendar dev
 ```
 
 起 worker 跑在 8787，读模块根目录 `.dev.vars` 里的 `CORE_JWKS_JSON` 与 `CORE_ISSUER`（不配则需认证的接口一律 503）。
+
+node 态（自部署）：
+
+```bash
+pnpm --filter @unself/calendar build
+MODULE_ID=calendar pnpm --filter @unself/calendar start
+```
+
+`MODULE_ID` 必须显式给（实例 id fail-closed，缺了启动即报错退出）；SQLite 默认落
+`~/.unself/modules/<MODULE_ID>.sqlite`，`UNSELF_MODULE_DB_PATH` 可覆盖；配了
+`UNSELF_CORE_URL` / `UNSELF_MODULE_KEY` 才反连，否则只跑本地 HTTP（默认 127.0.0.1:8790）。
+
+Docker 分发：
+
+```bash
+pnpm --filter @unself/calendar pack --pack-destination app/modules/calendar
+cp app/modules/calendar/.env.example app/modules/calendar/.env  # 填 CORE 地址/key 与 MODULE_ID
+docker compose -f app/modules/calendar/compose.yml up --build
+```
+
+镜像只装打包好的 npm 模块（`unself-calendar-*.tgz`）并跑同一个 node 入口；compose 显式
+`UNSELF_MODULE_ADDR: 0.0.0.0:8791`（默认只听 127.0.0.1，端口映射打不通）。
 
 前端：
 
@@ -33,7 +58,7 @@ pnpm --filter @unself/calendar-frontend dev
 
 真接口模式需在工作台或 `frontend/public/dev-shim.html` 里打开，由壳注入 token。
 
-本地 D1 不会自动跑迁移，需先执行 `migrations/calendar/0001_events.sql` 并插入测试行。
+本地 D1 不会自动跑迁移，需先执行 `migrations/calendar/0001_events.sql` 并插入测试行；node 态启动时自动跑迁移（sdk 记账表 `calendar_migrations`）。
 
 编辑不限创建者：任何登录成员都能改，每次改动写一条变更流水（`actor_id`、`actor_name`、`from/to_version`、`changed_fields`），409 时靠最近一条流水告诉前端是谁改的。
 
@@ -42,9 +67,11 @@ pnpm --filter @unself/calendar-frontend dev
 ```bash
 pnpm --filter @unself/calendar typecheck
 pnpm --filter @unself/calendar test
-node scripts/build.mjs
+pnpm --filter @unself/calendar build   # dist/main.js + dist/worker.js + dist/manifest.json
 ```
 
 ## 部署变量
 
-装容器注入 `MODULE_ID`（实例 id，也是 token 的 aud）、`CORE_JWKS_JSON`、可选 `CORE_ISSUER`；不注 `MODULE_ID` 时回落 `manifest.id`，仅本地调试用。
+容器/装配态注入 `MODULE_ID`（实例 id，也是 token 的 aud）、`CORE_JWKS_JSON`、可选
+`CORE_ISSUER`。实例 id fail-closed：worker 态缺失时需认证接口一律 503 `module id not
+provisioned`，node 态缺失时启动即退出——不回退 `manifest.id`（契约 modules.md §8）。

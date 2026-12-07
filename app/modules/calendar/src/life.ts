@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Context } from 'hono';
-import { requireAuth, type AppEnv } from './auth';
+import { instanceIdFrom, requireAuth, type AppEnv } from './auth';
 import type { ChangeRow, EventRow } from './types';
 
 /** 生命周期端点（docs/modules.md §9）：导出与清库，认证同业务接口。 */
@@ -16,9 +16,14 @@ export async function exportData(c: Context<AppEnv>): Promise<Response> {
     'SELECT * FROM calendar_event_changes ORDER BY created_at ASC',
   ).all<ChangeRow>();
 
+  const id = instanceIdFrom(c.env);
+  if (!id) {
+    return c.json({ error: 'module id not provisioned' }, 503);
+  }
+
   return c.json({
     version: 1,
-    moduleId: 'calendar',
+    moduleId: id,
     exportedAt: new Date().toISOString(),
     tables: {
       calendar_events: { schemaVersion: 1, rows: events.results },

@@ -81,12 +81,12 @@ importers:
 
   app/modules/calendar:
     dependencies:
-      '@unself/sdk':
-        specifier: workspace:*
-        version: link:../../../core/sdk
       hono:
         specifier: ^4.10.0
         version: 4.13.7
+      ws:
+        specifier: ^8.23.0
+        version: 8.23.0
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^4.0.0
@@ -97,6 +97,9 @@ importers:
       '@unself/contracts':
         specifier: workspace:*
         version: link:../../../core/contracts
+      '@unself/sdk':
+        specifier: workspace:*
+        version: link:../../../core/sdk
       esbuild:
         specifier: ^0.28.0
         version: 0.28.2

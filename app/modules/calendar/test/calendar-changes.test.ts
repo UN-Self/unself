@@ -18,7 +18,7 @@ let env: Record<string, unknown>;
 
 beforeEach(() => {
   db = createCalendarDb();
-  env = { DB: db.d1, CORE_JWKS_JSON: '', CORE_ISSUER: '' };
+  env = { DB: db.d1, CORE_JWKS_JSON: '', CORE_ISSUER: '', MODULE_ID: 'calendar' };
 });
 
 afterEach(() => {
