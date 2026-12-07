@@ -169,6 +169,7 @@ async function requestFeedToken(method: 'POST' | 'DELETE'): Promise<Response> {
 export async function generateFeedUrl(): Promise<string> {
   // feedPath 相对模块根（api/feed/<token>.ics）。
   // 不是挂载前缀——dev 根挂载、CF /m/<id>/ 前缀挂载各不相同，外链基准一律取页面自己的
+  const body = (await requestFeedToken('POST').then((r) => r.json())) as { feedPath?: string }
   const { feedPath } = body
   if (!feedPath || !/^api\/feed\/[a-f0-9]{64}\.ics$/.test(feedPath)) {
     throw new Error('订阅路径无效')
