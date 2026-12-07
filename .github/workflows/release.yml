@@ -36,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: 要发布的包（测试包支持 workbench 与 docs）
+        description: 要发布的包（测试包支持 workbench、docs 与 calendar）
         type: choice
         default: workbench
         options:
@@ -46,6 +46,7 @@ on:
           - hello
           - chat
           - docs
+          - calendar
       version:
         description: 版本号（留空自动生成 <版本>-test.<分支>.<短 sha>）
         type: string
@@ -100,6 +101,7 @@ jobs:
             hello: { package: '@unself/hello', kind: 'module', dir: 'app/modules/hello' },
             chat: { package: '@unself/chat', kind: 'module', dir: 'app/modules/chat' },
             docs: { package: '@unself/docs', kind: 'module', dir: 'app/modules/docs' },
+            calendar: { package: '@unself/calendar', kind: 'module', dir: 'app/modules/calendar' },
           };
           const semver = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
           const ref = process.env.GITHUB_REF ?? '';
@@ -126,10 +128,10 @@ jobs:
               console.error(`::error::不认识的包：${name}`);
               process.exit(1);
             }
-            // 测试包白名单：workbench 与自包含模块包（运行期无 workspace 依赖）。
-            // installer 等包的 workspace:* 会被改写成仓库里的旧版本号，测试包会指向不含新代码的依赖。
-            if (name !== 'workbench' && name !== 'docs') {
-              console.error('::error::测试包目前只支持 @unself/workbench：installer 等包的 workspace:* 会被改写成仓库里的旧版本号，测试包会指向不含新代码的依赖');
+            // 测试包白名单：workbench 与自包含模块包（运行期依赖已上 npm，workspace:* 改写指向已发布版本）。
+            // installer 的 workspace:* 会指向仓库里的旧版本号，测试包会指向不含新代码的依赖，不放。
+            if (name !== 'workbench' && name !== 'docs' && name !== 'calendar') {
+              console.error('::error::测试包白名单：workbench / docs / calendar（@unself/sdk@0.3.0 已上 npm，calendar 的 workspace:* 改写指向它）');
               process.exit(1);
             }
             const pkg = JSON.parse(
