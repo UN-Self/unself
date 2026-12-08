@@ -21,6 +21,7 @@ on:
           - docs
           - hello
           - calendar
+          - chat
           - workbench
       version:
         description: 镜像 tag（必须等于已发布的 npm 版本号，如 0.1.1）

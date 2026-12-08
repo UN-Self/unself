@@ -16,11 +16,11 @@
 #   测试包：workflow_dispatch 从任意分支触发，dist-tag = test，**永不**写 latest。
 #           version 留空时自动生成 <包当前版本>-test.<清洗后的分支名>.<短 sha>，
 #           例 0.1.1-test.feat-369-360-entry-mode-and-selfhost.01361fe。
-#           支持三档：@unself/workbench；docs 与 hello（自包含 bundle，运行期无 workspace 依赖，
+#           支持四档：@unself/workbench；docs 与 hello（自包含 bundle，运行期无 workspace 依赖，
 #           没有改写旧版本号的坑）；calendar（运行期依赖已上 npm，@unself/sdk@0.3.0）。其余包不放。
 #
 # 镜像：npm 发包成功后自动构建 Docker 镜像推 GHCR（docker-publish job）。
-#       模块挂 calendar、docs、hello（运行期依赖都已上 npm，workspace:* 改写指向已发布版本）；
+#       模块挂 calendar、docs、hello、chat（运行期依赖都已上 npm，workspace:* 改写指向已发布版本）；
 #       平台挂 workbench：用的是 docker/Dockerfile（参数化装 npm 包，UNSELF_VERSION=本次发布版本），
 #       不是模块那套 pack-then-install。
 #       镜像 ghcr.io/un-self/<模块名>，tag = 这次发布的版本号，
@@ -47,7 +47,7 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: 要发布的包（测试包支持 workbench、docs、hello 与 calendar）
+        description: 要发布的包（测试包支持 workbench、docs、hello、calendar 与 chat）
         type: choice
         default: workbench
         options:
@@ -146,8 +146,8 @@ jobs:
             }
             // 测试包白名单：workbench 与自包含模块包（运行期依赖已上 npm，workspace:* 改写指向已发布版本）。
             // installer 的 workspace:* 会指向仓库里的旧版本号，测试包会指向不含新代码的依赖，不放。
-            if (name !== 'workbench' && name !== 'docs' && name !== 'calendar' && name !== 'hello') {
-              console.error('::error::测试包白名单：workbench / docs / hello / calendar（运行期依赖都在 npm 上，workspace:* 改写指向已发布版本）');
+            if (name !== 'workbench' && name !== 'docs' && name !== 'calendar' && name !== 'hello' && name !== 'chat') {
+              console.error('::error::测试包白名单：workbench / docs / hello / calendar / chat（运行期依赖都在 npm 上，workspace:* 改写指向已发布版本）');
               process.exit(1);
             }
             const pkg = JSON.parse(
@@ -252,7 +252,7 @@ jobs:
   # 版本由发布 job 原样传递，不重算——镜像 tag 与 npm 包一一对应；发布失败则不产镜像。
   docker-publish:
     needs: npm-publish
-    if: needs.npm-publish.outputs.name == 'calendar' || needs.npm-publish.outputs.name == 'docs' || needs.npm-publish.outputs.name == 'hello' || needs.npm-publish.outputs.name == 'workbench'
+    if: needs.npm-publish.outputs.name == 'calendar' || needs.npm-publish.outputs.name == 'docs' || needs.npm-publish.outputs.name == 'hello' || needs.npm-publish.outputs.name == 'chat' || needs.npm-publish.outputs.name == 'workbench'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
