@@ -8,12 +8,10 @@
  * - `env.DB` → sqlite 文件上的 D1 形状绑定（createSqliteD1），迁移用 sdk 的按文件名记账
  *   （账本 calendar_migrations，与测试 applyMigrations 建出的表同 DDL，重复应用幂等）；
  * - `ctx` → host 注入的最小执行上下文；
- * - 反连拨号成功后 host 把实例 id 写进 moduleEnv.MODULE_ID（与 CF installer vars 同名同义），
- *   公钥随 connect-manifest 响应交付，请求期由 handle.coreJwks() 转进 env.CORE_JWKS_JSON。
- *
- * 实例 id fail-closed（契约 modules.md §8 模块不得硬编码 id）：进程 env 没有 MODULE_ID
- * 直接退出，不做任何默认回退——本地裸跑试玩请显式 `MODULE_ID=calendar node dist/main.js`。
- * 容器里由 .env / compose environment 注入。
+ * - 反连拨号成功后 host 把实例 id 写进 moduleEnv.MODULE_ID（与 CF installer vars 同名同义，
+ *   契约 modules.md §8：实例 id 由握手下发，模块不硬编码）；进程 env 的 MODULE_ID 只是预置覆盖，
+ *   没有也不拦启动——业务侧从 moduleEnv 读注入值（无 id 不锁 aud，验签接口 503，SDK 契约）。
+ *   本地裸跑试玩想锁 id 时显式 `MODULE_ID=calendar node dist/main.js`。
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
@@ -38,13 +36,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const envFile = join(ROOT, '.env');
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 
-// ---- 实例 id：缺 = 部署不完整，启动即报错退出，不回退默认名 ----
+// ---- 实例 id：env 预置可选（装配器形态）；缺省时由握手下发进 moduleEnv，不拦启动 ----
 const moduleId = process.env.MODULE_ID?.trim() ?? '';
-if (moduleId === '') {
-  throw new Error(
-    'MODULE_ID is not provisioned: 实例 id 由装配器/握手注入（契约 modules.md §8），本地试玩请显式设置，如 MODULE_ID=calendar node dist/main.js',
-  );
-}
 
 // 清单随包分发（files 含 dist，构建期已过 ModuleManifestSchema 校验）；发布包缺副本属发布事故，
 // 直接报错退出，不静默自降。这里只取 version 供就绪日志，整份对象原样交给 host 自报。
@@ -59,7 +52,8 @@ const manifest = readManifestJson();
 
 // ---- 数据面：建库文件 → 迁移（独立账本 calendar_migrations）----
 const dbPath = resolve(
-  process.env.UNSELF_MODULE_DB_PATH ?? join(homedir(), '.unself', 'modules', `${moduleId}.sqlite`),
+  process.env.UNSELF_MODULE_DB_PATH ??
+    join(homedir(), '.unself', 'modules', `calendar${moduleId ? `-${moduleId}` : ''}.sqlite`),
 );
 await mkdir(dirname(dbPath), { recursive: true });
 const sqlite = createSqliteD1({ path: dbPath });
@@ -84,13 +78,13 @@ handle = startDialHome({
     };
     return app.fetch(request, requestEnv as Bindings, ctx as ExecutionContext);
   },
-  moduleEnv: { bindings: { DB: sqlite.db, MODULE_ID: moduleId } },
+  moduleEnv: { bindings: { DB: sqlite.db, ...(moduleId ? { MODULE_ID: moduleId } : {}) } },
   manifest,
 });
 
 const addr = handle.addr();
 console.log(
-  `calendar 模块已就绪：${addr ? `http://${addr}/` : '（监听中）'}（实例 ${moduleId}，manifest v${manifest?.version ?? '?'}）`,
+  `calendar 模块已就绪：${addr ? `http://${addr}/` : '（监听中）'}${moduleId ? `（实例 ${moduleId}，` : '（实例 id 待握手下发，'}manifest v${manifest?.version ?? '?'}）`,
 );
 if (process.env.UNSELF_CORE_URL && process.env.UNSELF_MODULE_KEY) {
   console.log(`已开始反连 ${process.env.UNSELF_CORE_URL}（实例 ${moduleId}）`);
