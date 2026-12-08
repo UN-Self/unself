@@ -291,7 +291,7 @@ jobs:
         env:
           VERSION: ${{ needs.npm-publish.outputs.version }}
         run: |
-          docker build --build-arg UNSELF_VERSION="$VERSION" -t "ghcr.io/un-self/workbench:$VERSION" .
+          docker build -f docker/Dockerfile --build-arg UNSELF_VERSION="$VERSION" -t "ghcr.io/un-self/workbench:$VERSION" .
           docker push "ghcr.io/un-self/workbench:$VERSION"
 
       - name: 登录 GHCR

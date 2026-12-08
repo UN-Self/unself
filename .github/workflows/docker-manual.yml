@@ -83,7 +83,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          docker build --build-arg UNSELF_VERSION="$VERSION" -t "ghcr.io/un-self/workbench:$VERSION" .
+          docker build -f docker/Dockerfile --build-arg UNSELF_VERSION="$VERSION" -t "ghcr.io/un-self/workbench:$VERSION" .
           docker push "ghcr.io/un-self/workbench:$VERSION"
 
       - name: 构建并推送（版本 tag + latest）
