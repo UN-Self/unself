@@ -5,7 +5,8 @@
 #       镜像 job 是后来才挂上的，早先发的正式包（如 docs@0.1.1、hello@0.1.2）没有镜像。
 #       正式 tag 已存在于 npm，不能重打（npm 拒绝重复发布），镜像只能手动补。
 #
-# 输入 module + version：从当前 main 构建并推 ghcr.io/un-self/<module>:<version> 和 :latest。
+# 输入 module + version：从当前 main 构建。模块推 ghcr.io/un-self/<module>:<version> 和 :latest；
+# workbench 用 docker/Dockerfile 参数化装 npm 包（UNSELF_VERSION），只推版本 tag（latest 由正式发版通道维护）。
 # 前提：该版本发布后模块源码未变（镜像内容与 npm 包一致由人保证，CI 无法自动校验）。
 name: Docker Image (manual)
 
@@ -20,6 +21,7 @@ on:
           - docs
           - hello
           - calendar
+          - workbench
       version:
         description: 镜像 tag（必须等于已发布的 npm 版本号，如 0.1.1）
         type: string
@@ -58,6 +60,7 @@ jobs:
           fi
 
       - name: 装依赖并打匹配版本的包
+        if: inputs.module != 'workbench'
         working-directory: app/modules/${{ inputs.module }}
         env:
           VERSION: ${{ inputs.version }}
@@ -74,7 +77,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # workbench：包已在 registry，参数化装包即可，不需要本仓库的依赖与产物
+      - name: 构建并推送（workbench，docker/Dockerfile，版本 tag）
+        if: inputs.module == 'workbench'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          docker build --build-arg UNSELF_VERSION="$VERSION" -t "ghcr.io/un-self/workbench:$VERSION" .
+          docker push "ghcr.io/un-self/workbench:$VERSION"
+
       - name: 构建并推送（版本 tag + latest）
+        if: inputs.module != 'workbench'
         working-directory: app/modules/${{ inputs.module }}
         env:
           MODULE: ${{ inputs.module }}
