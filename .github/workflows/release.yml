@@ -24,7 +24,8 @@
 #       平台挂 workbench：用的是 docker/Dockerfile（参数化装 npm 包，UNSELF_VERSION=本次发布版本），
 #       不是模块那套 pack-then-install。
 #       镜像 ghcr.io/un-self/<模块名>，tag = 这次发布的版本号，
-#       由发布 job 原样传递，不重算——镜像 tag 与 npm 包一一对应。
+#       由发布 job 原样传递，不重算——镜像 tag 与 npm 包一一对应。正式发版同时写镜像 latest
+#       （与 npm dist-tag 同律：测试包永不覆盖 latest）。
 #       组织包首次推送后默认 private，转 public 要到 GitHub 组织 Packages 设置手动改；
 #       Dockerfile 的 OCI source 标签让首推自动关联仓库，不再需要手动配 Actions access。
 #
@@ -79,6 +80,7 @@ jobs:
       name: ${{ steps.rel.outputs.name }}
       dir: ${{ steps.rel.outputs.dir }}
       version: ${{ steps.rel.outputs.version }}
+      dist_tag: ${{ steps.rel.outputs.dist_tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -290,9 +292,15 @@ jobs:
         if: needs.npm-publish.outputs.name == 'workbench'
         env:
           VERSION: ${{ needs.npm-publish.outputs.version }}
+          DIST_TAG: ${{ needs.npm-publish.outputs.dist_tag }}
         run: |
           docker build -f docker/Dockerfile --build-arg UNSELF_VERSION="$VERSION" -t "ghcr.io/un-self/workbench:$VERSION" .
           docker push "ghcr.io/un-self/workbench:$VERSION"
+          # 正式发版（dist_tag=latest）才写镜像 latest；测试包永不覆盖（与 npm dist-tag 同律）。
+          if [ "$DIST_TAG" = "latest" ]; then
+            docker tag "ghcr.io/un-self/workbench:$VERSION" "ghcr.io/un-self/workbench:latest"
+            docker push "ghcr.io/un-self/workbench:latest"
+          fi
 
       - name: 登录 GHCR
         if: needs.npm-publish.outputs.name != 'workbench'
@@ -308,6 +316,12 @@ jobs:
         env:
           MODULE: ${{ needs.npm-publish.outputs.name }}
           VERSION: ${{ needs.npm-publish.outputs.version }}
+          DIST_TAG: ${{ needs.npm-publish.outputs.dist_tag }}
         run: |
           docker build -t "ghcr.io/un-self/$MODULE:$VERSION" .
           docker push "ghcr.io/un-self/$MODULE:$VERSION"
+          # 正式发版（dist_tag=latest）才写镜像 latest；测试包永不覆盖（与 npm dist-tag 同律）。
+          if [ "$DIST_TAG" = "latest" ]; then
+            docker tag "ghcr.io/un-self/$MODULE:$VERSION" "ghcr.io/un-self/$MODULE:latest"
+            docker push "ghcr.io/un-self/$MODULE:latest"
+          fi
