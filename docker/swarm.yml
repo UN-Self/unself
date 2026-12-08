@@ -8,8 +8,6 @@
 #   CHAT_MODULE_KEY=<...>
 #   DOCS_MODULE_KEY=<...>
 #   CALENDAR_MODULE_KEY=<...>
-#   CALENDAR_MODULE_ID=<实例 id>                # calendar 容器形态 fail-closed 必填（契约 §8），
-#                                              # 值在管理台模块实例页；反连握手也会注入，双保险显式给
 #
 # 其他说明：
 # - 同一 overlay 网内服务名即 DNS：UNSELF_CORE_URL 已内定为 http://workbench:8787，不用改。
