@@ -52,8 +52,6 @@ unself-todo-1.2.0.tgz
 | `runtimes` | `worker` / `node` 的子集 | ✅ | 能跑在哪。接入方式由地址决定，和运行体无关 |
 | `route` | string，以 `/m/` 开头 | ✅ | 挂载路由建议值；同域路径制下由装配器生成 `/m/<id>/*` |
 | `permissions` | 能力词表子集 | — | 向平台要的权限。没声明就调对应 Core API → 403 |
-| `storage` | `{ accepts, preferred?, declaration? }` | — | 只有 `core` 和 `self`。省略 = 只支持 `self` |
-| `tables` | string[]，`^[a-z][a-z0-9_]*$` | — | 自建表表名。写了就必须 `accepts` 含 `core`，且 `declaration` 不能选 `self` |
 | `config` | 字段数组（见第 5 节） | — | 工作台设置页要填的项 |
 | `compat` | `{ "min": "1.0", "max": "1.0" }` | — | 契约版本区间。省略 = 接受任意版本 |
 | `description` | string | — | 壳上展示的一句说明 |
@@ -67,7 +65,7 @@ unself-todo-1.2.0.tgz
 
 ## 4. 部署位置与数据落点
 
-部署位置部署者选，模块只声明 `runtimes`；没声明的运行体直接拒绝安装。接入只看有没有对外地址：
+部署位置部署者选，模块只声明 `runtimes`；没声明的运行体直接拒绝安装。数据落点**不选**，由 core 按部署环境提供（见 4.2）。接入只看有没有对外地址：
 
 | 接入 | 判据 | 谁转发 |
 |---|---|---|
@@ -93,14 +91,36 @@ flowchart LR
 
   D -->|"Core API：Bearer aud=模块 id"| C
   R -->|"Core API：Bearer aud=模块 id"| C
-  C -->|"storage=core：只有 get/put/delete/list"| K
-  D -.->|"storage=self"| S
-  R -.->|"storage=self"| S
+  C -->|"平台库：键值走 Core API"| K
+  D -.->|"自带库：接线归模块"| S
+  R -.->|"自带库：接线归模块"| S
 ```
 
 两条路认证完全一致，换接入方式不改模块代码；反连下 core 是所有模块流量的中转，流量大的模块更适合直连。
 
-**数据落点只有 `core` 和 `self`**：`"storage": { "accepts": ["core"], "preferred": "core" }`。`core` = 核心代管，键值走 Core API，自建表在 `tables` 申报；`self` = 模块自己管。`preferred` / `declaration` 必须是 `accepts` 的子项。
+### 4.2 数据落点：随 core 走，跨环境不承诺
+
+落点不是模块属性和安装选项，**由部署环境推出**，默认由 core 提供：
+
+- CF 形态：core 给模块开一个**专属 D1 库**并绑定（模块不写连接串）
+- 自托管形态：core 在核心库里开**专属 schema + 专属角色**，握手时下发连接串（模块代码仍按 D1 形状写，`env.DB` 由适配层承担）
+- 文件：CF 同桶分前缀（约定式）；自托管给 S3 endpoint + 凭据
+
+**模块自带库/桶是唯一的例外**：模块在自己 env 里显式写了外部连接，即为自管——core 不建、不碰、不迁、不删。manifest 里不再声明落点（原 `storage` / `tables` 字段删除）。
+
+**混搭（模块与 core 不同环境）不承诺支持**，但留缝：模块侧可用第 4 节的「直连」接入（登记模块 id + 地址，https 强制、localhost 豁免），存储面不跨环境——跨环境时模块自带存储。有意排除的组合见下表。
+
+| core 部署在 | 模块部署在 | 平台库 | 平台文件桶 |
+|---|---|---|---|
+| CF | CF | ✅ 专属 D1 绑定 | ✅ 同一桶 + `<模块id>/` 前缀（约定式隔离；S3 令牌只能按桶授权） |
+| 自托管（PG） | 自托管同网 | ✅ 专属 schema + 凭据 | ✅ S3 endpoint + 凭据 |
+| CF | 自托管 | ❌ D1 没有网络端点，连不上 | ✅ R2 的 S3 API + 凭据 |
+| 自托管（PG） | CF | ❌ Worker 禁连私网（要走 Hyperdrive + Tunnel / Workers VPC，归用户自担） | ✅ S3 over HTTPS |
+| 任意 | 模块自带库/桶 | — core 不碰 | — core 不碰 |
+
+约定式隔离的意思：模块拿到的是同一个桶，代码想读别的模块的 key 也读得到。要强制隔离就每模块一个桶（令牌按桶授权）。
+
+让 CF 形态的 core 改用外部 PG 等于换后端（CF 数据层是 D1 形状），不在本契约范围。
 
 ## 5. 配置页（config schema）
 
@@ -123,11 +143,11 @@ flowchart LR
 | `required` / `default` / `options` | 必填、缺省值、`enum` 候选 |
 | `test` | 可选连接测试标识（`pg` / `s3` / `http`） |
 
-配置写在模块自己的 env 里，core 不代填。用 core 的哪类资源不写在 env 里——安装时选定（`storage_level`），启动后用 key 连上 core 再按落点初始化。
+配置写在模块自己的 env 里，core 不代填。平台提供的库与桶不写进 env——落点随部署环境（见 4.2）。只有模块自带存储时，才在自己的 env 里写连接串。
 
 ## 6. 迁移契约（硬）
 
-只对在 core 自建表的模块（`tables` 有申报）有意义；`self` 的库模块自己管。
+只对使用平台提供库的模块有意义（CF 专属 D1 / 自托管专属 schema）；自带库的模块自己管。
 
 1. **逐条幂等**：整份文件跑成功才记账，失败重跑会整份重放——`CREATE TABLE/INDEX` 带 `IF NOT EXISTS`，`INSERT` 用 `OR IGNORE` / `OR REPLACE`。
 2. **只写增量安全的语句**：`CREATE` / `ADD COLUMN` / `CREATE INDEX`；破坏性变更走 expand/contract（加新 → 迁数据 → 弃用旧的，不删）。
@@ -237,3 +257,4 @@ flowchart LR
 | 发版约定（破坏性变更定义、弃用周期、CI 卡点） | 留档待定 |
 | 模块 SQL 的方言收敛（现按 SQLite 写法落） | 下一阶段 |
 | `oauth` 类型配置字段的交互细节 | 下一阶段 |
+| 自托管形态的专属 schema + 凭据下发（当前只有 CF 的专属 D1） | core 下一阶段 |
