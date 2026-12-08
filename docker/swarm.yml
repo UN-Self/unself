@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Docker Swarm 部署形态（Portainer Stack 直接贴）：五个服务各一副本。
+#
+# env 的写法：各模块的变量名相同（UNSELF_CORE_URL / UNSELF_MODULE_KEY），靠本文件逐服务
+# 接线——Portainer 堆栈级 Environment variables 填一份唯一命名的值，${...} 插值进各服务：
+#   UNSELF_BASE_URL=http://<对外地址>          # workbench 对外地址（反代/远程访问才需要）
+#   HELLO_MODULE_KEY=<管理台生成的 key>
+#   CHAT_MODULE_KEY=<...>
+#   DOCS_MODULE_KEY=<...>
+#   CALENDAR_MODULE_KEY=<...>
+#   CALENDAR_MODULE_ID=<实例 id>                # calendar 容器形态 fail-closed 必填（契约 §8），
+#                                              # 值在管理台模块实例页；反连握手也会注入，双保险显式给
+#
+# 其他说明：
+# - 同一 overlay 网内服务名即 DNS：UNSELF_CORE_URL 已内定为 http://workbench:8787，不用改。
+# - 模块走反连接入（出站连 core），不需要发布入站端口；要本地直连调试时在服务上加 ports，
+#   并配 UNSELF_MODULE_ADDR=0.0.0.0:<端口>。
+# - 模块的 sqlite 默认落容器内 .data/，服务重建即丢；要持久化给服务挂卷，
+#   并把 UNSELF_MODULE_DB（chat/calendar）指到卷上路径。
+# - 镜像用精确版本号；升级 = 改 tag 重新部署。
+
+networks:
+  unself:
+    driver: overlay
+    attachable: true
+
+volumes:
+  workbench-data:
+
+services:
+  workbench:
+    image: ghcr.io/un-self/workbench:0.1.4
+    networks:
+      - unself
+    ports:
+      - "8787:8787"
+    volumes:
+      - workbench-data:/app/data
+    environment:
+      UNSELF_BASE_URL: ${UNSELF_BASE_URL}
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+
+  hello:
+    image: ghcr.io/un-self/hello:0.1.2
+    networks:
+      - unself
+    environment:
+      UNSELF_CORE_URL: http://workbench:8787
+      UNSELF_MODULE_KEY: ${HELLO_MODULE_KEY}
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+
+  chat:
+    image: ghcr.io/un-self/chat:0.1.5
+    networks:
+      - unself
+    environment:
+      UNSELF_CORE_URL: http://workbench:8787
+      UNSELF_MODULE_KEY: ${CHAT_MODULE_KEY}
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+
+  docs:
+    image: ghcr.io/un-self/docs:0.1.1
+    networks:
+      - unself
+    environment:
+      UNSELF_CORE_URL: http://workbench:8787
+      UNSELF_MODULE_KEY: ${DOCS_MODULE_KEY}
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+
+  calendar:
+    image: ghcr.io/un-self/calendar:0.1.0
+    networks:
+      - unself
+    environment:
+      UNSELF_CORE_URL: http://workbench:8787
+      UNSELF_MODULE_KEY: ${CALENDAR_MODULE_KEY}
+      MODULE_ID: ${CALENDAR_MODULE_ID}
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
