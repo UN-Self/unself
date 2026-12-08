@@ -1,0 +1,15 @@
+Third-party components bundled with, or depended on by, the chat module:
+
+hono 4.x — Copyright (c) 2021 Yusuke Wada and Hono contributors.
+MIT License. Source: https://github.com/honojs/hono
+The license text is included as hono-LICENSE. (Bundled into dist/main.js and dist/worker.js.)
+
+ws 8.x — Copyright (c) 2011 Einar Otto Stangvik and contributors.
+MIT License. Source: https://github.com/websockets/ws
+The license text is included as ws-LICENSE. (Runtime dependency, not bundled.)
+
+Upstream derivation: parts of the worker code are derived from
+aozorae/Edgechat (GPL-3.0-only), pinned at commit 29978c2, trimmed copies.
+Per-file provenance and license headers are preserved verbatim in the
+source repository (app/modules/chat/MIGRATION-NOTES.md); bundling strips
+per-file comments — the bundle banner carries the derivation notice.

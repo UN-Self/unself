@@ -182,6 +182,9 @@ importers:
       hono:
         specifier: ^4.10.0
         version: 4.13.7
+      ws:
+        specifier: ^8.23.0
+        version: 8.23.0
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^4.0.0
@@ -189,6 +192,9 @@ importers:
       '@types/node':
         specifier: ^24.0.0
         version: 24.13.3
+      esbuild:
+        specifier: ^0.28.0
+        version: 0.28.2
       jose:
         specifier: ^6.1.0
         version: 6.2.12
