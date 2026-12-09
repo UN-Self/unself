@@ -126,49 +126,19 @@ describe('ModuleManifestSchema（契约 v1 字段冻结）', () => {
     expect(manifest.permissions).toEqual(['storage', 'notify']);
   });
 
-  it('tables 申报只存在于 core 形态：accepts 不含 core 却申报 tables → 拒绝（#349 U5 护栏②）', () => {
-    expect(() =>
-      ModuleManifestSchema.parse({
-        ...validManifest,
-        storage: { accepts: ['self'] },
-        tables: ['hello_x'],
-      }),
-    ).toThrow(/tables/);
-  });
-
-  it('declaration=self 与 tables 申报矛盾 → 拒绝；tableless core（无 tables）合法', () => {
-    expect(() =>
-      ModuleManifestSchema.parse({
-        ...validManifest,
-        storage: { accepts: ['core'], declaration: 'self' },
-        tables: ['hello_x'],
-      }),
-    ).toThrow(/自建表落点须选 core/);
-    const parsed = ModuleManifestSchema.parse({ ...validManifest, storage: { accepts: ['core'] } });
-    expect(parsed.storage?.accepts).toEqual(['core']);
-  });
-
-  it('storage 落点词表只有 core|self；旧四级值直接拒绝', () => {
-    expect(() =>
-      ModuleManifestSchema.parse({ ...validManifest, storage: { accepts: ['shared'], tables: ['hello_x'] } }),
-    ).toThrow(/core/);
-    expect(() =>
-      ModuleManifestSchema.parse({ ...validManifest, storage: { accepts: ['dedicated'], tables: ['hello_x'] } }),
-    ).toThrow();
-    expect(() =>
-      ModuleManifestSchema.parse({ ...validManifest, storage: { accepts: ['external'] } }),
-    ).toThrow();
-    const parsed = ModuleManifestSchema.parse({ ...validManifest, storage: { accepts: ['self'] } });
-    expect(parsed.storage?.accepts).toEqual(['self']);
-  });
-
-  it('preferred 不在 accepts 内 → 拒绝', () => {
-    expect(() =>
-      ModuleManifestSchema.parse({
-        ...validManifest,
-        storage: { accepts: ['self'], preferred: 'core' },
-      }),
-    ).toThrow(/preferred/);
+  it('storage/tables 已随 PR #421 删除：写了不被解析、不被校验，只当未知字段剥掉', () => {
+    // schema 对象层剥离：字段已不在契约内，垃圾值也不报错不保留
+    const parsed = ModuleManifestSchema.parse({
+      ...validManifest,
+      storage: { accepts: ['shared'], preferred: 'core', declaration: 'core' },
+      tables: ['hello_x', 'BAD NAME'],
+    }) as Record<string, unknown>;
+    expect(parsed).not.toHaveProperty('storage');
+    expect(parsed).not.toHaveProperty('tables');
+    // 类型面编译期锁死：ModuleManifest 不再含这两个字段
+    const typed: ModuleManifest = { ...validManifest };
+    expect('storage' in typed).toBe(false);
+    expect('tables' in typed).toBe(false);
   });
 
   it('compat.min > compat.max → 拒绝', () => {

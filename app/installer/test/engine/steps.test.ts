@@ -49,7 +49,7 @@ const FIXED_JWKS = JSON.stringify({
 const HELLO_PRE_LOCK = JSON.stringify({
   lockVersion: 1,
   generatedAt: '2026-09-19T00:00:00.000Z',
-  modules: { hello: { source: 'npm:@unself/hello@^0.1.0', version: '0.1.0', manifestHash: 'a'.repeat(64), contractVersion: '1.0' } },
+  modules: { hello: { source: 'npm:@unself/hello@^0.2.0', version: '0.1.0', manifestHash: 'a'.repeat(64), contractVersion: '1.0' } },
 });
 
 const SMOKE_OK = {
@@ -106,14 +106,14 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: first.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
     });
     // workers.dev 模式：resolveBaseUrl 真实路径 = 子域查询 + core 启用
     expect(summary1.baseUrl).toBe('https://unself-workbench.test-subdomain.workers.dev');
-    // 首跑：两 D1 create + secret put 一次 + registry upsert hello
+    // 首跑：三 D1 create（core / modules 共享 + hello 专属——#421 无条件建，不再是安装选项）+ secret put 一次 + registry upsert hello
     const d1Creates = first.calls.filter((c) => c.method === 'POST' && c.url.endsWith('/d1/database'));
-    expect(d1Creates.map((c) => (c.body as { name: string }).name).sort()).toEqual(['unself-core', 'unself-modules']);
+    expect(d1Creates.map((c) => (c.body as { name: string }).name).sort()).toEqual(['unself-core', 'unself-hello', 'unself-modules']);
     expect(first.state.secretPuts).toEqual([{ worker: 'unself-workbench', name: 'JWT_PRIVATE_KEY' }]);
     expect(first.state.registry.get('hello')).toBeDefined();
     expect(first.state.registry.get('hello')?.enabled).toBe(1);
@@ -163,7 +163,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
 
     // 二跑（同一 fake 账户状态延续；token 已签发但未消费）
     const second = makeCfRestFake({
-      existingD1: ['unself-core', 'unself-modules'],
+      existingD1: ['unself-core', 'unself-hello', 'unself-modules'],
       existingBuckets: ['unself-storage'],
       existingSecrets: { 'unself-workbench': ['JWT_PRIVATE_KEY'] },
       existingSetupToken: issued,
@@ -172,7 +172,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: second.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       fetchJwks: async () => FIXED_JWKS,
     });
@@ -193,7 +193,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0', storage: { declaration: 'core' } }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
     });
     const calls = fake.calls;
@@ -217,12 +217,12 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
     // registry 终态：#284 未选模块只来自 lock（config 只有 hello、lock 为空 → 没有可 disable 的）
     const toggles = calls.filter(sqlStartsWith('UPDATE module_registry'));
     expect(toggles).toHaveLength(0);
-    // 落点写入（#348/#369）：用户选择必须随 upsert 落进 storage_level 列（绑参第 7 位，非 null）；
-    // mode 第 5 位 = 本次 CF 装配的接入事实（direct；#369 两态）
+    // PR #421：注册表 7 参形态，无 storage_level；第 5 位 mode = 本次 CF 装配的接入事实（direct；#369 两态），
+    // 第 7 位 credential_hash 恒 NULL（installer 不经手凭证，#349）
     const upsertParams = (calls[registryUpsert]?.body as { params?: unknown[] } | undefined)?.params ?? [];
     expect(upsertParams[0]).toBe('hello');
     expect(upsertParams[4]).toBe('direct');
-    expect(upsertParams[6]).toBe('core');
+    expect(upsertParams[6]).toBeNull();
   });
 
   it('domain 设定时：core 上传后立即 ensureDns（先于 registry 与冒烟）', { timeout: 120_000 }, async () => {
@@ -235,7 +235,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: 'demo.handywote.top', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: 'demo.handywote.top', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       cleanupCustomDomains: async () => {
         order.push('__cleanupCustomDomains');
@@ -266,7 +266,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       credentialSource: 'wrangler-oauth',
       yes: true,
-      configOverride: { domain: 'demo.handywote.top', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: 'demo.handywote.top', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       cleanupCustomDomains: async () => {},
       ensureTotalTls: async () => {},
@@ -349,7 +349,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
         rootDir: ROOT,
         client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
         yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
         http: {
           smoke: async () => [{ name: 'core-api', url: 'x', ok: false, status: 503, detail: 'HTTP 503' }],
         },
@@ -363,7 +363,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
     });
     expect(summary.setup).toEqual({ sealed: true });
@@ -377,7 +377,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       // spy：被调用即失败——分支 A 必须完全跳过公网抓取
       fetchJwks: async () => {
@@ -408,7 +408,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       fetchJwks: async (baseUrl) => {
         received.push(baseUrl);
@@ -432,7 +432,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
         rootDir: ROOT,
         client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
         yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
         http: SMOKE_OK,
         fetchJwks: async () => {
           throw new Error('boom');
@@ -444,7 +444,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
         rootDir: ROOT,
         client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
         yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
         http: SMOKE_OK,
         fetchJwks: async () => {
           throw new Error('boom');
@@ -460,7 +460,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
         rootDir: ROOT,
         client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
         yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
         http: {
           ...SMOKE_OK,
           themeCheck: async () => [
@@ -482,7 +482,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: {
         ...SMOKE_OK,
         themeCheck: async () => themeChecks,
@@ -497,7 +497,7 @@ describe('runNineSteps（九步编排 · 幂等收敛 · REST）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
     });
     expect(summary.themeChecks).toEqual([]);
@@ -512,7 +512,7 @@ describe('#273 workers.dev 模块可达 / 自有域回归', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: {
         ...SMOKE_OK,
         smoke: async (coreUrl, mods) => {
@@ -542,7 +542,7 @@ describe('#273 workers.dev 模块可达 / 自有域回归', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: 'demo.handywote.top', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: 'demo.handywote.top', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: {
         ...SMOKE_OK,
         smoke: async (coreUrl, mods) => {
@@ -579,7 +579,7 @@ describe('#273 workers.dev 模块可达 / 自有域回归', () => {
         rootDir: ROOT,
         client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
         yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
         fetchJwks: async () => FIXED_JWKS,
       }),
     ).rejects.toThrow(/冒烟失败：module:hello/);
@@ -605,7 +605,7 @@ export default { fetch: (r, e, c) => app.fetch(r, e, c) };
         rootDir: ROOT,
         client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
         yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
         http: SMOKE_OK,
       });
         // 行为断言（不测实现）：文件内容 == 平台产物包里的 core Worker bundle（陈旧入口被覆写掉）
@@ -633,7 +633,7 @@ export default { fetch: (r, e, c) => worker.fetch(r, e, c) };
         rootDir: ROOT,
         client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
         yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
         http: SMOKE_OK,
       });
       // 行为断言（不测实现）：文件内容 == 当前 wrapper 模板输出（旧内容已被覆写掉）
@@ -663,7 +663,7 @@ describe('D3（#194）：域名体检两份入口统一拦截', () => {
         client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
         // CLI --domain= 与配置文件 domain 最终都汇入 configOverride.domain（main.ts applyDecision）
         yes: true,
-      configOverride: { domain: 'myteam', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: 'myteam', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
         http: SMOKE_OK,
       }),
     ).rejects.toThrow(/域名体检未通过[\s\S]*myteam[\s\S]*至少要带一个点/);
@@ -678,7 +678,7 @@ describe('D3（#194）：域名体检两份入口统一拦截', () => {
         rootDir: ROOT,
         client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
         yes: true,
-      configOverride: { domain: 'team..example.com', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: 'team..example.com', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
         http: SMOKE_OK,
       }),
     ).rejects.toThrow(/域名体检未通过[\s\S]*空段/);
@@ -693,7 +693,7 @@ describe('D3（#194）：域名体检两份入口统一拦截', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: 'demo.handywote.top', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: 'demo.handywote.top', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
     });
     expect(fake.calls.some((c) => c.url.endsWith('/d1/database'))).toBe(true);

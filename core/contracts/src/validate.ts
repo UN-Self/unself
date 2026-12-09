@@ -4,8 +4,8 @@
  *
  * 六类硬错（任何一类即失败）：
  *  1. id 不合法或与包名不一致
- *  2. storage.accepts 与代码实际用法不符（声明 core 却直连数据库等）
- *  3. tables 清单与迁移文件建的表不一致
+ *  2. 迁移与实现能力不符（带 migrations/ 与声明矛盾等）
+ *  3. 迁移建表与护栏（表名前缀、禁跨模块外键）冲突
  *  4. 缺 LICENSE / NOTICE（GPL 类模块）
  *  5. permissions 里有未知能力（词表见 MODULE_PERMISSIONS）
  *  6. compat 与当前契约版本不匹配
@@ -13,9 +13,11 @@
  * 硬规则说明：
  * - schema 层已拦「未知权限」（ModulePermissionSchema 拒绝词表外的值），这里作为
  *   独立检查项再报一次人话错误——validate 的输入允许先 raw-parse 出诊断再给检查清单。
- * - 表名硬护栏 `<模块id>_` 前缀与分表隔离护栏在 schema（superRefine）与 tables 检查两处
- *   落地，validate 汇总报告。
+ * - 表名硬护栏 `<模块id>_` 前缀与禁跨模块外键在 tables 检查落地，validate 汇总报告；
+ *   与落点无关（落点由 core 按部署环境提供），迁移护栏照旧管表名与外键。
  * - 未知字段出 warning 不拦人（决策 #57：增量变更不拦——新字段有默认值即可）。
+ *   storage/tables 已随 PR #421 从清单删除：写了它们现在也报未知字段 warning，
+ *   而不是被 schema 剥掉后静默装作不存在。
  */
 import {
   compareContractVersion,
@@ -40,10 +42,9 @@ export const LICENSE_REQUIRED = 'LICENSE';
 /** 单条诊断：level=error 拦发布，warning 提示不拦人。 */
 export interface ValidateDiagnostic {
   level: 'error' | 'warning';
-  /** 检查类目（对应 docs/modules.md §7 六类 + migrations + extra）。 */
+  /** 检查类目（对应 docs/modules.md §7 检查类目 + migrations + extra）。 */
   check:
     | 'id'
-    | 'storage'
     | 'tables'
     | 'license'
     | 'permissions'
@@ -279,13 +280,11 @@ function parseManifestWithDiagnostics(manifestText: string): {
   }
   const parsed = ModuleManifestSchema.safeParse(raw);
   if (!parsed.success) {
-    // schema 诊断按字段归类到 §7 检查类目（id/permissions/storage/tables/compat），
-    // 其余归 schema——六类硬错在报告里保持可追溯，而不是全部笼统报 schema。
+    // schema 诊断按字段归类到检查类目（id/permissions/compat），
+    // 其余归 schema——硬错在报告里保持可追溯，而不是全部笼统报 schema。
     const FIELD_TO_CHECK: Record<string, ValidateDiagnostic['check']> = {
       id: 'id',
       permissions: 'permissions',
-      storage: 'storage',
-      tables: 'tables',
       compat: 'compat',
       // manifest.license 的 SPDX 形状错归入 license 类目（与包内 LICENSE 文件检查同目，
       // 但两者是独立规则：文件存在性 vs 声明形状，互不掩盖，见下方 ④）
@@ -311,7 +310,7 @@ export function validateModulePackage(input: ModulePackageInput): ValidateResult
   const errors: ValidateDiagnostic[] = [];
   const warnings: ValidateDiagnostic[] = [];
 
-  // manifest 本体：raw-parse + schema（含未知权限 / core 自建表缺 tables 等硬护栏）
+  // manifest 本体：raw-parse + schema（含未知权限等硬护栏）
   const { diagnostics: schemaDiagnostics, manifest } = parseManifestWithDiagnostics(input.manifestText);
   errors.push(...schemaDiagnostics);
 
@@ -336,58 +335,16 @@ export function validateModulePackage(input: ModulePackageInput): ValidateResult
       });
     }
 
-    // ② storage.accepts 与实现用法一致性：self（自托管）模块连自己的库（连接串走配置页），
-    //    core（分表隔离）模块的 schema 由包内 migrations/ 建——「包内自带迁移」却只声明 self =
-    //    声明与实现不符（迁移没人执行，表永远建不出来）。
+    // ② 迁移与实现一致性（原 ②③ 随 PR #421 删除）：使用平台库的模块在专属库/schema 内自建表，
+    //    包内 migrations/ 仍由平台执行；表名前缀与外键护栏（sharedGuardProblems）继续管
+    //    迁移文本本身：申报清单已不存在，只对照「迁移建的表必须带模块前缀、外键不得跨模块」。
     const hasMigrations = Object.keys(input.migrations ?? {}).length > 0;
-    const accepts = manifest.storage?.accepts ?? (['self'] as const);
-    if (hasMigrations && accepts.length === 1 && accepts[0] === 'self') {
-      errors.push({
-        level: 'error',
-        check: 'storage',
-        message:
-          '包内携带 migrations/ 但 storage.accepts 只有 self——core（自建表）落点才执行包内迁移，声明与实现不符（docs/modules.md §4）',
-      });
-    }
-
-    // ③ tables 清单 vs 迁移建表：core（自建表）形态——带 tables 申报或包内有迁移——逐一对照。
-    //    declaration=self 的安装检查不拦表清单/迁移缺失：自托管接线归模块，作者侧
-    //    publish-time validate（无 declaration）仍兜住「core 自建表必带迁移与清单」。
-    const declaration = manifest.storage?.declaration;
-    const coreForm = accepts.includes('core');
-    const selfBuilt = coreForm && declaration !== 'self' &&
-      ((manifest.tables?.length ?? 0) > 0 || hasMigrations);
-    if (selfBuilt) {
-      const migrationEntries = Object.entries(input.migrations ?? {});
-      if (migrationEntries.length === 0) {
-        errors.push({
-          level: 'error',
-          check: 'tables',
-          message: 'storage.accepts 含 core（自建表）但包内没有 migrations/',
-        });
-      }
+    const migrationEntries = Object.entries(input.migrations ?? {});
+    if (hasMigrations) {
       const createdOf = (entries: Array<[string, string]>): Set<string> => {
         const set = new Set<string>();
         for (const [, sql] of entries) for (const name of tableNamesFromSql(sql)) set.add(name);
         return set;
-      };
-      const reportMismatch = (created: Set<string>, declared: Set<string>): void => {
-        const undeclared = [...created].filter((t) => !declared.has(t));
-        const missing = [...declared].filter((t) => !created.has(t));
-        if (undeclared.length > 0) {
-          errors.push({
-            level: 'error',
-            check: 'tables',
-            message: `迁移建了未申报的表：${undeclared.join(', ')}（core 库不接收未经申报的表，硬规则）`,
-          });
-        }
-        if (missing.length > 0) {
-          errors.push({
-            level: 'error',
-            check: 'tables',
-            message: `tables 申报了迁移未建的表：${missing.join(', ')}（清单与迁移必须一致）`,
-          });
-        }
       };
       // 不支持/矟形的语法位置：发布期明确拒绝（不能静默跳过）。
       for (const [name, sql] of migrationEntries) {
@@ -395,16 +352,13 @@ export function validateModulePackage(input: ModulePackageInput): ValidateResult
           errors.push({ level: 'error', check: 'tables', message: `${name}：${problem}` });
         }
       }
-      // 迁移建表 ↔ manifest.tables（逻辑名=物理名）；护栏③（前缀 + 禁跨模块外键）与装配期
-      // `checkSharedGuards` 共用同一份实现（分表隔离的两类护栏，#55→#349 U5 同一套）。
-      reportMismatch(createdOf(migrationEntries), new Set(manifest.tables ?? []));
+      // 护栏③（前缀 + 禁跨模块外键）与装配期 `checkSharedGuards` 共用同一份实现。
+      // 申报清单已删，传建表全集当清单，让 sharedGuardProblems 只产前缀/外键两类问题。
       for (const problem of sharedGuardProblems({
         moduleId: manifest.id,
-        tables: manifest.tables ?? [],
+        tables: [...createdOf(migrationEntries)],
         migrations: migrationEntries.map(([name, sql]) => ({ name, sql })),
       })) {
-        // 护栏②（未申报的表）上面已有更贴切的人话诊断，这里只补护栏③两类，防重复报。
-        if (problem.kind === 'undeclared') continue;
         errors.push({ level: 'error', check: 'tables', message: problem.message });
       }
 
@@ -483,8 +437,6 @@ export function validateModulePackage(input: ModulePackageInput): ValidateResult
       'runtimes',
       'route',
       'permissions',
-      'storage',
-      'tables',
       'config',
       'compat',
       'description',

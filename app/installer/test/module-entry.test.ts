@@ -3,7 +3,8 @@
  * #269 安装器模块入口测试：向导③ 来源入口 / 权限门禁用户面 / 资源名重算 / token 真验接线 / 装配条目。
  *
  * 验收对照：
- * - ③ 粘来源 → 装配前展示 来源/版本/SRI/permissions/落点；未知能力点名拒绝；
+ * - ③ 粘来源 → 装配前展示 来源/版本/SRI/permissions；未知能力点名拒绝；
+ *   （PR #421：无「落点」展示——数据落点随 core 走，不是安装选项）
  * - ③ 改模块后资源名预览重算（previewResources 被以新 id 调用）；
  * - ④ 把 {id, source} 条目 + yes 传给部署；
  * - ① token 形状放宽（#269）+ verifyToken 真验：无效 token 显示 CF 原话，网络/权限问题分开报。
@@ -44,8 +45,6 @@ const PREVIEW: WizardModuleAdd = {
   version: '1.2.0',
   integrity: 'sha512-AAAABBBBCCCCDDDDEEEEFFFF',
   permissions: ['storage', 'notify'],
-  storageAccepts: ['core', 'self'],
-  storagePreferred: 'core',
   manifestHash: 'a'.repeat(64),
 };
 
@@ -86,7 +85,7 @@ async function serve(deps: Partial<WizardDeps> & Pick<WizardDeps, 'getState' | '
 }
 
 describe('#269 ③ 来源入口（向导）', () => {
-  it('粘安装串 → 展示 来源/版本/SRI/permissions/落点，并重算资源名', async () => {
+  it('粘安装串 → 展示 来源/版本/SRI/permissions，并重算资源名', async () => {
     const holder: { state: WizardState } = {
       state: initialWizardState(join(root, 'demo', 'unself'), {
         modules: ['hello'],
@@ -111,9 +110,8 @@ describe('#269 ③ 来源入口（向导）', () => {
       expect(added.status).toBe(200);
       expect(added.json.id).toBe('todo');
 
-      // 状态：模块并入 + 落点单选可渲染 + 资源名重算（③ 改模块后不再沿用启动快照）
+      // 状态：模块并入 + 资源名重算（③ 改模块后不再沿用启动快照）
       expect(holder.state.moduleAdds.map((m) => m.id)).toEqual(['todo']);
-      expect(holder.state.storageOptions.find((o) => o.id === 'todo')?.accepts).toEqual(['core', 'self']);
       expect(previewCalls.at(-1)).toEqual(['hello', 'todo']);
       expect(holder.state.resourceNames).toEqual([{ kind: 'Worker', name: 'demo-hello-todo' }]);
 
@@ -132,7 +130,6 @@ describe('#269 ③ 来源入口（向导）', () => {
         integrity: 'sha512-AAAABBBBCCCCDDDDEEEEFFFF',
       });
       expect(st.moduleAdds[0]!.permissions).toEqual(['storage', 'notify']);
-      expect(st.moduleAdds[0]!.storageAccepts).toEqual(['core', 'self']);
     } finally {
       srv.close();
     }
@@ -207,14 +204,13 @@ describe('#269 ③ 来源入口（向导）', () => {
     try {
       await srv.post('/api/step1', { token: TOKEN });
       await srv.post('/api/step3/add', { source: PREVIEW.source });
-      await srv.post('/api/step3', { modules: 'hello,todo' });
-      await srv.post('/api/step3b', { choices: {}, sharedConsent: true });
+      await srv.post('/api/step3', { modules: 'hello,todo' }); // ③ 确认 → 直接 ready（无存储步）
       const start = await srv.post('/api/step4', {});
       expect(start.status).toBe(202);
       for (let i = 0; i < 50 && captures.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
       expect(captures).toHaveLength(1);
       expect(captures[0]!.modules).toEqual([
-        { id: 'hello', source: 'npm:@unself/hello@0.1.2' },
+        { id: 'hello', source: 'npm:@unself/hello@0.2.0' },
         { id: 'todo', source: PREVIEW.source },
       ]);
       expect(captures[0]!.yes).toBe(true);
@@ -302,8 +298,7 @@ describe('#269 ① token 形状放宽 + 真验接线', () => {
       expect((await srv.post('/api/step1', { token: TOKEN })).status).toBe(200);
       expect(holder.state.step).toBe('domain');
       await srv.post('/api/step2', { choice: 'workers' });
-      await srv.post('/api/step3', { modules: 'hello' });
-      await srv.post('/api/step3b', { choices: {}, sharedConsent: false });
+      await srv.post('/api/step3', { modules: 'hello' }); // ③ 确认 → 直接 ready（无存储步）
       await srv.post('/api/step4', {});
       for (let i = 0; i < 50 && captures.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
       expect(captures[0]!.token).toBe(TOKEN);
@@ -314,35 +309,35 @@ describe('#269 ① token 形状放宽 + 真验接线', () => {
 });
 
 describe('#269 状态机纯函数', () => {
-  it('addModule 并入 modules/storageOptions/moduleAdds；重复 id 报 problem', () => {
+  it('addModule 并入 modules/moduleAdds；重复 id 报 problem', () => {
     const s = initialWizardState(join(root, 'demo', 'unself'), { modules: ['hello'] });
-    const r = addModule(s, { ...PREVIEW, storageAccepts: [...PREVIEW.storageAccepts] });
+    const r = addModule(s, { ...PREVIEW });
     expect(r.problem).toBeNull();
     expect(r.state.modules).toEqual(['hello', 'todo']);
-    expect(r.state.storageOptions).toEqual([{ id: 'todo', accepts: ['core', 'self'], preferred: 'core' }]);
-    const again = addModule(r.state, { ...PREVIEW, storageAccepts: [...PREVIEW.storageAccepts] });
+    expect(r.state.moduleAdds.map((m) => m.id)).toEqual(['todo']);
+    const again = addModule(r.state, { ...PREVIEW });
     expect(again.problem).toMatch(/已在本次装配清单/);
     expect(again.state).toBe(r.state);
   });
 
   it('resetWizard（⑥ 幂等重跑）保留已添加模块', () => {
     const s = initialWizardState(join(root, 'demo', 'unself'), { modules: ['hello'] });
-    const added = addModule(s, { ...PREVIEW, storageAccepts: [...PREVIEW.storageAccepts] }).state;
+    const added = addModule(s, { ...PREVIEW }).state;
     const reset = resetWizard(added);
     expect(reset.step).toBe('ready');
     expect(reset.moduleAdds).toHaveLength(1);
-    expect(reset.storageOptions.find((o) => o.id === 'todo')).toBeDefined();
+    expect(reset.moduleAdds.find((m) => m.id === 'todo')).toBeDefined();
   });
 
   it('deployModules：只保留仍在 modules 里的条目，来源条目带 source', () => {
     const s = initialWizardState(join(root, 'demo', 'unself'), { modules: ['hello'] });
-    const added = addModule(s, { ...PREVIEW, storageAccepts: [...PREVIEW.storageAccepts] }).state;
+    const added = addModule(s, { ...PREVIEW }).state;
     // #77：一律对象条目（官方模块写 npm 串，来源模块写原串）
     expect(deployModules(added)).toEqual([
-      { id: 'hello', source: 'npm:@unself/hello@0.1.2' },
+      { id: 'hello', source: 'npm:@unself/hello@0.2.0' },
       { id: 'todo', source: PREVIEW.source },
     ]);
-    expect(deployModules({ ...added, modules: ['hello'] })).toEqual([{ id: 'hello', source: 'npm:@unself/hello@0.1.2' }]);
+    expect(deployModules({ ...added, modules: ['hello'] })).toEqual([{ id: 'hello', source: 'npm:@unself/hello@0.2.0' }]);
   });
 });
 

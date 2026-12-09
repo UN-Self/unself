@@ -30,17 +30,16 @@ export const S3StorageSchema = z.object({
 export const StorageSchema = z.discriminatedUnion('provider', [R2StorageSchema, S3StorageSchema]);
 
 /**
- * 模块条目（决策 #77 A 方案）：**只收对象形态**（`{ id, source, storage? }`）。
+ * 模块条目（决策 #77 A 方案）：**只收对象形态**（`{ id, source }`）。
  * 旧形态的裸字符串（`"hello"` = builtin 目录特例）已删除——官方模块也写 npm 串，与第三方同一个解析器。
  * 裸字符串会给人话迁移错（见 parseUnselfConfigText），不静默猜包名（猜包名 = 变相的官方特权）。
+ * PR #421：无 storage 字段——数据落点随 core 走，不是安装选项（docs/modules.md §4.2）。
  */
 export const ModuleEntrySchema = z.object({
   /** 实例内模块 id（决策 #59：全局唯一身份=包名/来源，id 只是实例内名字）。 */
   id: z.string().regex(/^[a-z][a-z0-9-]+$/),
   /** 来源：npm:/github:/https:/file:（docs/modules.md §1；四协议，无 official 协议）。 */
   source: z.string().min(1),
-  /** 存储选择覆写（#55，来自向导③½/CLI --storage）：declaration ∈ manifest.storage.accepts。 */
-  storage: z.object({ declaration: z.string().min(1) }).optional(),
 });
 
 export const UnselfConfigSchema = z.object({
@@ -70,14 +69,13 @@ export interface NormalizedModuleEntry {
   /** 来源字符串（npm:/github:/https:/file:）。 */
   source: string;
   /** 存储选择覆写（#55）：用户选定四级之一（向导③½ / CLI 覆写）；undefined = preferred ?? core。 */
-  storage?: { declaration: string };
 }
 
-/** config.modules 归一化：对象条目 → 统一 {id, source, storage?}；同 id 重复条目拒绝。 */
+/** config.modules 归一化：对象条目 → 统一 {id, source}；同 id 重复条目拒绝。 */
 export function normalizeModuleEntries(modules: UnselfConfig['modules']): NormalizedModuleEntry[] {
   const seen = new Set<string>();
   return modules.map((m) => {
-    const entry: NormalizedModuleEntry = { id: m.id, source: m.source, ...(m.storage ? { storage: m.storage } : {}) };
+    const entry: NormalizedModuleEntry = { id: m.id, source: m.source };
     if (seen.has(entry.id)) {
       throw new Error(`unself.config.jsonc modules 出现重复模块 id："${entry.id}"（同 id 只允许一个条目）`);
     }

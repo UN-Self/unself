@@ -319,7 +319,7 @@ function apply0012(sqlite: DatabaseSync): void {
 }
 
 describe('0012 落点列（老库 0001-0011 已应用 + 0012，#348）', () => {
-  it('存量行升级：mode 补默认 cloudflare，entry/storage_level 为 NULL', () => {
+  it('存量行升级：mode 补默认 cloudflare，entry 为 NULL（storage_level 同批建列，后由 0018 删）', () => {
     const sqlite = legacyCoreDb0011();
     try {
       sqlite
@@ -486,6 +486,7 @@ describe('0013 credential_hash 列（老库 0001-0012 已应用 + 0013，#349）
 /**
  * #349 U5 0014 storage_level 两值收敛：硬性走「存量老库升级」路径——0001-0013 已应用、
  * 种旧值行后再跑 0014（createCoreDb 是全新库，测不到存量值映射语义）。
+ * 0018 删列后 0014 仍只增不改：老库升级链（0001-0014 → … → 0018）照常可重放。
  */
 function legacyCoreDb0013(): DatabaseSync {
   const dir = fileURLToPath(new URL('../migrations/core/', import.meta.url));
@@ -592,6 +593,88 @@ describe('0014 storage_level 两值收敛（老库 0001-0013 已应用 + 0014，
         .map((s) => s.trim())
         .filter(Boolean);
     expect(stmts(pg)).toEqual(stmts(core));
+  });
+});
+
+/**
+ * PR #421 0018 删 storage_level 列：0014 已收敛两值，0017 重建表仍带着它；落点改由
+ * 部署环境提供（docs/modules.md §4.2）后列失去事实承载，接口面已删（PR #421），
+ * 数据面对齐——硬性走「0017 建出的真表」路径：0001-0017 全应用后种行、再跑 0018。
+ */
+function legacyCoreDb0017(): DatabaseSync {
+  const dir = fileURLToPath(new URL('../migrations/core/', import.meta.url));
+  const sqlite = new DatabaseSync(':memory:');
+  const applied = readdirSync(dir)
+    .map((file) => ({ file, prefix: /^(\d{4})_/.exec(file)?.[1] }))
+    .filter(({ file, prefix }) => prefix !== undefined && Number(prefix) <= 17 && file.endsWith('.sql'))
+    .sort((a, b) => a.file.localeCompare(b.file));
+  for (const { file } of applied) {
+    sqlite.exec(readFileSync(`${dir}/${file}`, 'utf8'));
+  }
+  return sqlite;
+}
+
+function apply0018(sqlite: DatabaseSync): void {
+  sqlite.exec(readFileSync(fileURLToPath(new URL('../migrations/core/0018_drop_storage_level.sql', import.meta.url)), 'utf8'));
+}
+
+describe('0018 删 storage_level 列（老库 0001-0017 已应用 + 0018，PR #421）', () => {
+  it('删列后表结构无 storage_level，既有行数据不受影响', () => {
+    const sqlite = legacyCoreDb0017();
+    try {
+      // 0017 建出的表带着 storage_level（可写两值）；种一行带值的行，验证删列不伤同行其他列
+      sqlite
+        .prepare("INSERT INTO module_registry (id, enabled, version, manifest_json, storage_level, mode, entry) VALUES ('hello', 1, '1.0.0', '{}', 'core', 'connect', 'https://team.example.com/m/hello/')")
+        .run();
+      const before = sqlite.prepare("SELECT storage_level FROM module_registry WHERE id = 'hello'").get();
+      expect(before).toEqual({ storage_level: 'core' });
+
+      apply0018(sqlite);
+
+      const cols = (sqlite.prepare('PRAGMA table_info(module_registry)').all() as Array<{ name: string }>).map((c) => c.name);
+      expect(cols).not.toContain('storage_level');
+      // 同行其余列原样保留（删列只丢本列）
+      const row = sqlite.prepare("SELECT id, enabled, version, mode, entry, credential_hash, config_values, lifecycle FROM module_registry WHERE id = 'hello'").get() as Record<string, unknown>;
+      expect(row).toMatchObject({
+        id: 'hello',
+        enabled: 1,
+        version: '1.0.0',
+        mode: 'connect',
+        entry: 'https://team.example.com/m/hello/',
+        lifecycle: 'pending',
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('旧写入面翻车：INSERT/UPDATE/SELECT storage_level 都报错（列真没了，不是改了名）', () => {
+    const sqlite = legacyCoreDb0017();
+    try {
+      apply0018(sqlite);
+      expect(() =>
+        sqlite.prepare("INSERT INTO module_registry (id, enabled, manifest_json, storage_level) VALUES ('x', 1, '{}', 'core')").run(),
+      ).toThrow(/storage_level/);
+      expect(() =>
+        sqlite.prepare("UPDATE module_registry SET storage_level = 'core' WHERE id = 'x'").run(),
+      ).toThrow(/storage_level/);
+      expect(() => sqlite.prepare('SELECT storage_level FROM module_registry').all()).toThrow(/storage_level/);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('新写入面可用：删列后 upsert 七列照常（与 control-plane SQL 单点同形状）', () => {
+    const sqlite = legacyCoreDb0017();
+    try {
+      apply0018(sqlite);
+      sqlite
+        .prepare("INSERT INTO module_registry (id, enabled, version, manifest_json, mode, entry, credential_hash) VALUES ('fresh', 1, '1.0.0', '{}', 'direct', NULL, NULL)")
+        .run();
+      expect(sqlite.prepare("SELECT id, mode FROM module_registry WHERE id = 'fresh'").get()).toEqual({ id: 'fresh', mode: 'direct' });
+    } finally {
+      sqlite.close();
+    }
   });
 });
 

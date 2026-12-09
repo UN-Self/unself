@@ -12,7 +12,7 @@ import { fetchConnectStatus, removeModule } from '../lib/modules-install-api'
  * ModulesPage / AuditPage 行为测试（#208，docs/testing.md 两问检验）：
  * - 模块页：加载三态（骨架/错误卡/列表）+ 空态 + 启停开关行内翻转与失败提示
  * - 审计页：加载三态 + 空态 + 倒序只读行（时间/动作/操作者/对象）
- * - 模块页 U7（#349）：反连行「测试」按钮（点击才测）+ 行内在线/离线结果 + 存储列文案收敛
+ * - 模块页 U7（#349）：反连行「测试」按钮（点击才测）+ 行内在线/离线结果
  * - 模块页 U10（#349）：行内「移除」——站内 danger 确认后才 DELETE；取消/Esc 不发请求；确认后行消失；失败行内提示
  * 均通过 mock 数据源函数（fetchAdminModules/fetchAuditLog/toggleModule/fetchConnectStatus/removeModule）驱动状态，
  * 断言用户可见结果（骨架在场、行文本、role=alert），不碰实现细节。
@@ -42,7 +42,6 @@ const mod = (over: Partial<AdminModule> = {}): AdminModule => ({
   version: '0.1.0',
   mode: 'direct',
   entry: null,
-  storage_level: null,
   ...over,
 })
 
@@ -86,19 +85,19 @@ describe('ModulesPage（#208）', () => {
     wrapper.unmount()
   })
 
-  it('落点三列可见（#348/#107 消费面）：mode+存储，connect 模式带接入 URL', async () => {
+  it('落点可见（#348/#107 消费面）：接入方式给人话，connect 模式带接入 URL', async () => {
     vi.mocked(fetchAdminModules).mockResolvedValue([
-      mod({ id: 'a', mode: 'direct', storage_level: 'core' }),
-      mod({ id: 'b', mode: 'connect', entry: 'https://team.example.com/m/b/', storage_level: null }),
+      mod({ id: 'a', mode: 'direct' }),
+      mod({ id: 'b', mode: 'connect', entry: 'https://team.example.com/m/b/' }),
     ])
     const wrapper = mount(ModulesPage)
     await flushPromises()
 
     const rows = wrapper.findAll('[data-test="module-provisioning"]')
     expect(rows).toHaveLength(2)
-    // U7 存储文案收敛：旧值 dedicated→Core、null→自托管
-    expect(rows[0]!.text()).toBe('落点 直连 · 存储 Core')
-    expect(rows[1]!.text()).toBe('落点 反连 · 存储 自托管 · 接入 https://team.example.com/m/b/')
+    // 存储落点已删（PR #421）：行内不再有「存储」段
+    expect(rows[0]!.text()).toBe('落点 直连')
+    expect(rows[1]!.text()).toBe('落点 反连 · 接入 https://team.example.com/m/b/')
     wrapper.unmount()
   })
 
@@ -160,11 +159,7 @@ describe('ModulesPage（#208）', () => {
     wrapper.unmount()
   })
 
-  // ---- U7（#349）：反连行内「测试」按钮 + 存储列文案收敛 ----
-
-  /** 存储值含旧契约值（self/shared/dedicated/''），构造时不走严格字面量类型。 */
-  const modRaw = (id: string, storage_level: unknown): AdminModule =>
-    ({ id, enabled: true, version: '0.1.0', mode: 'direct', entry: null, storage_level }) as AdminModule
+  // ---- U7（#349）：反连行内「测试」按钮 ----
 
   it('U7：反连行有「测试」按钮；直连行没有按钮，只显示 —；挂载即不自动测', async () => {
     vi.mocked(fetchAdminModules).mockResolvedValue([
@@ -252,31 +247,6 @@ describe('ModulesPage（#208）', () => {
     await flushPromises()
     expect(fetchConnectStatus).toHaveBeenCalledTimes(2)
     expect(wrapper.find('[data-test="connect-status"]').text()).toBe('离线')
-    wrapper.unmount()
-  })
-
-  it('U7：存储列文案收敛——新旧值两头都认', async () => {
-    vi.mocked(fetchAdminModules).mockResolvedValue([
-      modRaw('a', 'core'),
-      modRaw('b', 'self'), // 旧契约值
-      modRaw('c', 'dedicated'), // 旧值→Core
-      modRaw('d', 'shared'), // 旧值→Core
-      modRaw('e', 'external'),
-      modRaw('f', null),
-      modRaw('g', ''), // 旧值容忍
-    ])
-    const wrapper = mount(ModulesPage)
-    await flushPromises()
-
-    const rows = wrapper.findAll('[data-test="module-provisioning"]')
-    expect(rows).toHaveLength(7)
-    expect(rows[0]!.text()).toBe('落点 直连 · 存储 Core')
-    expect(rows[1]!.text()).toBe('落点 直连 · 存储 自托管')
-    expect(rows[2]!.text()).toBe('落点 直连 · 存储 Core')
-    expect(rows[3]!.text()).toBe('落点 直连 · 存储 Core')
-    expect(rows[4]!.text()).toBe('落点 直连 · 存储 自托管')
-    expect(rows[5]!.text()).toBe('落点 直连 · 存储 自托管')
-    expect(rows[6]!.text()).toBe('落点 直连 · 存储 自托管')
     wrapper.unmount()
   })
 })

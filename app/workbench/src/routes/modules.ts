@@ -21,7 +21,6 @@ import {
 } from '../services/cf-routing';
 import { moduleRoutePattern, type ModuleManifest } from '@unself/contracts';
 import { configuredMailSender, deliverNotification } from '../services/notifications';
-import { STORAGE_LEVELS } from '@unself/control-plane/types';
 
 /**
  * 运行时装配入参（#349 模式一 + #369 挂载选择）：npm 规格 + 会话内 CF 凭证 + 账号维度 + 挂载。
@@ -52,7 +51,6 @@ export const InstallRequestSchema = z
     cfToken: z.string().min(1).max(200).optional(),
     accountId: z.string().min(1).max(64).optional(),
     scriptName: z.string().regex(/^[a-z][a-z0-9-]*$/).max(63).optional(),
-    storageLevel: z.enum(STORAGE_LEVELS).nullish(),
     mount: InstallMountSchema,
   })
   .superRefine((input, ctx) => {
@@ -252,7 +250,7 @@ export function registerModuleRoutes(app: Hono<{ Bindings: Bindings }>): void {
         // 三种挂载都是直连接入（#369）：有没有对外地址由 entry 表达，不由 mode 表达
         mode: 'direct',
         entry: mounted.entry,
-        storage_level: input.storageLevel ?? null,
+        // 存储落点不是安装选项（PR #421）：由 core 按部署环境提供，注册面不再携带
       });
       if (!registration.success) {
         return c.json({ error: 'invalid entry', detail: z.prettifyError(registration.error) }, 400);
@@ -332,7 +330,7 @@ export function registerModuleRoutes(app: Hono<{ Bindings: Bindings }>): void {
    * 本端点语义 = 写一行 mode='connect' + credential_hash + entry=core 隧道路由的 pending 态：
    * - 新建行：lifecycle=pending、enabled=0、0.0.0 占位 manifest（真清单归保存段）；
    *   pending 仍可拨号做「测试连接」（握手只拒 disabled）。
-   * - 重放（双击/重试）：只覆盖 credential_hash（及本次给出的 storageLevel），**保留
+   * - 重放（双击/重试）：只覆盖 credential_hash，**保留
    *   manifest/version/enabled**——模块自报的真清单不能被重记账清回占位。
    * - 已 active/disabled 行：409 拒写，整行不动——不能把已装好的模块打回 pending。
    *   「检查+写入」由单条 SQL 的 ON CONFLICT ... WHERE 原子承载，避免与管理员启停竞态。
@@ -345,7 +343,7 @@ export function registerModuleRoutes(app: Hono<{ Bindings: Bindings }>): void {
     if (!parsed.success) {
       return c.json({ error: 'invalid connect registration', detail: z.prettifyError(parsed.error) }, 400);
     }
-    const { moduleId, keyHash, storageLevel } = parsed.data;
+    const { moduleId, keyHash } = parsed.data;
     // core 分配路由（决策 #109）：反连模块的接入点 = core 自己的隧道路由 /m/<id>/，
     // 记账时刻即可知（请求 origin）。这也是 0012 CHECK（connect 必填 entry）的满足方式
     // ——记账段不放松数据层不变式， entry 指向的隧道面由 T2（core 隧道面）承接。
@@ -356,7 +354,6 @@ export function registerModuleRoutes(app: Hono<{ Bindings: Bindings }>): void {
       moduleId,
       keyHash,
       entry: routeEntry,
-      storageLevel: storageLevel ?? null,
     });
     if (!entry) {
       return c.json({ error: 'module already installed (lifecycle active/disabled)' }, 409);

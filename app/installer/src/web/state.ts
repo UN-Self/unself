@@ -9,9 +9,10 @@
 import { DEFAULT_MODULE_IDS, isOfficialModule, officialModuleEntry } from '../lib/official-modules';
 
 /** 向导步骤（①→⑥ 对应 auth→…→done/failed，reset 回 auth）。
- * #307：'module-config' = ③★ 模块配置（有 config 声明的选中模块逐模块一页，步序 modules 之后/storage 之前；
- * 无 config 声明的模块自动跳过——跳过表现为不落在该步，而非词表缺席）。 */
-export type WizardStep = 'auth' | 'domain' | 'modules' | 'module-config' | 'storage' | 'ready' | 'deploying' | 'done' | 'failed';
+ * #307：'module-config' = ③★ 模块配置（有 config 声明的选中模块逐模块一页，步序 modules 之后；
+ * 无 config 声明的模块自动跳过——跳过表现为不落在该步，而非词表缺席）。
+ * PR #421：无 'storage' 步——数据落点随 core 走，不是安装选项（docs/modules.md §4.2）。 */
+export type WizardStep = 'auth' | 'domain' | 'modules' | 'module-config' | 'ready' | 'deploying' | 'done' | 'failed';
 
 /** 渲染步序（#309 ② ?step= 回退守卫用；deploying/failed 归 ready，module-config 恒在序中）。 */
 export const WIZARD_STEP_ORDER: readonly WizardStep[] = [
@@ -19,7 +20,6 @@ export const WIZARD_STEP_ORDER: readonly WizardStep[] = [
   'domain',
   'modules',
   'module-config',
-  'storage',
   'ready',
   'done',
 ];
@@ -46,16 +46,6 @@ export interface WizardEvent {
   text: string;
 }
 
-/** 数据落点两值（#349 U5）：core（核心代管，分表隔离）| self（自托管）。 */
-export type StorageLevel = 'core' | 'self';
-
-/** 模块存储声明（manifest.storage 的向导投影）：用户从 accepts 里选。 */
-export interface WizardStorageOption {
-  id: string;
-  accepts: StorageLevel[];
-  preferred?: StorageLevel;
-}
-
 /** 资源名预览项（#272：向导页展示本实例会占用哪些 CF 资源名）。 */
 export interface WizardResourceName {
   kind: string;
@@ -63,7 +53,7 @@ export interface WizardResourceName {
 }
 
 /**
- * ③ 添加的第三方模块（#269）：来源入口的解析结果（来源/版本/SRI/permissions/落点）。
+ * ③ 添加的第三方模块（#269）：来源入口的解析结果（来源/版本/SRI/permissions）。
  * 只存展示与装配所需字段；manifest 原文不进状态（体积 + 无回读价值）。
  */
 export interface WizardModuleAdd {
@@ -75,8 +65,6 @@ export interface WizardModuleAdd {
   /** 包字节 SRI（sha512-…）；目录形态无下载字节时省略。 */
   integrity?: string;
   permissions: string[];
-  storageAccepts: StorageLevel[];
-  storagePreferred?: StorageLevel;
   /** manifest 规范化哈希（进 lock 前展示用；不落盘）。 */
   manifestHash: string;
   /**
@@ -109,10 +97,6 @@ export interface WizardModuleConfig {
   id: string;
   fields: WizardConfigField[];
 }
-
-/** 数据落点知情同意提示（#55 → #349 U5）：core（自建表）落点的前置告知。 */
-export const SHARED_CONSENT_NOTE =
-  '该模块将在核心代管库中自建表：表名以模块 id 为前缀（分表隔离），禁止跨模块外键（护栏由装配器硬校验）。';
 
 /** 部署结果（⑤ 收尾：baseUrl + setup 深链 + 版本身份）。 */
 export interface WizardResult {
@@ -153,9 +137,7 @@ export interface WizardState {
   domain: string;
   /** 确认启用的模块 id。 */
   modules: string[];
-  /** 模块存储声明投影（③ 步渲染单选；空 = 全部按 preferred ?? core）。 */
-  storageOptions: WizardStorageOption[];
-  /** 添加的第三方模块（#269）：来源 + 解析后的版本/SRI/permissions/落点。 */
+  /** 添加的第三方模块（#269）：来源 + 解析后的版本/SRI/permissions。 */
   moduleAdds: WizardModuleAdd[];
   /**
    * ③★ 模块配置声明投影（#307）：只含「有 config 声明且已选中」的模块；
@@ -171,10 +153,6 @@ export interface WizardState {
   configValues: Record<string, Record<string, string>>;
   /** 本实例会占用的 CF 资源名（#272 预览；来自实例配置的命名空间派生）。 */
   resourceNames: WizardResourceName[];
-  /** 用户对每模块的存储选择（#55/#349 U5）；缺省模块 = preferred ?? self。 */
-  storageChoices: Record<string, StorageLevel>;
-  /** 存储落点知情同意已勾选（core 自建表落点的告知面；保留兼容既有动线）。 */
-  sharedConsent: boolean;
   events: WizardEvent[];
   error: WizardError | null;
   result: WizardResult | null;
@@ -185,14 +163,12 @@ export function initialWizardState(
   instancePath: string,
   options?: {
     modules?: string[];
-    storageOptions?: WizardStorageOption[];
     resourceNames?: WizardResourceName[];
     moduleAdds?: WizardModuleAdd[];
     /** ③★ 配置声明初始投影（#307：启动方注入；缺省 = 无配置页）。 */
     moduleConfigs?: WizardModuleConfig[];
   },
 ): WizardState {
-  const storageOptions = options?.storageOptions ?? [];
   const moduleAdds = options?.moduleAdds ?? [];
   const moduleConfigs = options?.moduleConfigs ?? [];
   return {
@@ -202,13 +178,10 @@ export function initialWizardState(
     domainChoice: null,
     domain: '',
     modules: options?.modules ?? [...DEFAULT_MODULE_IDS],
-    storageOptions,
     moduleAdds,
     moduleConfigs,
     configValues: {},
     resourceNames: options?.resourceNames ?? [],
-    storageChoices: {},
-    sharedConsent: false,
     events: [],
     error: null,
     result: null,
@@ -320,9 +293,9 @@ export function confirmModules(s: WizardState, modules: string[]): { state: Wiza
       };
     }
   }
-  // #307：确认后有 config 声明的选中模块 → 进 ③★（每模块一页）；全部无声明 → 直接 ③½（自动跳过）。
+  // #307：确认后有 config 声明的选中模块 → 进 ③★（每模块一页）；全部无声明 → 直接 ready（自动跳过）。
   const hasConfigPages = s.moduleConfigs.some((c) => ids.includes(c.id));
-  return { state: { ...s, modules: ids, step: hasConfigPages ? 'module-config' : 'storage' }, problem: null };
+  return { state: { ...s, modules: ids, step: hasConfigPages ? 'module-config' : 'ready' }, problem: null };
 }
 
 /**
@@ -356,9 +329,9 @@ export function saveConfigValues(
 }
 
 /**
- * ③★ 步进：全部已声明模块都保存过（有必填且全齐）→ 进 ③½（storage）；
+ * ③★ 步进：全部已声明模块都保存过（有必填且全齐）→ 进 ready；
  * 有模块还没收值 → problem（指出第一个未完成模块）。
- * 空 moduleConfigs（全部模块无 config 声明）= ③ 直接跳到 ③½，本函数不该被调。
+ * 空 moduleConfigs（全部模块无 config 声明）= ③ 直接 ready，本函数不该被调。
  */
 export function finishModuleConfig(s: WizardState): { state: WizardState; problem: string | null } {
   for (const cfg of s.moduleConfigs) {
@@ -371,8 +344,8 @@ export function finishModuleConfig(s: WizardState): { state: WizardState; proble
       }
     }
   }
-  // 已声明模块数 ≥ 0：全跳过（无声明）时语义上不会进入本步；有声明但全部值齐 → 进 ③½。
-  return { state: { ...s, step: 'storage' }, problem: null };
+  // 已声明模块数 ≥ 0：全跳过（无声明）时语义上不会进入本步；有声明但全部值齐 → 进 ready。
+  return { state: { ...s, step: 'ready' }, problem: null };
 }
 
 /**
@@ -394,33 +367,7 @@ export function collectConfigValues(s: WizardState): Record<string, Record<strin
   return out;
 }
 
-/**
- * ③½ 存储选择（#55/#349 U5）：逐模块从 accepts 里选；选了 accepts 之外 → 拒绝（不进 ④）。
- * 未声明 storage 的模块固定 self（自托管，undefined = self）。
- */
-export function chooseStorage(
-  s: WizardState,
-  choices: Record<string, string>,
-  sharedConsent: boolean,
-): { state: WizardState; problem: string | null } {
-  const next: Record<string, StorageLevel> = {};
-  const LEVELS: StorageLevel[] = ['core', 'self'];
-  for (const opt of s.storageOptions) {
-    const raw = choices[opt.id] ?? opt.preferred ?? 'self';
-    if (!(LEVELS as string[]).includes(raw)) {
-      return { state: s, problem: `模块 ${opt.id} 的存储选择「${raw}」不是两值词表之一（core/self，issue 349 U5）` };
-    }
-    const level = raw as StorageLevel;
-    if (!opt.accepts.includes(level)) {
-      return {
-        state: s,
-        problem: `模块 ${opt.id} 不支持「${level}」（声明仅支持 ${opt.accepts.join('/')}）——选了 accepts 之外的模式即拒绝安装（#55）`,
-      };
-    }
-    next[opt.id] = level;
-  }
-  return { state: { ...s, storageChoices: next, sharedConsent, step: 'ready' }, problem: null };
-}
+// ③½ 存储选择已随 PR #421 删除：数据落点随 core 走，不是安装选项（docs/modules.md §4.2）。
 
 /** ④ 由状态构造装配输入（workers.dev = domain 空串；storage 沿用 r2 默认）。
  * 模块条目一律 `{id, source}`（官方模块写 npm 串——决策 #77 A 方案）。 */
@@ -449,13 +396,12 @@ export function failDeploy(s: WizardState, err: WizardError): WizardState {
 
 /**
  * ⑥ 幂等重跑：清错误/结果/事件，保留已确认部署配置并回到 ready（token 只保留服务端会话）。
- * ③ 添加的第三方模块（#269）与 ③★ 配置声明/非 secret 值（#307）随 storageOptions/resourceNames
+ * ③ 添加的第三方模块（#269）与 ③★ 配置声明/非 secret 值（#307）随 resourceNames
  * 一起保留（重跑收敛同一终态：部署配置复用，token 与 secret 仍只在进程内存）。
  */
 export function resetWizard(s: WizardState): WizardState {
   const fresh = initialWizardState(s.instancePath, {
     modules: s.modules,
-    storageOptions: s.storageOptions,
     resourceNames: s.resourceNames,
     moduleAdds: s.moduleAdds,
   });
@@ -465,14 +411,12 @@ export function resetWizard(s: WizardState): WizardState {
     configValues: s.configValues,
     domainChoice: s.domainChoice,
     domain: s.domain,
-    storageChoices: s.storageChoices,
-    sharedConsent: s.sharedConsent,
     step: 'ready',
   };
 }
 
 /**
- * ③ 添加一个来源模块（#269）：并入 modules / storageOptions / moduleAdds。
+ * ③ 添加一个来源模块（#269）：并入 modules / moduleAdds。
  * 重复 id → problem（不静默覆盖）。返回新状态，原状态不动。
  */
 export function addModule(
@@ -482,22 +426,11 @@ export function addModule(
   if (s.moduleAdds.some((a) => a.id === add.id)) {
     return { state: s, problem: `模块 ${add.id} 已在本次装配清单里（要换来源请先刷新页面重来）` };
   }
-  const storageOptions = s.storageOptions.some((o) => o.id === add.id)
-    ? s.storageOptions
-    : [
-        ...s.storageOptions,
-        {
-          id: add.id,
-          accepts: add.storageAccepts,
-          ...(add.storagePreferred !== undefined ? { preferred: add.storagePreferred } : {}),
-        },
-      ];
   return {
     state: {
       ...s,
       modules: s.modules.includes(add.id) ? s.modules : [...s.modules, add.id],
       moduleAdds: [...s.moduleAdds, add],
-      storageOptions,
     },
     problem: null,
   };

@@ -13,8 +13,8 @@
  *
  * 业务代码一行不改：`worker/src/*` 在两边的差别只有「谁往 env 里塞东西」。
  *
- * **模块自己的迁移自己跑**：D1 上由装配器代跑，自部署时库在本机，属于 storage=self 的
- * 模块自治范围。记账表 `chat_migrations`，按文件名跳过（AGENTS.md：多模块共用库时
+ * **模块自己的迁移自己跑**：D1 上由装配器代跑，自部署时库在本机，属模块自治范围。
+ * 记账表 `chat_migrations`，按文件名跳过（AGENTS.md：多模块共用库时
  * 各自独立记账，否则同名迁移会被跳过）。
  */
 import { mkdir } from 'node:fs/promises';

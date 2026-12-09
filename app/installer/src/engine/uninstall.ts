@@ -1,28 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * 模块卸载（#270，W4 验收④「卸载走生命周期端点导出与清理，验完库里无残留表」）。
+ * 模块卸载（#270；PR #421 改口径：卸载 = 删专属资源，不逐表 DROP）。
  *
- * 卸载策略 = **平台按 `tables` 清单清理**（`@unself/contracts` 的
- * `MODULE_UNINSTALL_STRATEGY` / `platformUninstallPlan()` 是契约定案，不是本文件另定）：
+ * 卸载策略 = **平台删该模块的专属资源**（`@unself/contracts` 的 `MODULE_UNINSTALL_STRATEGY` /
+ * `platformUninstallPlan()` 是契约定案，不是本文件另定）：CF 形态删整个专属 D1 库
+ * （`unself-<id>`，与装配期 `ensureD1(dedicatedDbNameFor(id))` 建库一一对应）。
  * 引擎只有「上传 Worker」通道，调不到模块入口对象；存量模块也没有 `/life/purge`。
  *
  * 执行顺序（硬）：
- *   ① 撤 zone 路由（domain 形态）→ ② 删模块 Worker → ③ 按注册表快照的
- *   `storage.declaration` + `manifest.tables` 清单 `DROP TABLE` → ④ 清该模块的迁移记账表
- *   （`unself_migrations_<id>`，#248/#255 同一套，**不另造第二套**）→ ⑤ 注册表删行
- *   （行没了 = `checkTokenGate` 404 = 该模块 token 失效）→ ⑥ 更新 `unself.lock` 台账。
+ *   ① 撤 zone 路由（domain 形态）→ ② 删模块 Worker → ③ 删专属 D1 库（整库删，库内
+ *   各模块数据表与迁移记账表 `unself_migrations_<id>` 随库消失，#248/#255 同一套记账
+ *   不需要单独清）→ ④ 注册表删行（行没了 = `checkTokenGate` 404 = 该模块 token 失效）
+ *   → ⑤ 更新 `unself.lock` 台账（模块条目 + 专属库 + worker 台账一并去除）。
  *
- * 「不许误删」硬规则：只删 `manifest.tables` 清单里的表 + 本模块记账表；
- * 保留表（module_registry / module_kv / setup_tokens / instance_config / sqlite_* /
- * _cf_* / 别人的 unself_migrations_*）一律拒绝。
+ * 「不许误删」硬规则：只删 `unself-<id>` 这一个专属库；core / modules 共享库与别人的
+ * 专属库一律不碰。库不存在（本来没装 / CF 形态前老实例）→ 幂等跳过。
  *
- * 幂等：路由不存在/Worker 不存在/库不存在/注册表无该行 → 记日志继续，不报错。
+ * 幂等：路由不存在/Worker 不存在/专属库不存在/注册表无该行 → 记日志继续，不报错。
  */
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ModuleManifestSchema, platformUninstallPlan, type PlatformUninstallPlan } from '@unself/contracts';
-import { migrationsTableFor } from '@unself/control-plane';
 import { writeConfig } from './assemble';
 import { CredentialsMissingError, credentialsMissingMessage, resolveAuth } from './auth';
 import { createCoreControlPlane } from './control-plane';
@@ -41,6 +40,7 @@ import {
   CloudflareApiError,
   d1List,
   d1Query,
+  d1Delete,
   deleteWorker,
   findAccountId,
   findZone,
@@ -51,12 +51,10 @@ import {
 /** 卸载结果（打印/断言用）。 */
 export interface RemoveModuleResult {
   moduleId: string;
-  /** 生效数据落点（注册表快照算得）。 */
-  level: PlatformUninstallPlan['level'];
-  /** 实际删除的表（清单内，逐个 DROP）。 */
-  tablesDropped: string[];
-  /** 被清的迁移记账表名（无则 null）。 */
-  ledgerTable: string | null;
+  /** 生效卸载计划（契约 `platformUninstallPlan`：按 id 定位的专属资源形态）。 */
+  plan: PlatformUninstallPlan;
+  /** 专属 D1 库是否已删（selfManagedStorage 模块为 false；库不存在时也 false，幂等）。 */
+  databaseDeleted: boolean;
   routeRemoved: boolean;
   workerDeleted: boolean;
   removedFromRegistry: boolean;
@@ -72,23 +70,6 @@ export interface RemoveModuleOptions {
   /** 覆盖配置（测试注入；缺省 loadUnselfConfig(rootDir)）。 */
   configOverride?: UnselfConfig;
   log?: (msg: string) => void;
-}
-
-/** 保留表（绝不删）：core 的注册表/基建表 + 平台记账表 + SQLite/CF 内部表。 */
-const RESERVED_TABLE_RE = /^(module_registry|module_kv|module_notify|setup_tokens|instance_config|sqlite_|_cf_|unself_migrations_)/;
-
-/** 待删表名硬校验（防清单被写坏误删别的模块/平台表）。 */
-export function assertDroppable(input: { moduleId: string; level: string; tables: string[] }): void {
-  for (const table of input.tables) {
-    if (!/^[a-z][a-z0-9_]*$/.test(table)) {
-      throw new Error(`模块 ${input.moduleId} 的 tables 清单含非法表名 "${table}"——拒绝卸载（宁停不住）`);
-    }
-    if (RESERVED_TABLE_RE.test(table)) {
-      throw new Error(
-        `模块 ${input.moduleId} 的 tables 清单指向保留表 "${table}"——拒绝删除（模块不得申报平台/core 表）`,
-      );
-    }
-  }
 }
 
 /** 卸载主入口（命名空间状态只活在本次运行内，与 runNineSteps 同规）。 */
@@ -115,33 +96,29 @@ async function removeModuleInner(input: RemoveModuleOptions, config: UnselfConfi
   const dbs = await d1List(client, accountId);
   const coreDb = dbs.find((db) => db.name === coreDbName());
 
-  // ---- 读注册表快照（删表清单的唯一依据；读不到 → 只能做路由/Worker/删行，不能猜表） ----
-  let plan: PlatformUninstallPlan = { moduleId, level: 'core', tables: [] };
+  // ---- 读注册表快照（只取模块 id；删除对象由 id 派生，manifest 不再承载落点） ----
+  let plan: PlatformUninstallPlan = platformUninstallPlan({ id: moduleId });
   let registryFound = false;
   if (coreDb) {
     try {
       const coreCp = createCoreControlPlane(client, accountId, coreDb.uuid);
       const entry = (await coreCp.readRegistry()).find((m) => m.id === moduleId);
       if (entry && entry.manifest && typeof entry.manifest === 'object') {
-        const manifest = ModuleManifestSchema.parse(entry.manifest);
-        plan = platformUninstallPlan(manifest);
+        // parse 只为验快照合法性（新契约无 storage/tables 字段）；卸载按 id 删专属资源，不读 manifest 内容
+        ModuleManifestSchema.parse(entry.manifest);
+        plan = platformUninstallPlan({ id: moduleId });
         registryFound = true;
-        log(
-          `注册表快照：${moduleId} 落点 ${plan.level}，tables 清单 ${plan.tables.length} 张` +
-            (plan.tables.length > 0 ? `（${plan.tables.join('、')}）` : ''),
-        );
+        log(`注册表快照在案：${moduleId}（卸载按 id 删专属资源）`);
       }
     } catch (err) {
-      log(`注册表不可读（${err instanceof Error ? err.message : String(err)}）——跳过按清单删表`);
+      log(`注册表不可读（${err instanceof Error ? err.message : String(err)}）——照常按 id 卸载`);
     }
   } else {
-    log(`core 库 ${coreDbName()} 不存在——跳过注册表与按清单删表`);
+    log(`core 库 ${coreDbName()} 不存在——跳过注册表读取`);
   }
   if (!registryFound) {
-    log(`注册表无模块 ${moduleId} 快照：按幂等处理（无清单可删，绝不猜表名）`);
+    log(`注册表无模块 ${moduleId} 快照：按幂等处理（照常删专属资源与 Worker）`);
   }
-
-  assertDroppable({ moduleId, level: plan.level, tables: plan.tables });
 
   // ---- ① 撤 zone 路由（domain 形态；workers.dev 形态无路由） ----
   let routeRemoved = false;
@@ -171,33 +148,33 @@ async function removeModuleInner(input: RemoveModuleOptions, config: UnselfConfi
     }
   }
 
-  // ---- ③④ 按 tables 清单删表 + 清本模块记账表（同一库：#248/#255 同一套记账） ----
-  const tablesDropped: string[] = [];
-  let ledgerTable: string | null = null;
-  if (plan.level === 'core') {
+  // ---- ③ 删专属 D1 库（PR #421 口径：卸载 = 删库，不逐表 DROP） ----
+  // 库名与装配期 ensureD1(dedicatedDbNameFor(id)) 建库一一对应；整库删后模块数据表与
+  // 记账表 unself_migrations_<id>（#248/#255 同一套）随库消失，无需单独清。
+  let databaseDeleted = false;
+  if (plan.resource === 'dedicated-database' && !plan.selfManagedStorage) {
     const targetName = dedicatedDbNameFor(moduleId);
     const target = dbs.find((db) => db.name === targetName);
     if (!target) {
-      log(`落点 core 的库 ${targetName} 不存在——跳过表清理（幂等）`);
+      log(`专属库 ${targetName} 不存在（幂等：本来没装或老实例）`);
     } else {
-      for (const table of plan.tables) {
-        await d1Query(client, accountId, target.uuid, `DROP TABLE IF EXISTS "${table}"`);
-        tablesDropped.push(table);
+      // CF 对不存在库的 DELETE 回 404：并发卸载/重跑时按幂等处理，其余错误照抛
+      try {
+        await d1Delete(client, accountId, target.uuid);
+        databaseDeleted = true;
+        log(`已删除专属库 ${targetName}（整库删：数据表与记账表 unself_migrations_${moduleId.replaceAll('-', '_')} 随库消失）`);
+      } catch (err) {
+        const missing = err instanceof CloudflareApiError && err.status === 404;
+        if (!missing) throw err;
+        log(`专属库 ${targetName} 已不存在（幂等）`);
       }
-      // 记账表（#55 护栏①）：卸完必须清——否则重装时迁移记账命中、表却不重建（永久缺表）
-      ledgerTable = migrationsTableFor(moduleId);
-      await d1Query(client, accountId, target.uuid, `DROP TABLE IF EXISTS "${ledgerTable}"`);
-      log(
-        `已清理 ${targetName}：` +
-          (plan.tables.length > 0 ? `${plan.tables.join('、')}（${plan.tables.length} 张表）` : '无清单表') +
-          ` + 记账表 ${ledgerTable}`,
-      );
     }
   } else {
-    log(`落点 self：自托管，平台不碰模块数据（归模块自己），无表可删`);
+    // 自托管形态（专属 schema，未落地）或模块自带库：平台不碰数据
+    log(`卸载计划 ${plan.resource}${plan.selfManagedStorage ? '（模块自管存储）' : ''}：平台不删数据资源`);
   }
 
-  // ---- ⑤ 注册表删行（行没了 = checkTokenGate 404 = 该模块 token 失效） ----
+  // ---- ④ 注册表删行（行没了 = checkTokenGate 404 = 该模块 token 失效） ----
   let removedFromRegistry = false;
   if (coreDb) {
     const res = await d1Query(client, accountId, coreDb.uuid, registryDeleteSql(), [moduleId]);
@@ -205,7 +182,7 @@ async function removeModuleInner(input: RemoveModuleOptions, config: UnselfConfi
     log(removedFromRegistry ? `注册表已移除 ${moduleId}（该模块 token 自此失效）` : `注册表本无 ${moduleId}（幂等）`);
   }
 
-  // ---- ⑥ 更新 unself.lock：去模块条目 + 去 worker 台账（保留其余资源台账） ----
+  // ---- ⑤ 更新 unself.lock：去模块条目 + 去专属库/worker 台账（保留其余资源台账） ----
   let lockUpdated = false;
   if (existsSync(lockPath)) {
     const lock = parseLockText(await readFile(lockPath, 'utf8'));
@@ -216,18 +193,21 @@ async function removeModuleInner(input: RemoveModuleOptions, config: UnselfConfi
       ...lock,
       generatedAt: new Date().toISOString(),
       modules,
-      resources: { ...resources, workers: resources.workers.filter((w) => w.name !== workerName) },
+      resources: {
+        ...resources,
+        d1: resources.d1.filter((d) => d.name !== dedicatedDbNameFor(moduleId)),
+        workers: resources.workers.filter((w) => w.name !== workerName),
+      },
     };
     await writeConfig(lockPath, serializeLock(next));
     lockUpdated = true;
-    log('unself.lock 已更新（移除模块条目与 worker 台账）');
+    log('unself.lock 已更新（移除模块条目与专属库/worker 台账）');
   }
 
   return {
     moduleId,
-    level: plan.level,
-    tablesDropped,
-    ledgerTable,
+    plan,
+    databaseDeleted,
     routeRemoved,
     workerDeleted,
     removedFromRegistry,

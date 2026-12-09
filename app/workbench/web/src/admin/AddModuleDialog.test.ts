@@ -43,7 +43,6 @@ const mod = (over: Partial<AdminModule> = {}): AdminModule => ({
   version: '0.1.0',
   mode: 'direct',
   entry: null,
-  storage_level: null,
   ...over,
 })
 
@@ -92,33 +91,30 @@ describe('AddModuleDialog（#349 双模式）', () => {
     expect(wrapper.find('[data-level]').attributes('data-level')).toBe('rest')
   })
 
-  it('存储落点收敛为 自托管/Core 两档，默认自托管（undefined=self）', async () => {
-    // 反连 tab
+  it('存储落点已删（PR #421）：两个 tab 都没有存储下拉，请求体也不带 storageLevel', async () => {
+    // 反连 tab：没有存储下拉，正文也不出现「存储落点」
     const connect = mountDialog()
-    const [connectSelect] = connect.findAllComponents(UMotionSelect)
-    const connectOptions = connectSelect!.props('options') as Array<{ value: string; label: string }>
-    expect(connectOptions.map((o) => o.value)).toEqual(['self', 'core'])
-    expect(connectOptions.map((o) => o.label)).toEqual(['自托管', 'Core'])
-    // 默认选 self：注册请求 storageLevel 即 undefined（undefined=self，#349 验收定案）
+    expect(connect.findAll('[data-test="connect-storage"]').length).toBe(0)
+    expect(connect.text()).not.toContain('存储落点')
+    // 默认注册请求只有 id + 哈希
     await generateKey(connect)
     expect(registerConnectModule).toHaveBeenCalledWith(
-      expect.objectContaining({ storageLevel: undefined }),
+      expect.objectContaining({ moduleId: 'bridge', keyHash: 'f'.repeat(64) }),
     )
 
-    // CF tab 同款收敛
+    // CF tab 同款
     const cf = mountDialog()
     await cf.find('[data-test="add-module-tab-cloudflare"]').trigger('click')
-    const cfSelect = cf.findAllComponents(UMotionSelect).find((c) => c.props('label') === '存储落点')!
-    const cfOptions = cfSelect.props('options') as Array<{ value: string; label: string }>
-    expect(cfOptions.map((o) => o.value)).toEqual(['self', 'core'])
+    expect(cf.text()).not.toContain('存储落点')
     await cf.find('[data-test="cf-npmspec"]').setValue('@unself/hello@0.1.0')
     await cf.find('[data-test="cf-account"]').setValue('acc-1')
     await cf.find('[data-test="cf-token"]').setValue('cf-plain-token')
     await cf.find('[data-test="cf-install"]').trigger('click')
     await flushPromises()
     expect(installCloudflareModule).toHaveBeenCalledWith(
-      expect.objectContaining({ storageLevel: undefined }),
+      expect.objectContaining({ mount: { kind: 'workers-dev' } }),
     )
+    expect(JSON.stringify(vi.mocked(installCloudflareModule).mock.calls[0]![0])).not.toContain('storageLevel')
   })
 
   it('生成接入码：问号收进生成按钮；生成即复制明文；env 默认打码，明文不进 DOM', async () => {
@@ -135,7 +131,6 @@ describe('AddModuleDialog（#349 双模式）', () => {
     expect(registerConnectModule).toHaveBeenCalledWith({
       moduleId: 'bridge',
       keyHash: 'f'.repeat(64),
-      storageLevel: undefined,
     })
     // 生成即复制：writeText 收到明文 key
     expect(clipboardWriteText).toHaveBeenCalledWith('plain-key-123')
@@ -304,20 +299,6 @@ describe('AddModuleDialog（#349 双模式）', () => {
     expect(wrapper.find('[data-test="connect-save"]').attributes('disabled')).toBeUndefined()
   })
 
-  it('测试变绿后改存储落点：同样作废测试结果，保存需重测', async () => {
-    const wrapper = mountDialog()
-    await generateKey(wrapper)
-    await wrapper.find('[data-test="connect-test"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-test="connect-save"]').attributes('disabled')).toBeUndefined()
-
-    wrapper.findAllComponents(UMotionSelect)[0]!.vm.$emit('update:modelValue', 'core')
-    await flushPromises()
-
-    expect(wrapper.find('[data-test="add-module-status"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="connect-save"]').attributes('disabled')).toBeDefined()
-  })
-
   it('测试连接绿之前保存按钮不可用；绿了才能保存并通知页面刷新', async () => {
     const wrapper = mountDialog()
     await generateKey(wrapper)
@@ -365,7 +346,6 @@ describe('AddModuleDialog（#349 双模式）', () => {
       npmSpec: '@unself/hello@0.1.0',
       cfToken: 'cf-plain-token',
       accountId: 'acc-1',
-      storageLevel: undefined,
       mount: { kind: 'workers-dev' },
     })
     expect((wrapper.find('[data-test="cf-token"]').element as HTMLInputElement).value).toBe('')
@@ -404,7 +384,6 @@ describe('AddModuleDialog（#349 双模式）', () => {
     expect(payload).not.toHaveProperty('cfToken')
     expect(payload).not.toHaveProperty('accountId')
     expect(payload).toMatchObject({
-      storageLevel: undefined,
       mount: { kind: 'existing', moduleId: 'hello', entry: 'https://modules.example.com/hello/' },
     })
   })

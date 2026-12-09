@@ -4,7 +4,7 @@
  * 不复制粘贴。执行器差异只留在 harness（seal / reset / close）。
  *
  * 两问检验：把 upsert 改成「不收敛」（如 INSERT 无 ON CONFLICT）必红；把记账表改成
- * 全局共享（同表）必红；落点三列改回覆盖式（excluded.x 直赋）必红（#348 review）。
+ * 全局共享（同表）必红；接入两列改回覆盖式（excluded.x 直赋）必红（#348 review）。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { migrationsTableFor, type ControlPlane } from '../src/types';
@@ -18,6 +18,8 @@ export interface ControlPlaneHarness {
   /** 用例间隔离（复用同一库时清表；`:memory:` 实现可为空操作）。 */
   reset(): Promise<void>;
   close(): Promise<void>;
+  /** 可选：直查底层库的列名（守护用例用；实现不提供则跳过）。 */
+  columns?(table: string): Promise<string[]>;
 }
 
 /** 把契约行为用例挂到某实现上：make 每次返回干净 harness。 */
@@ -44,11 +46,11 @@ export function defineControlPlaneContract(label: string, make: () => Promise<Co
       await expect(cp.readRegistry()).resolves.toHaveLength(1);
     });
 
-    it('落点三列合并语义（#348 review）：未写保留旧值，显式传值覆盖；首次插入 mode 缺省 direct（#369）', async () => {
+    it('接入两列合并语义（#348 review）：未写保留旧值，显式传值覆盖；首次插入 mode 缺省 direct（#369）', async () => {
       const cp = h.cp;
       const first = await cp.upsertModule({ id: 'hello', enabled: true, manifest: MANIFEST });
-      expect(first).toMatchObject({ mode: 'direct', entry: null, storage_level: null });
-      await cp.upsertModule({ id: 'hello', enabled: true, manifest: MANIFEST, storage_level: 'core', mode: 'connect', entry: 'https://bridge.example.com/m/bridge/' });
+      expect(first).toMatchObject({ mode: 'direct', entry: null });
+      await cp.upsertModule({ id: 'hello', enabled: true, manifest: MANIFEST, mode: 'connect', entry: 'https://bridge.example.com/m/bridge/' });
       await cp.upsertModule({ id: 'hello', enabled: true, manifest: { ...MANIFEST, version: '0.2.0' } });
       const rows = await cp.readRegistry();
       expect(rows).toHaveLength(1);
@@ -56,13 +58,12 @@ export function defineControlPlaneContract(label: string, make: () => Promise<Co
         version: '0.2.0',
         mode: 'connect',
         entry: 'https://bridge.example.com/m/bridge/',
-        storage_level: 'core',
       });
-      await cp.upsertModule({ id: 'hello', enabled: true, manifest: MANIFEST, mode: 'direct', storage_level: 'self' });
-      expect((await cp.readRegistry())[0]).toMatchObject({ mode: 'direct', entry: null, storage_level: 'self' });
+      await cp.upsertModule({ id: 'hello', enabled: true, manifest: MANIFEST, mode: 'direct' });
+      expect((await cp.readRegistry())[0]).toMatchObject({ mode: 'direct', entry: null });
     });
 
-    it('credential_hash（#349）：合并语义同落点三列——未写保留旧值、显式传值覆盖、首插直写', async () => {
+    it('credential_hash（#349）：合并语义同接入两列——未写保留旧值、显式传值覆盖、首插直写', async () => {
       const cp = h.cp;
       const first = await cp.upsertModule({
         id: 'hello',
@@ -79,8 +80,20 @@ export function defineControlPlaneContract(label: string, make: () => Promise<Co
       expect((await cp.readRegistry())[0]).toMatchObject({ credential_hash: 'a'.repeat(64) });
       await cp.upsertModule({ id: 'hello', enabled: true, manifest: MANIFEST, credential_hash: 'b'.repeat(64) });
       expect((await cp.readRegistry())[0]).toMatchObject({ credential_hash: 'b'.repeat(64) });
-      await cp.upsertModule({ id: 'hello', enabled: true, manifest: MANIFEST, mode: 'direct', entry: null, storage_level: 'core' });
-      expect((await cp.readRegistry())[0]).toMatchObject({ mode: 'direct', entry: null, storage_level: 'core', credential_hash: 'b'.repeat(64) });
+      await cp.upsertModule({ id: 'hello', enabled: true, manifest: MANIFEST, mode: 'direct', entry: null });
+      expect((await cp.readRegistry())[0]).toMatchObject({ mode: 'direct', entry: null, credential_hash: 'b'.repeat(64) });
+    });
+
+    it('storage_level 列不存在（0018 删列，PR #421）：表结构里已无此列，读也不回此字段', async () => {
+      const cp = h.cp;
+      const entry = await cp.upsertModule({ id: 'hello', enabled: true, manifest: MANIFEST });
+      // 读面：条目不再携带 storage_level（接口形状随列删收窄）
+      expect(entry).not.toHaveProperty('storage_level');
+      // 表结构：实现愿意暴露底层列名时，直查真列（查询列 ↔ 建表列错位即红的守护同源）
+      if (h.columns) {
+        const cols = await h.columns('module_registry');
+        expect(cols).not.toContain('storage_level');
+      }
     });
 
     it('upsert 收敛：同 id 重复注册刷新快照不重复建行；toggle 不存在的 id 回 null', async () => {

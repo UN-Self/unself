@@ -2,13 +2,14 @@
 /**
  * Web 向导 HTTP 壳行为测试（不依赖浏览器）：fetch 真 listen 冒烟 + 路由/状态机。
  * deps.deploy 注入替身（成功路径 / 抛错路径），事件经 GET /api/events 回读。
+ * PR #421：无「存储落点」步（数据落点随 core 走，不是安装选项）——③ 模块确认后直接 ready。
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createWizardServer, setCredentialSource, startWizardServer, viewStepOf } from '../src/web/server';
-import { initialWizardState, type StorageLevel, type WizardEnvHint, type WizardModuleConfig, type WizardState, type WizardStorageOption } from '../src/web/state';
+import { initialWizardState, type WizardEnvHint, type WizardModuleConfig, type WizardState } from '../src/web/state';
 
 let holder: { state: WizardState };
 let base: string;
@@ -113,7 +114,7 @@ describe('路由守卫', () => {
   });
 });
 
-describe('六段流全链（替身部署）', () => {
+describe('五段流全链（替身部署）', () => {
   it('①②③④ 走通 → deploying → done，⑤ 收尾含 baseUrl + setup 深链；⑥ 幂等标语在 state', async () => {
     // ① token（合法形态：字母开头 40 位）
     const s1 = await post('/api/step1', { token: 'A'.repeat(40) });
@@ -124,12 +125,10 @@ describe('六段流全链（替身部署）', () => {
     const s2 = await post('/api/step2', { choice: 'workers' });
     expect(s2.json.step).toBe('modules');
 
-    // ③ 模块确认 → ③½ 存储选择（默认 storageOptions 为空 → 直接 ready）
+    // ③ 模块确认 → 直接 ready（PR #421：无存储步，落点随 core 走）
     const s3 = await post('/api/step3', { modules: 'hello, chat' });
-    expect(s3.json.step).toBe('storage');
+    expect(s3.json.step).toBe('ready');
     expect(holder.state.modules).toEqual(['hello', 'chat']);
-    const s3b = await post('/api/step3b', { choices: {}, sharedConsent: false });
-    expect(s3b.json.step).toBe('ready');
 
     // ④ 开始装配 → 202 deploying
     const s4 = await post('/api/step4', {});
@@ -194,7 +193,7 @@ describe('六段流全链（替身部署）', () => {
 
     await post('/api/step2', { choice: 'workers' });
     await post('/api/step3', { modules: 'hello' });
-    // 部署替身抛错：10405 → 三要素 owner=token
+    // ③ 确认后直接 ready（无存储步）；部署替身抛错：10405 → 三要素 owner=token
   });
 });
 
@@ -203,8 +202,6 @@ describe('失败路径（三要素）', () => {
     await post('/api/step1', { token: 'A'.repeat(40) });
     await post('/api/step2', { choice: 'workers' });
     await post('/api/step3', { modules: 'hello' });
-
-    // 换上抛错替身
     holder.state.step = 'ready';
     const { server, port } = await startWizardServer({
       deps: {
@@ -324,7 +321,7 @@ describe('幂等标语与重跑（⑥）', () => {
 
   it('重跑不清凭证：failed → step4 → 收敛全程不再回①（2026-09-22 走查实锤：重填 token 违背幂等收敛）', async () => {
     // 与上一测同一条链：①②③ ready → 人为 failed → step4 重跑；部署替身睡 20ms。
-    // 重跑后 state 回 auth（reset 语义不变），但凭证保留：done 前不需要任何 POST /api/step1。
+    // 重跑后 state 回 ready（reset 语义不变），但凭证保留：done 前不需要任何 POST /api/step1。
     await post('/api/step1', { token: 'A'.repeat(40) });
     await post('/api/step2', { choice: 'workers' });
     await post('/api/step3', { modules: 'hello' });
@@ -702,12 +699,12 @@ describe('#307 GET /api/module-configs + POST /api/step3c（③★ 每模块一�
     });
   }
 
-  it('③★ 无 config 声明 → ③ 直接进 ③½（module-config 步自动跳过）；有声明 → 出配置步', async () => {
-    // 无声明：③ → storage（跳过 module-config）
+  it('③★ 无 config 声明 → ③ 直接 ready（module-config 步自动跳过）；有声明 → 出配置步', async () => {
+    // 无声明：③ → ready（跳过 module-config；PR #421 后也无存储步）
     await post('/api/step1', { token: 'A'.repeat(40) });
     await post('/api/step2', { choice: 'workers' });
     const s3 = await post('/api/step3', { modules: 'hello' });
-    expect(s3.json.step).toBe('storage');
+    expect(s3.json.step).toBe('ready');
 
     // 有声明：③ → module-config（demo 有配置页）——独立服务注入 moduleConfigs；
     // demo 是带来源的模块（#269 addModule 数据形态，confirmModules 只放行官方或已加来源的 id）
@@ -721,7 +718,6 @@ describe('#307 GET /api/module-configs + POST /api/step3c（③★ 每模块一�
             kind: 'npm',
             version: '1.0.0',
             permissions: [],
-            storageAccepts: ['core'],
             manifestHash: 'h',
           },
         ],
@@ -752,7 +748,7 @@ describe('#307 GET /api/module-configs + POST /api/step3c（③★ 每模块一�
     }
   });
 
-  it('③★ 非必填可空提交 → finish 进 ③½；必填缺失 → 400 人话；声明外模块 → 400', async () => {
+  it('③★ 非必填可空提交 → finish 进 ready；必填缺失 → 400 人话；声明外模块 → 400', async () => {
     holder.state = {
       ...initialWizardState('/tmp/x/cfg/unself', { modules: ['demo'] }),
       hasToken: true,
@@ -770,7 +766,7 @@ describe('#307 GET /api/module-configs + POST /api/step3c（③★ 每模块一�
     const ok = await post('/api/step3c', { modId: 'demo', values: { API_URL: 'https://api.example.com' } });
     expect(ok.status).toBe(200);
     const fin = await post('/api/step3c/finish', {});
-    expect(fin.json.step).toBe('storage');
+    expect(fin.json.step).toBe('ready');
     expect(holder.state.configValues.demo?.API_URL).toBe('https://api.example.com');
   });
 
@@ -795,9 +791,9 @@ describe('#307 GET /api/module-configs + POST /api/step3c（③★ 每模块一�
     expect(JSON.stringify(st)).not.toContain(SECRET);
     expect((st.configValues as Record<string, Record<string, string>>).demo?.SECRET_KEY).toBeUndefined();
 
-    // finish 通过（secret 已在内存）→ storage
+    // finish 通过（secret 已在内存）→ ready
     const fin = await post('/api/step3c/finish', {});
-    expect(fin.json.step).toBe('storage');
+    expect(fin.json.step).toBe('ready');
     // ⑥ failed 后重跑：step4 reset 连带清 secret（重填语义）
   });
 
@@ -849,7 +845,6 @@ describe('#307 GET /api/module-configs + POST /api/step3c（③★ 每模块一�
         kind: 'npm',
         version: '1.0.0',
         permissions: [],
-        storageAccepts: ['core' as StorageLevel],
         manifestHash: 'h',
       },
     ];
@@ -893,8 +888,7 @@ describe('#307 GET /api/module-configs + POST /api/step3c（③★ 每模块一�
       await post3('/api/step2', { choice: 'workers' });
       await post3('/api/step3', { modules: 'demo' });
       await post3('/api/step3c', { modId: 'demo', values: { API_URL: 'https://api.example.com', SECRET_KEY: 'sk-live-123' } });
-      await post3('/api/step3c/finish', {});
-      await post3('/api/step3b', { choices: {}, sharedConsent: false }); // ③½ 默认 → ready
+      await post3('/api/step3c/finish', {}); // ③★ 收齐 → ready（无存储步）
       const r4 = await post3('/api/step4', {});
       expect(r4.status).toBe(202);
       for (let i = 0; i < 40 && h4.state.step === 'deploying'; i++) {
@@ -920,92 +914,6 @@ async function post2(base: string, path: string, body: unknown): Promise<{ statu
   });
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
 }
-
-describe('#309 ③ storageOptions 快照重算（③½ 卡片集合 == 选中集合）', () => {
-  function serveWithRefresh(stateHolder: { state: WizardState }) {
-    return startWizardServer({
-      deps: {
-        getState: () => stateHolder.state,
-        setState: (s) => {
-          stateHolder.state = s;
-        },
-        hasEnvToken: false,
-        envHint: { ...HINT },
-        deploy: async () => ({ baseUrl: 'https://x', setupToken: null }),
-        // 启动快照含「曾加过又取消的 legacy」——refresh 重算后必须消失（幽灵卡回归）
-        storageOptions: [
-          { id: 'hello', accepts: ['core'] },
-          { id: 'chat', accepts: ['core'] },
-          { id: 'legacy', accepts: ['core'] },
-        ],
-        refreshStorageOptions: async (moduleIds): Promise<WizardStorageOption[]> =>
-          (
-            [
-              // 模拟「真重算」与启动快照的漂移：hello 的声明在重算后变了（快照过期）
-              { id: 'hello', accepts: ['core'] as StorageLevel[] },
-              { id: 'chat', accepts: ['core'] as StorageLevel[] },
-            ] as WizardStorageOption[]
-          ).filter((o) => moduleIds.includes(o.id)),
-      },
-    });
-  }
-
-  it('③ 改选（取消 chat）→ ③½ 卡片集合 == 选中集合，无幽灵 chat 卡', async () => {
-    const h: { state: WizardState } = {
-      state: initialWizardState('/tmp/x/ghost/unself', { modules: ['hello', 'chat'] }),
-    };
-    const { server: s2, port: p2 } = await serveWithRefresh(h);
-    try {
-      const b2 = `http://127.0.0.1:${p2}`;
-      const post3 = async (path: string, body: unknown): Promise<{ status: number; json: Record<string, unknown> }> => {
-        const res = await fetch(`${b2}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-        return { status: res.status, json: (await res.json()) as Record<string, unknown> };
-      };
-      await post3('/api/step1', { token: 'A'.repeat(40) });
-      await post3('/api/step2', { choice: 'workers' });
-      // 首次：hello+chat 都勾（refresh 重算生效：hello.accepts 来自重算而非过期快照）
-      await post3('/api/step3', { modules: 'hello, chat' });
-      expect(h.state.storageOptions.map((o) => o.id).sort()).toEqual(['chat', 'hello']);
-      expect(h.state.storageOptions.find((o) => o.id === 'hello')?.accepts).toEqual(['core']);
-      // 回③改选：只留 hello
-      const r = await post3('/api/step3', { modules: 'hello' });
-      expect(r.status).toBe(200);
-      expect(h.state.storageOptions.map((o) => o.id)).toEqual(['hello']);
-    } finally {
-      await new Promise<void>((resolve) => s2.close(() => resolve()));
-    }
-  });
-
-  it('refresh 未注入：缺省按注入快照过滤选中清单（不出现清单外卡片）', async () => {
-    const h: { state: WizardState } = {
-      state: initialWizardState('/tmp/x/ghost2/unself', { modules: ['hello', 'chat'] }),
-    };
-    const { server: s2, port: p2 } = await startWizardServer({
-      deps: {
-        getState: () => h.state,
-        setState: (s) => {
-          h.state = s;
-        },
-        hasEnvToken: false,
-        envHint: { ...HINT },
-        deploy: async () => ({ baseUrl: 'https://x', setupToken: null }),
-        storageOptions: [{ id: 'chat', accepts: ['core'] }],
-      },
-    });
-    try {
-      const b2 = `http://127.0.0.1:${p2}`;
-      const post3 = async (path: string, body: unknown): Promise<void> => {
-        await fetch(`${b2}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-      };
-      await post3('/api/step1', { token: 'A'.repeat(40) });
-      await post3('/api/step2', { choice: 'workers' });
-      await post3('/api/step3', { modules: 'hello' });
-      expect(h.state.storageOptions.map((o) => o.id)).toEqual([]);
-    } finally {
-      await new Promise<void>((resolve) => s2.close(() => resolve()));
-    }
-  });
-});
 
 describe('#309 ①② zone 发现（SPA 分流依据 = /api/state.credentialSource）', () => {
   it('token 路径 → credentialSource=token（② 屏 zone 下拉的数据前提）；/api/zones 未接线回手填', async () => {
@@ -1044,11 +952,11 @@ describe('#309 ② ?step= 渲染回退（守卫 = viewStepOf 纯函数；SPA 深
     step,
   });
 
-  it('已完成步可达（storage → domain）；视图只换渲染不换状态', () => {
-    const state = at('storage');
+  it('已完成步可达（modules → domain）；视图只换渲染不换状态', () => {
+    const state = at('modules');
     const view = viewStepOf(state, 'domain');
     expect(view.step).toBe('domain');
-    expect(state.step).toBe('storage');
+    expect(state.step).toBe('modules');
   });
 
   it('未完成步不可达（auth 下 ?step=done → 仍 auth）；未知值落回当前步', () => {
@@ -1057,8 +965,8 @@ describe('#309 ② ?step= 渲染回退（守卫 = viewStepOf 纯函数；SPA 深
     expect(viewStepOf(state, 'nonsense').step).toBe('auth');
   });
 
-  it('未完成中间步不可达：storage 步不能跳到未经历的 module-config（自动跳过不可达）', () => {
-    expect(viewStepOf(at('storage'), 'module-config').step).toBe('storage');
+  it('未完成中间步不可达：modules 步不能跳到未经历的 module-config（自动跳过不可达）', () => {
+    expect(viewStepOf(at('modules'), 'module-config').step).toBe('modules');
   });
 
   it('同当前步/未来步 → 原样（推进权限只在 POST 端点）', () => {
@@ -1067,48 +975,11 @@ describe('#309 ② ?step= 渲染回退（守卫 = viewStepOf 纯函数；SPA 深
   });
 
   it('GET /?step=… 服务端仍回 SPA 壳（视图切换在前端执行）', async () => {
-    holder.state = at('storage');
+    holder.state = at('modules');
     const res = await fetch(`${base}/?step=domain`);
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('id="app"');
     const st = (await (await fetch(`${base}/api/state`)).json()) as { step: string };
-    expect(st.step).toBe('storage');
-  });
-});
-
-describe('#309 ③½ accepts 单项 = 作者声明说明卡（数据面；渲染在组件测试）', () => {
-  const baseState = (): WizardState => ({
-    ...initialWizardState('/tmp/x/only/unself', {
-      modules: ['hello', 'chat'],
-      storageOptions: [
-        { id: 'hello', accepts: ['core'], preferred: 'core' },
-        { id: 'chat', accepts: ['core'], preferred: 'core' },
-      ],
-    }),
-    hasToken: true,
-    step: 'storage',
-  });
-
-  it('step3b 提交单项声明模块（无 radio 可选）：服务端 accepts 校验通过唯一 accepts', async () => {
-    holder.state = baseState();
-    const r = await post('/api/step3b', { choices: { hello: 'core', chat: 'core' }, sharedConsent: false });
-    expect(r.status).toBe(200);
-    expect(r.json.step).toBe('ready');
-    expect(holder.state.storageChoices).toMatchObject({ hello: 'core', chat: 'core' });
-  });
-
-  it('选声明之外的落点 → 400（accepts 校验挡住）', async () => {
-    holder.state = baseState();
-    const r = await post('/api/step3b', { choices: { chat: 'self' }, sharedConsent: false });
-    expect(r.status).toBe(400);
-    expect(holder.state.step).toBe('storage');
-  });
-
-  it('选两值词表外的值 → 400（词表挡住，#349 U5）', async () => {
-    holder.state = { ...baseState(), storageOptions: [{ id: 'demo', accepts: ['core', 'self'], preferred: 'core' }] };
-    const r = await post('/api/step3b', { choices: { demo: 'shared' }, sharedConsent: false });
-    expect(r.status).toBe(400);
-    const r2 = await post('/api/step3b', { choices: { demo: 'self' }, sharedConsent: false });
-    expect(r2.status).toBe(200);
+    expect(st.step).toBe('modules');
   });
 });

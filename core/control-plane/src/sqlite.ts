@@ -90,7 +90,6 @@ export function openCoreDb(path: string): { db: DatabaseSync; ensureSchema(): vo
           version TEXT,
           manifest_json TEXT NOT NULL,
           entry TEXT,
-          storage_level TEXT,
           mode TEXT NOT NULL DEFAULT 'direct'
             CHECK (mode IN ('direct', 'connect') AND (mode != 'connect' OR entry IS NOT NULL)),
           credential_hash TEXT,
@@ -118,7 +117,6 @@ export function rowToEntry(row: Record<string, unknown>): RegistryEntry {
     manifest,
     mode: (row.mode == null ? 'direct' : String(row.mode)) as RegistryEntry['mode'],
     entry: row.entry == null ? null : String(row.entry),
-    storage_level: (row.storage_level == null ? null : String(row.storage_level)) as RegistryEntry['storage_level'],
     credential_hash: row.credential_hash == null ? null : String(row.credential_hash),
   };
 }
@@ -143,10 +141,10 @@ export class SqliteControlPlane implements ControlPlane {
 
   async upsertModule(reg: ModuleRegistration): Promise<RegistryEntry> {
     const version = reg.version ?? readManifestVersion(reg.manifest);
-    const [mode, entry, storageLevel, credentialHash] = provisioningBinds(reg);
+    const [mode, entry, credentialHash] = provisioningBinds(reg);
     const row = await this.exec
       .prepare(REGISTRY_UPSERT_SQL)
-      .bind(reg.id, reg.enabled ? 1 : 0, version, JSON.stringify(reg.manifest), mode, entry, storageLevel, credentialHash)
+      .bind(reg.id, reg.enabled ? 1 : 0, version, JSON.stringify(reg.manifest), mode, entry, credentialHash)
       .first<Record<string, unknown>>();
     if (!row) throw new Error(`upsertModule 未返回行（id=${reg.id}）`);
     return rowToEntry(row);

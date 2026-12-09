@@ -6,9 +6,7 @@ import {
   CREDENTIAL_HASH_PATTERN,
   checkProvisioning,
   DEPLOY_MODES,
-  STORAGE_LEVELS,
   type DeployMode,
-  type StorageLevel,
 } from '@unself/control-plane/types';
 import { ModuleManifestSchema, type ModuleManifest } from '@unself/contracts';
 
@@ -28,7 +26,7 @@ export const ModuleRegistrationSchema = z
     /** 模块清单快照：注册时校验，运行期不回读。 */
     manifest: ModuleManifestSchema,
     /**
-     * 落点三列（#348/#103② 用户实际选择，非 manifest 声明快照）。合并语义（#348 review 定案）：
+     * 接入两列与凭证（#348/#349 用户实际选择，非 manifest 声明快照）。合并语义（#348 review 定案）：
      * 未写 = 保留列中旧值，清空必须显式传值（装配器/注册调用不承担清空）。
      * 注意不用 .default()：默认值会把「未写」变成「写了 direct/null」，合并语义就没意义了。
      */
@@ -38,12 +36,7 @@ export const ModuleRegistrationSchema = z
       (v) => (v === '' ? null : v),
       z.string().nullish(),
     ),
-    /** 存储落点两值（#349 U5）；显式 null/空串 = 清空（未选，undefined = self），缺字段 = 保留旧值。 */
-    storage_level: z.preprocess(
-      (v) => (v === '' ? null : v),
-      z.enum(STORAGE_LEVELS).nullish(),
-    ),
-    /** 反连凭证哈希（#349）：64 位小写 hex；未写 = 保留旧值（合并语义同落点三列）。 */
+    /** 反连凭证哈希（#349）：64 位小写 hex；未写 = 保留旧值（合并语义同接入两列）。 */
     credential_hash: z.preprocess(
       (v) => (v === '' ? null : v),
       z.string().regex(CREDENTIAL_HASH_PATTERN).nullish(),
@@ -85,13 +78,12 @@ export type ModuleRegistration = z.infer<typeof ModuleRegistrationSchema>;
 
 /**
  * 反连接入记账请求体（#349，决策 #109 两段式第①段）。
- * keyHash = 浏览器 hex(SHA-256(key))，形状单点在 control-plane CREDENTIAL_HASH_PATTERN；
- * storageLevel 可选两值（core|self；#349 U5。用户此时可能还没选存储，未写 = 保留列中旧值，合并语义同落点三列）。
+ * keyHash = 浏览器 hex(SHA-256(key))，形状单点在 control-plane CREDENTIAL_HASH_PATTERN。
+ * 存储落点已删（PR #421：落点由 core 按部署环境提供，不是用户选项）。
  */
 export const ConnectRegisterSchema = z.object({
   moduleId: z.string().regex(/^[a-z][a-z0-9-]+$/),
   keyHash: z.string().regex(CREDENTIAL_HASH_PATTERN),
-  storageLevel: z.enum(STORAGE_LEVELS).optional(),
 });
 
 /**
@@ -132,16 +124,14 @@ export interface RegistryEntry {
   mode: DeployMode;
   /** connect 模式接入 URL；其余模式 NULL。 */
   entry: string | null;
-  /** 存储落点两值（core|self，#349 U5）；NULL = 未选。 */
-  storage_level: StorageLevel | null;
 }
 
 /**
- * 成员侧模块条目（GET /api/modules，#348 遗留收窄，#349）：不回 mode/storage_level/credential_hash。
- * 排除面 = 0012 落点三列中的 mode/storage_level + 0013 credential_hash。哈希只留在库里供连接核对，
- * 管理端响应也不再带回浏览器。**entry 例外面（#349 U9）**：清单不再承载地址后
- * 壳 iframe 装载（moduleFrameSrc）唯一地址源 = 本字段，回注册表 entry 列（core 隧道路由 /
- * 装配器写入的实例地址）。manifest 保留：nav 图标（manifest.icon）等消费它。
+ * 成员侧模块条目（GET /api/modules，#348 遗留收窄，#349）：不回 mode/credential_hash。
+ * 排除面 = 0012 接入两列中的 mode + 0013 credential_hash（storage_level 列已删，0018）。
+ * 哈希只留在库里供连接核对，管理端响应也不再带回浏览器。**entry 例外面（#349 U9）**：
+ * 清单不再承载地址后壳 iframe 装载（moduleFrameSrc）唯一地址源 = 本字段，回注册表 entry 列
+ * （core 隧道路由 / 装配器写入的实例地址）。manifest 保留：nav 图标（manifest.icon）等消费它。
  * name = manifest.description ?? id（描述缺省时给可读名；描述进 manifest 由 contracts schema 掌握）。
  */
 export interface MemberModuleEntry {
@@ -168,7 +158,6 @@ export function rowToEntry(row: {
   manifest_json: string;
   mode?: string | null;
   entry?: string | null;
-  storage_level?: string | null;
   lifecycle?: string | null;
 }): RegistryEntry {
   let manifest: unknown;
@@ -185,7 +174,6 @@ export function rowToEntry(row: {
     manifest,
     mode: (row.mode ?? 'direct') as DeployMode,
     entry: row.entry ?? null,
-    storage_level: (row.storage_level ?? null) as StorageLevel | null,
   };
 }
 
@@ -202,11 +190,11 @@ export async function upsertModule(db: D1Database, reg: ModuleRegistration): Pro
   const lifecycle: ModuleLifecycle = reg.enabled ? 'active' : 'disabled';
   const row = await db
     .prepare(
-      `INSERT INTO module_registry (id, enabled, lifecycle, version, manifest_json, mode, entry, storage_level, credential_hash) VALUES (?1, ?2, ?9, ?3, ?4, coalesce(?5, 'direct'), ?6, ?7, ?8)
+      `INSERT INTO module_registry (id, enabled, lifecycle, version, manifest_json, mode, entry, credential_hash) VALUES (?1, ?2, ?8, ?3, ?4, coalesce(?5, 'direct'), ?6, ?7)
        ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, lifecycle = excluded.lifecycle, version = excluded.version, manifest_json = excluded.manifest_json,
-       mode = coalesce(?5, mode), entry = coalesce(?6, CASE WHEN coalesce(?5, mode) = 'connect' THEN entry END), storage_level = coalesce(?7, storage_level),
-       credential_hash = coalesce(?8, credential_hash)
-       RETURNING id, enabled, lifecycle, version, manifest_json, mode, entry, storage_level, credential_hash`,
+       mode = coalesce(?5, mode), entry = coalesce(?6, CASE WHEN coalesce(?5, mode) = 'connect' THEN entry END),
+       credential_hash = coalesce(?7, credential_hash)
+       RETURNING id, enabled, lifecycle, version, manifest_json, mode, entry, credential_hash`,
     )
     .bind(
       reg.id,
@@ -215,11 +203,10 @@ export async function upsertModule(db: D1Database, reg: ModuleRegistration): Pro
       manifestJson,
       reg.mode ?? null,
       reg.entry ?? null,
-      reg.storage_level ?? null,
       reg.credential_hash ?? null,
       lifecycle,
     )
-    .first<{ id: string; enabled: number; lifecycle: string; version: string | null; manifest_json: string; mode: string | null; entry: string | null; storage_level: string | null; credential_hash: string | null }>();
+    .first<{ id: string; enabled: number; lifecycle: string; version: string | null; manifest_json: string; mode: string | null; entry: string | null; credential_hash: string | null }>();
   if (!row) {
     throw new Error(`upsertModule 未返回行（id=${reg.id}）`);
   }
@@ -228,8 +215,8 @@ export async function upsertModule(db: D1Database, reg: ModuleRegistration): Pro
 
 /**
  * connect 记账（决策 #109 两段式第①段）专用写面：新建行 = pending + enabled=0 +
- * 占位 manifest + core 隧道路由；已有 pending 行只允许覆盖 credential_hash（以及本次给出
- * 的 storageLevel），**不碰 manifest/version/enabled**——模块自报的真清单不能被重记账清回占位。
+ * 占位 manifest + core 隧道路由；已有 pending 行只允许覆盖 credential_hash，
+ * **不碰 manifest/version/enabled**——模块自报的真清单不能被重记账清回占位。
  * 已有 active/disabled 行一律拒绝（返回 null，路由 409）：不能把已装好的模块打回 pending。
  *
  * 单条 SQL 用 ON CONFLICT ... WHERE lifecycle='pending' 承载「检查+写入」原子性，
@@ -239,7 +226,6 @@ export interface ConnectRegistration {
   moduleId: string;
   keyHash: string;
   entry: string;
-  storageLevel?: StorageLevel | null;
 }
 
 export async function registerPendingConnectModule(
@@ -249,22 +235,20 @@ export async function registerPendingConnectModule(
   const manifest = connectPendingManifest(input.moduleId);
   const row = await db
     .prepare(
-      `INSERT INTO module_registry (id, enabled, lifecycle, version, manifest_json, mode, entry, storage_level, credential_hash)
-       VALUES (?1, 0, 'pending', ?2, ?3, 'connect', ?4, ?5, ?6)
+      `INSERT INTO module_registry (id, enabled, lifecycle, version, manifest_json, mode, entry, credential_hash)
+       VALUES (?1, 0, 'pending', ?2, ?3, 'connect', ?4, ?5)
        ON CONFLICT(id) DO UPDATE SET
          mode = excluded.mode,
          entry = excluded.entry,
-         storage_level = coalesce(excluded.storage_level, module_registry.storage_level),
          credential_hash = excluded.credential_hash
        WHERE module_registry.lifecycle = 'pending'
-       RETURNING id, enabled, lifecycle, version, manifest_json, mode, entry, storage_level`,
+       RETURNING id, enabled, lifecycle, version, manifest_json, mode, entry`,
     )
     .bind(
       input.moduleId,
       manifest.version,
       JSON.stringify(manifest),
       input.entry,
-      input.storageLevel ?? null,
       input.keyHash,
     )
     .first<{
@@ -275,7 +259,6 @@ export async function registerPendingConnectModule(
       manifest_json: string;
       mode: string | null;
       entry: string | null;
-      storage_level: string | null;
     }>();
   return row ? rowToEntry(row) : null;
 }
@@ -373,16 +356,16 @@ export async function toggleModule(db: D1Database, id: string, enabled: boolean)
 export async function listModules(db: D1Database): Promise<RegistryEntry[]> {
   // 列集合与迁移 0001 建表严格一致（历史幻影列教训：响应恒返空串——已删；真列 SELECT 可暴露查询列 ↔ 建表列错位）。
   const result = await db
-    .prepare('SELECT id, enabled, lifecycle, version, manifest_json, mode, entry, storage_level FROM module_registry ORDER BY id')
-    .all<{ id: string; enabled: number; lifecycle: string; version: string | null; manifest_json: string; mode: string | null; entry: string | null; storage_level: string | null }>();
+    .prepare('SELECT id, enabled, lifecycle, version, manifest_json, mode, entry FROM module_registry ORDER BY id')
+    .all<{ id: string; enabled: number; lifecycle: string; version: string | null; manifest_json: string; mode: string | null; entry: string | null }>();
   return result.results.map(rowToEntry);
 }
 
 /**
- * 成员侧启用清单（GET /api/modules，#348 遗留收窄，#349 U9）：不回 mode/storage_level/credential_hash。
+ * 成员侧启用清单（GET /api/modules，#348 遗留收窄，#349 U9）：不回 mode/credential_hash。
  * 语义：只回 enabled 行；每行回 id/enabled/name/manifest/entry——entry 是壳 iframe 装载
- * 的唯一地址源（注册表 entry 列原值，U9 起清单不再承载地址）；mode/storage_level/credential_hash
- * 继续不回。需要完整条目走管理端 GET /api/admin/modules（requireAdmin）。
+ * 的唯一地址源（注册表 entry 列原值，U9 起清单不再承载地址）；mode/credential_hash
+ * 继续不回（storage_level 列已删，0018）。需要完整条目走管理端 GET /api/admin/modules（requireAdmin）。
  */
 export async function listMemberModules(db: D1Database): Promise<MemberModuleEntry[]> {
   const rows = await db

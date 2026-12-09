@@ -72,11 +72,11 @@ afterEach(async () => {
 
 describe('#272 配置命名空间（纯函数）', () => {
   it('配了 namespace 且未显式写桶名 → 桶名跟随命名空间；无 namespace → 历史桶名逐字不变', () => {
-    const ns = parseUnselfConfigText('{"namespace":"mysite","modules":[{"id":"hello","source":"npm:@unself/hello@^0.1.0"}],"storage":{"provider":"r2"}}');
+    const ns = parseUnselfConfigText('{"namespace":"mysite","modules":[{"id":"hello","source":"npm:@unself/hello@^0.2.0"}],"storage":{"provider":"r2"}}');
     expect(ns.namespace).toBe('mysite');
     expect(ns.storage).toEqual({ provider: 'r2', bucket: 'mysite-storage' });
 
-    const legacy = parseUnselfConfigText('{"modules":[{"id":"hello","source":"npm:@unself/hello@^0.1.0"}],"storage":{"provider":"r2"}}');
+    const legacy = parseUnselfConfigText('{"modules":[{"id":"hello","source":"npm:@unself/hello@^0.2.0"}],"storage":{"provider":"r2"}}');
     expect(legacy.namespace).toBeUndefined();
     expect(legacy.storage).toEqual({ provider: 'r2', bucket: 'unself-storage' });
   });
@@ -191,7 +191,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
         domain: '',
         namespace: 'sitea',
-        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
+        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }],
         storage: { provider: 'r2', bucket: 'sitea-storage' },
       },
       http: SMOKE_OK,
@@ -206,7 +206,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
         domain: '',
         namespace: 'siteb',
-        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
+        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }],
         storage: { provider: 'r2', bucket: 'siteb-storage' },
       },
       http: SMOKE_OK,
@@ -214,7 +214,7 @@ describe('#272 九步真跑（替身账户）', () => {
     const bCalls = account.calls.slice(afterA);
 
     // 两边资源名不同、都在账户里
-    expect([...account.state.d1.keys()].sort()).toEqual(['sitea-core', 'sitea-modules', 'siteb-core', 'siteb-modules']);
+    expect([...account.state.d1.keys()].sort()).toEqual(['sitea-core', 'sitea-hello', 'sitea-modules', 'siteb-core', 'siteb-hello', 'siteb-modules']);
     expect([...account.state.buckets].sort()).toEqual(['sitea-storage', 'siteb-storage']);
     expect(account.state.d1.get('sitea-core')).toBeDefined(); // A 的 D1 仍在（未被 B 顶掉）
     // B 全程没有创建/覆盖任何 sitea-* 资源
@@ -247,7 +247,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
         domain: '',
         namespace: 'sitea',
-        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
+        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }],
         storage: { provider: 'r2', bucket: 'sitea-storage' },
       },
       http: SMOKE_OK,
@@ -267,7 +267,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
           domain: '',
           namespace: 'sitea',
-          modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
+          modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }],
           storage: { provider: 'r2', bucket: 'sitea-storage' },
         },
         http: SMOKE_OK,
@@ -282,7 +282,7 @@ describe('#272 九步真跑（替身账户）', () => {
     expect(msg).toContain('sitea-core');
     expect(msg).toContain('sitea-storage');
     // 停住时未创建任何资源（D1 集合仍是 A 的那两个）
-    expect([...account.state.d1.keys()].sort()).toEqual(['sitea-core', 'sitea-modules']);
+    expect([...account.state.d1.keys()].sort()).toEqual(['sitea-core', 'sitea-hello', 'sitea-modules']);
 
     // 显式开关才继续
     await runNineSteps({
@@ -293,7 +293,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
         domain: '',
         namespace: 'sitea',
-        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
+        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }],
         storage: { provider: 'r2', bucket: 'sitea-storage' },
       },
       http: SMOKE_OK,
@@ -310,7 +310,7 @@ describe('#272 九步真跑（替身账户）', () => {
     const cfg = {
       domain: '',
       namespace: 'sited',
-      modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
+      modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }],
       storage: { provider: 'r2' as const, bucket: 'sited-storage' },
     };
     await runNineSteps({
@@ -340,7 +340,7 @@ describe('#272 九步真跑（替身账户）', () => {
     await writeWorkbenchFixture(art);
     const account = makeCfRestFake({
       // 模拟「已经部署过的老实例」账户态：同名资源都在，但没有本实例台账（root 全新）
-      existingD1: ['unself-core', 'unself-modules'],
+      existingD1: ['unself-core', 'unself-hello', 'unself-modules'],
       existingBuckets: ['unself-storage'],
       existingSecrets: { 'unself-workbench': ['JWT_PRIVATE_KEY'] },
     });
@@ -349,12 +349,12 @@ describe('#272 九步真跑（替身账户）', () => {
       workbenchDir: art,
       client: new RestClient({ token: 't', fetchImpl: account.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       fetchJwks: async () => FIXED_JWKS,
     });
     // 资源名逐字不变（没有因为命名空间化变成孤儿）
-    expect([...account.state.d1.keys()].sort()).toEqual(['unself-core', 'unself-modules']);
+    expect([...account.state.d1.keys()].sort()).toEqual(['unself-core', 'unself-hello', 'unself-modules']);
     expect([...account.state.buckets]).toEqual(['unself-storage']);
     expect(account.state.uploads.some((u) => u.worker === 'unself-workbench')).toBe(true);
     expect(account.state.uploads.some((u) => u.worker === 'unself-module-hello')).toBe(true);
@@ -378,7 +378,7 @@ describe('#272 九步真跑（替身账户）', () => {
       configOverride: {
         domain: '',
         namespace: 'sitec',
-        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }],
+        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }],
         storage: { provider: 'r2', bucket: 'sitec-storage' },
       },
       http: SMOKE_OK,

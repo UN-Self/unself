@@ -71,16 +71,15 @@ function register(
 }
 
 describe('registry CRUD 与启停语义（#7）', () => {
-  it('落点三列合并语义（#348 review 定案）：未写保留旧值，201 回合并后真行；mode 显式给出才核对 connect/entry', async () => {
+  it('接入两列合并语义（#348 review 定案）：未写保留旧值，201 回合并后真行；mode 显式给出才核对 connect/entry', async () => {
     const { env, cookie } = await envFor('admin');
-    // 首次注册：显式写三列（管理接口路径的用户选择）
+    // 首次注册：显式写两列（管理接口路径的用户选择）
     const first = await register(env, cookie, {
       id: 'hello',
       enabled: true,
       manifest: helloManifest,
       mode: 'connect',
       entry: 'https://bridge.example.com/m/bridge/',
-      storage_level: 'core',
       credential_hash: 'a'.repeat(64),
     });
     expect(first.status).toBe(201);
@@ -88,18 +87,16 @@ describe('registry CRUD 与启停语义（#7）', () => {
     expect(created).toMatchObject({
       mode: 'connect',
       entry: 'https://bridge.example.com/m/bridge/',
-      storage_level: 'core',
     });
     expect(created).not.toHaveProperty('credential_hash');
     expect(JSON.stringify(created)).not.toContain('a'.repeat(64));
-    // 重新注册（装配路径：只刷新快照，落点/凭证四列全未写）→ 旧值保留；响应是 RETURNING 真行，不回显请求值
+    // 重新注册（装配路径：只刷新快照，接入/凭证三列全未写）→ 旧值保留；响应是 RETURNING 真行，不回显请求值
     const second = await register(env, cookie, { id: 'hello', enabled: true, manifest: helloManifest });
     expect(second.status).toBe(201);
     const kept = (await second.json()) as Record<string, unknown>;
     expect(kept).toMatchObject({
       mode: 'connect',
       entry: 'https://bridge.example.com/m/bridge/',
-      storage_level: 'core',
     });
     expect(kept).not.toHaveProperty('credential_hash');
     // mode 显式给出而 entry 缺失 → 400（不变式照旧）；mode 未写则不参与核对（列中旧值入库时已过 CHECK）
@@ -237,28 +234,26 @@ describe('registry CRUD 与启停语义（#7）', () => {
 
   // --- 守护用例（审核 T1：查询列 ↔ 建表列错位即红） ------------------------
 
-  it('落点三列（#348）：透传 + 缺省 + CHECK 不变式人话 400', async () => {
+  it('接入两列（#348）：透传 + 缺省 + CHECK 不变式人话 400', async () => {
     const { env, db, cookie } = await envFor('admin');
 
-    // 透传：mode/entry/storage_level 原样落库并回显
+    // 透传：mode/entry 原样落库并回显
     const created = await register(env, cookie, {
       id: 'hello',
       manifest: helloManifest,
       mode: 'connect',
       entry: 'https://self.example.com/hello/',
-      storage_level: 'core',
     });
     expect(created.status).toBe(201);
     expect(await created.json()).toMatchObject({
       mode: 'connect',
       entry: 'https://self.example.com/hello/',
-      storage_level: 'core',
     });
 
-    // 缺省：不带落点字段 → mode=direct，entry/storage_level 均空
+    // 缺省：不带接入字段 → mode=direct，entry 空
     await register(env, cookie, { id: 'plain', manifest: helloManifest });
-    const plain = db.first<Record<string, unknown>>("SELECT mode, entry, storage_level FROM module_registry WHERE id = 'plain'");
-    expect(plain).toEqual({ mode: 'direct', entry: null, storage_level: null });
+    const plain = db.first<Record<string, unknown>>("SELECT mode, entry FROM module_registry WHERE id = 'plain'");
+    expect(plain).toEqual({ mode: 'direct', entry: null });
 
     // 反面：connect 而 entry 为空 → 400 人话（与 0012 CHECK 同一规则）
     const bad = await register(env, cookie, { id: 'bad', manifest: helloManifest, mode: 'connect' });
@@ -266,14 +261,21 @@ describe('registry CRUD 与启停语义（#7）', () => {
     const badBody = (await bad.json()) as { error: string; detail?: string };
     expect(badBody.detail ?? badBody.error).toContain('entry');
 
-    // 反面：非法 mode / storage_level → 400
+    // 反面：非法 mode → 400
     expect((await register(env, cookie, { id: 'x1', manifest: helloManifest, mode: 'quantum' })).status).toBe(400);
-    expect((await register(env, cookie, { id: 'x2', manifest: helloManifest, storage_level: 'mega' })).status).toBe(400);
+
+    // storage_level 已删（PR #421）：请求带了也被忽略（zod 对象层剪掉未知键，不 400）；
+    // 响应与真库行都不含 storage_level
+    const withLevel = await register(env, cookie, { id: 'x2', manifest: helloManifest, storage_level: 'core' });
+    expect(withLevel.status).toBe(201);
+    const levelEntry = (await withLevel.json()) as Record<string, unknown>;
+    expect(levelEntry).not.toHaveProperty('storage_level');
+    expect(db.first<Record<string, unknown>>("SELECT id FROM module_registry WHERE id = 'x2'")).toMatchObject({ id: 'x2' });
 
     // 空串归一为 null（不用空串占位）
-    await register(env, cookie, { id: 'blank', manifest: helloManifest, mode: 'direct', entry: '', storage_level: '' });
-    const blank = db.first<Record<string, unknown>>("SELECT entry, storage_level FROM module_registry WHERE id = 'blank'");
-    expect(blank).toEqual({ entry: null, storage_level: null });
+    await register(env, cookie, { id: 'blank', manifest: helloManifest, mode: 'direct', entry: '' });
+    const blank = db.first<Record<string, unknown>>("SELECT entry FROM module_registry WHERE id = 'blank'");
+    expect(blank).toEqual({ entry: null });
   });
 
   it('守护：module_registry 行结构 == 迁移建表列（幻影列/漏列即红）', async () => {
@@ -284,7 +286,6 @@ describe('registry CRUD 与启停语义（#7）', () => {
       'version',
       'manifest_json',
       'entry',
-      'storage_level',
       'mode',
       'credential_hash',
       'config_values',
@@ -307,7 +308,6 @@ describe('registry CRUD 与启停语义（#7）', () => {
       'lifecycle',
       'manifest',
       'mode',
-      'storage_level',
       'version',
     ]);
   });
@@ -371,7 +371,7 @@ describe('反连接入：POST /api/admin/modules/connect-register（#349，决�
 
     // 真库行：pending 态语义（保存前的记账态）；entry = core 隧道路由（请求 origin 推导）
     const row = db.first<Record<string, unknown>>(
-      'SELECT enabled, lifecycle, mode, credential_hash, entry, storage_level, manifest_json FROM module_registry WHERE id = ?',
+      'SELECT enabled, lifecycle, mode, credential_hash, entry, manifest_json FROM module_registry WHERE id = ?',
       'hello',
     );
     expect(row).toMatchObject({
@@ -380,7 +380,6 @@ describe('反连接入：POST /api/admin/modules/connect-register（#349，决�
       mode: 'connect',
       credential_hash: KEY_HASH,
       entry: 'https://t.example/m/hello/',
-      storage_level: null,
     });
     // 占位 manifest 不含哈希/明文（凭证只走 credential_hash 列）；地址只在 entry 列（U9：快照不承载地址）
     expect(row!.manifest_json).not.toContain(KEY_HASH);
@@ -415,29 +414,29 @@ describe('反连接入：POST /api/admin/modules/connect-register（#349，决�
     expect(db.query('SELECT id FROM audit_log')).toEqual([]);
   });
 
-  it('未知 storageLevel → 400 人话（zod 单点清单，不静默收编）', async () => {
+  it('请求带 storageLevel 被忽略：200/201 但不落库不回显（PR #421 落点由部署环境提供，不再是选项）', async () => {
     const { env, cookie } = await envFor('admin');
     const res = await connectRegister(env, cookie, { moduleId: 'hello', keyHash: KEY_HASH, storageLevel: 'mega' });
-    expect(res.status).toBe(400);
-    const body = (await res.json()) as { detail?: string };
-    expect(body.detail ?? '').toContain('storageLevel');
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({ id: 'hello', mode: 'connect', lifecycle: 'pending' });
+    expect(body).not.toHaveProperty('storageLevel');
+    expect(body).not.toHaveProperty('storage_level');
   });
 
-  it('重放幂等（双击/重试）：同一 moduleId 覆盖哈希，不建第二行；已选存储不因未写被冲掉（合并语义）', async () => {
+  it('重放幂等（双击/重试）：同一 moduleId 覆盖哈希，不建第二行', async () => {
     const { env, db, cookie } = await envFor('admin');
-    // 第一次记账：带存储选择
-    expect(
-      (await connectRegister(env, cookie, { moduleId: 'hello', keyHash: 'a'.repeat(64), storageLevel: 'core' })).status,
-    ).toBe(201);
-    // 重放：换哈希、不带存储 → 覆盖哈希，保留旧存储，仍只一行
-    const again = await connectRegister(env, cookie, { moduleId: 'hello', keyHash: 'b'.repeat(64) });
+    // 第一次记账
+    expect((await connectRegister(env, cookie, { moduleId: 'hello', keyHash: 'a'.repeat(64) })).status).toBe(201);
+    // 重放：换哈希 → 覆盖哈希，仍只一行
+    const again = await connectRegister(env, cookie, { moduleId: 'hello', keyHash: 'b'.repeat(64), storageLevel: 'core' });
     expect(again.status).toBe(201);
     const rows = db.query<Record<string, unknown>>(
-      'SELECT credential_hash, storage_level, enabled FROM module_registry WHERE id = ?',
+      'SELECT credential_hash, enabled FROM module_registry WHERE id = ?',
       'hello',
     );
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual({ credential_hash: 'b'.repeat(64), storage_level: 'core', enabled: 0 });
+    expect(rows[0]).toEqual({ credential_hash: 'b'.repeat(64), enabled: 0 });
   });
 
   it('两段式：保存（既有 POST /api/admin/modules upsert，未写 credential_hash）激活且哈希保留', async () => {
@@ -529,11 +528,9 @@ describe('模块 lifecycle（#349：pending/active/disabled）', () => {
     expect(await toggled.json()).toEqual({ id: 'hello', enabled: true, lifecycle: 'active' });
   });
 
-  it('已 pending 重记账：只覆盖哈希（保留 manifest/version/enabled/storage），真清单不被清回占位', async () => {
+  it('已 pending 重记账：只覆盖哈希（保留 manifest/version/enabled），真清单不被清回占位', async () => {
     const { env, db, cookie } = await envFor('admin');
-    expect(
-      (await connectRegister(env, cookie, { moduleId: 'hello', keyHash: 'a'.repeat(64), storageLevel: 'core' })).status,
-    ).toBe(201);
+    expect((await connectRegister(env, cookie, { moduleId: 'hello', keyHash: 'a'.repeat(64) })).status).toBe(201);
     // 模块已自报真清单（模拟「测试连接」后 connect-manifest 已覆盖占位）
     db.run(
       'UPDATE module_registry SET manifest_json = ?, version = ? WHERE id = ?',
@@ -547,16 +544,16 @@ describe('模块 lifecycle（#349：pending/active/disabled）', () => {
     expect(await again.json()).toMatchObject({ enabled: false, lifecycle: 'pending' });
 
     const row = db.first<Record<string, unknown>>(
-      'SELECT enabled, lifecycle, credential_hash, storage_level, version, manifest_json FROM module_registry WHERE id = ?',
+      'SELECT enabled, lifecycle, credential_hash, version, manifest_json FROM module_registry WHERE id = ?',
       'hello',
     );
     expect(row).toMatchObject({
       enabled: 0,
       lifecycle: 'pending',
       credential_hash: 'b'.repeat(64),
-      storage_level: 'core',
       version: '1.4.2',
     });
+    expect(row).not.toHaveProperty('storage_level');
     const manifest = JSON.parse(row!.manifest_json as string) as Record<string, unknown>;
     expect(manifest).toMatchObject({ version: '1.4.2', description: '真清单' });
   });
@@ -778,24 +775,31 @@ describe('运行时装配端点 POST /api/admin/modules/install（#349）', () =
         npmSpec: '@unself/hello@1.2.3',
         cfToken: 'cf-secret-token',
         accountId: 'acc-1',
+        // storageLevel 不再是安装参数（PR #421）；带了也应被 schema 忽略
         storageLevel: 'core',
         mount: { kind: 'zone', domain: 'team.example.com' },
       });
       expect(res.status).toBe(201);
       const body = await res.json() as Record<string, unknown>;
-      expect(body).toMatchObject({ id: 'hello', mode: 'direct', entry: 'https://team.example.com/m/hello/', storage_level: 'core' });
+      expect(body).toMatchObject({ id: 'hello', mode: 'direct', entry: 'https://team.example.com/m/hello/' });
+      expect(body).not.toHaveProperty('storage_level');
       expect(JSON.stringify(body)).not.toContain('cf-secret-token');
 
-      const row = db.first<{ mode: string; entry: string | null; storage_level: string | null; credential_hash: string | null }>(
-        'SELECT mode, entry, storage_level, credential_hash FROM module_registry WHERE id = ?',
+      const row = db.first<{ mode: string; entry: string | null; credential_hash: string | null }>(
+        'SELECT mode, entry, credential_hash FROM module_registry WHERE id = ?',
         'hello',
       );
       expect(row).toEqual({
         mode: 'direct',
         entry: 'https://team.example.com/m/hello/',
-        storage_level: 'core',
         credential_hash: null,
       });
+      // 写进注册表的 manifest 快照不含 storage 字段（W1 契约已删，parse 即剪掉）
+      const storedManifest = JSON.parse(
+        db.first<{ manifest_json: string }>("SELECT manifest_json FROM module_registry WHERE id = 'hello'")!.manifest_json,
+      ) as Record<string, unknown>;
+      expect(storedManifest).not.toHaveProperty('storage');
+      expect(storedManifest).not.toHaveProperty('tables');
       // 审计只记模块 id
       expect(db.first<{ action: string; target: string }>('SELECT action, target FROM audit_log')).toMatchObject({
         action: 'module_upserted',

@@ -3,15 +3,13 @@
 /**
  * 模块生命周期契约（PRODUCT_SPEC §5.4）：manifest 之外的生命周期接口与导出/清除数据形状。
  *
- * ## #270 卸载定案：平台驱动清理，**无模块内卸载钩子**
+ * ## 卸载定案（#270 定案；PR #421 改口径）：平台删专属资源，**无模块内卸载钩子**
  *
  * 卸载（W4 验收④「卸载走生命周期端点导出与清理，验完库里无残留表」）由**平台**执行，
- * 依据注册表快照里的 `storage.declaration` + `manifest.tables` 清单：
- *   - core → 该模块专属 D1 `DROP TABLE` 清单内每张表（#349 U5 定案：核心代管 = 分表隔离，
- *     原 dedicated 供给形态；无自建表的 tableless 模块清单为空，同归 core 值）;
- *   - self → 平台不碰数据（自托管，数据归模块自己）；
- *   随后清理该模块的迁移记账表 `unself_migrations_<id>`（#248/#255 同一套记账，见
- *   `platformUninstallPlan()` 的返回）。
+ * 删的是该模块的**专属资源**：CF 形态删整个专属 D1 库，自托管形态删专属 schema + 角色
+ * （落点由部署环境推出，manifest 不再声明——原 `storage.declaration` + `manifest.tables`
+ * 逐表 DROP 口径已删）；模块自带库/桶（自己的 env 里写了外部连接）平台不碰。
+ * 随后清理该模块的迁移记账表 `unself_migrations_<id>`（#248/#255 同一套记账）。
  * 引擎只持有「上传 Worker」通道，无法调用模块入口对象；且存量模块（如 chat）并未实现
  * `/life/purge`——把钩子设为卸载必选会让卸载对现有模块直接不可用。故卸载**不做**钩子。
  *
@@ -37,11 +35,13 @@ export interface ModuleLifecycle {
 /**
  * 模块全量导出包（§5.4）：JSON 表数据 + 文件引用，不含二进制内容。
  * 备份 = core 导一次 + modules 按表导出启用模块 + R2 整体（§5.4）。
+ * 表按「模块专属库/schema 内的表」理解：库/schema 整体属该模块，无需逐表申报
+ * （原 manifest.tables 申报清单随 PR #421 删除）。
  */
 export interface ExportBundle {
   /** 契约版本，当前恒为 1。向上兼容用版本号演进。 */
   version: 1;
-  /** 导出模块 id（表前缀）。 */
+  /** 导出模块 id（模块专属资源域）。 */
   moduleId: string;
   /** 导出时间（ISO 8601 UTC）。 */
   exportedAt: string;
@@ -51,7 +51,11 @@ export interface ExportBundle {
   files: ExportFileRef[];
 }
 
-/** 导出包内单张表的条目。 */
+/**
+ * 导出包内单张表的条目。
+ * 仅服务于 `/life/export` 导出剧本（备份形状约定），与卸载口径无关——卸载不再逐表删，
+ * 本类型保留不影响卸载。
+ */
 export interface ExportTable {
   /** 行 schema 版本（默认 1），随模块迁移演进。 */
   schemaVersion: number;
@@ -80,57 +84,41 @@ export interface ExportOptions {
 // ---------------------------------------------------------------------------
 
 /**
- * 卸载策略（#270 定案，2026-09-18）：
- * - `platform-tables-cleanup`：平台按注册表快照的 storage.declaration + manifest.tables 清理，
- *   无模块内钩子（**当前唯一取值**，见文件头注的定案理由）；
+ * 卸载策略（#270 定案，2026-09-18；PR #421 改删整库口径）：
+ * - `platform-resources-cleanup`：平台删除该模块的专属资源（CF 专属 D1 库 /
+ *   自托管专属 schema），不逐表删（**当前唯一取值**，见文件头注的定案理由）；
  * - `module-hook`：Core 调模块入口的 ModuleLifecycle.purge()（预留，未实现）。
  */
-export type ModuleUninstallStrategy = 'platform-tables-cleanup' | 'module-hook';
+export type ModuleUninstallStrategy = 'platform-resources-cleanup' | 'module-hook';
 
 /** 当前生效的卸载策略（契约层常量，避免引擎与文档各写一份口径）。 */
-export const MODULE_UNINSTALL_STRATEGY: ModuleUninstallStrategy = 'platform-tables-cleanup';
+export const MODULE_UNINSTALL_STRATEGY: ModuleUninstallStrategy = 'platform-resources-cleanup';
 
-/** 平台卸载计划：由 manifest 快照算出「该删哪些表」，是卸载的**唯一**删表依据。 */
+/**
+ * 平台卸载计划：由模块 id 推出「该删哪个专属资源」，是卸载的**唯一**删除依据。
+ * 资源名由部署侧统一规则从 id 派生（引擎/安装器各自实现，见 core/contracts 外）——
+ * 契约层只锁定「按 id 定位专属资源、整库整 schema 删」这个口径，不承载资源命名。
+ */
 export interface PlatformUninstallPlan {
   moduleId: string;
-  /** 生效数据落点（declaration ?? preferred ?? self）；决定清理哪个库。 */
-  level: 'core' | 'self';
+  /** 待删的专属资源形态：CF = 专属 D1 库；自托管 = 专属 schema（含角色）。 */
+  resource: 'dedicated-database' | 'dedicated-schema';
   /**
-   * 要 `DROP` 的表名——**只来自 manifest.tables 清单，绝不推断/前缀扫描**（「不许误删」硬规则）。
-   * self 落点为空（平台不碰数据）；core 落点取自申报清单（未申报 = 空清单，宁可不删也不猜）。
+   * 自带库/桶的模块平台不碰（模块自己的 env 里写了外部连接）：core 建 Worker 时
+   * 能从 env 看出自管，标记 true 后卸载只删 Worker/路由，不动数据。
    */
-  tables: string[];
-}
-
-/** 生效数据落点：用户选定（declaration）优先，其次作者偏好（preferred），最后 self。 */
-export function effectiveStorageLevel(manifest: {
-  storage?: { declaration?: string; preferred?: string };
-}): PlatformUninstallPlan['level'] {
-  const declared = manifest.storage?.declaration;
-  if (declared === 'core' || declared === 'self') {
-    return declared;
-  }
-  const preferred = manifest.storage?.preferred;
-  if (preferred === 'core' || preferred === 'self') {
-    return preferred;
-  }
-  return 'self';
+  selfManagedStorage?: boolean;
 }
 
 /**
- * 平台卸载计划（#270，两值语义见 #349 U5 定案）：落点 + 待删表清单。
- * core（自建表）返回非空 tables（取自 manifest.tables）；self 平台不碰数据、无表可删。
- * 未申报 tables 的自建表落点 → 空清单（宁可不删，也绝不按前缀猜表名误删）。
+ * 平台卸载计划（PR #421）：专属资源随部署环境由 core 提供，manifest 无落点字段——
+ * 计划只含模块 id + 资源形态；CF 形态删整个专属 D1 库，自托管删整个 schema。
+ * 自托管形态当前未落地（docs/modules.md §11 待定），resource 取 CF 默认值，
+ * 部署侧落地专属 schema 后改传真实形态。
  */
-export function platformUninstallPlan(manifest: {
-  id?: string;
-  storage?: { declaration?: string; preferred?: string };
-  tables?: string[];
-}): PlatformUninstallPlan {
-  const level = effectiveStorageLevel(manifest);
+export function platformUninstallPlan(manifest: { id?: string }): PlatformUninstallPlan {
   return {
     moduleId: manifest.id ?? '',
-    level,
-    tables: level === 'core' ? [...(manifest.tables ?? [])] : [],
+    resource: 'dedicated-database',
   };
 }

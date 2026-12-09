@@ -13,13 +13,13 @@ import { cp, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { instanceLayout } from './lib/dir';
 import { defaultModuleEntries } from './lib/official-modules';
-import type { WizardConfigField, WizardStorageOption } from './web/state';
+import type { WizardConfigField } from './web/state';
 
 /**
  * 模块条目输入（#269/#77）：**一律对象形态** `{id, source}`（官方模块也写 npm 串）。
  * 与引擎 `UnselfConfig.modules` 同形。
  */
-export type ModuleEntryInput = { id: string; source: string; storage?: { declaration: string } };
+export type ModuleEntryInput = { id: string; source: string };
 
 export interface RunDeployOptions {
   instancePath: string;
@@ -27,8 +27,6 @@ export interface RunDeployOptions {
   domain?: string;
   /** ③ 确认的模块条目（含来源；#269）。 */
   modules?: ModuleEntryInput[];
-  /** ③½ 用户存储选择（#55/#349 U5）：模块 id → 两值（core|self）之一；进引擎后写进各模块 manifest 快照。 */
-  storageChoices?: Record<string, string>;
   onEvent?: (text: string) => void;
   /**
    * 向导①粘贴的 API Token（#272）：只进本次进程内存/本次 REST 调用，不落盘、不回显、不进状态。
@@ -84,9 +82,6 @@ export async function previewInstanceResources(
   return { ...(cfg.namespace !== undefined ? { namespace: cfg.namespace } : {}), names };
 }
 
-/** 两值词表（#349 U5；与 @unself/contracts StorageLevelSchema 同源语义；向导壳零引擎依赖故内联）。 */
-const STORAGE_LEVELS = ['core', 'self'] as const;
-
 /**
  * ② zone 自动发现（#307）：用给定凭证列账户 active zone（安装器不持有长期凭证；
  * token 传 '' = 引擎默认凭证优先级（本机 wrangler OAuth））。
@@ -122,7 +117,7 @@ export async function wizardListZones(token: string): Promise<{ ok: boolean; zon
 }
 
 /**
- * ③★ 模块配置声明投影（#307）：读 config 条目来源的 manifest.config（本地解析同 wizardStorageOptions），
+ * ③★ 模块配置声明投影（#307）：读 config 条目来源的 manifest.config（本地解析，原 wizardStorageOptions 已随 #421 删——落点随 core 走，不是安装选项），
  * 只返回「有 config 声明」的模块（无声明的自动跳过不出现）。
  * 缺省挂接值 = 向导默认清单（DEFAULT_MODULE_IDS）——config.modules 未含 hello/chat 时仍能看到官方模块的配置页。
  */
@@ -164,46 +159,6 @@ export async function wizardModuleConfigs(
 
 
 
-/**
- * 读实例所选模块的 storage 声明（#55）：返回向导③½ 的单选数据（id + accepts + preferred）。
- * `moduleIds` 给定时只返回清单内模块（#309 ③：③ 改选后 ③½ 卡片集合同步重算，不留幽灵卡）。
- *
- * #284：源不再扫「模块目录」（builtin 目录已废），而是按 config 条目的 `source` 做**本地解析**
- * （npm 本地命中 / file: 目录 → 引擎 `localModuleManifest`；不联网、不下载）；
- * 解析不到（远端来源 / 本地未命中）→ 降级为 core 单选（与旧行为同口径：读不到就按 core）。
- * 与九步引擎同源（engine.localModuleManifest 与装配期同一套解析原语）。
- */
-export async function wizardStorageOptions(
-  instancePath: string,
-  moduleIds?: string[],
-): Promise<WizardStorageOption[]> {
-  const engine = await loadEngine();
-  const cfg = await effectiveConfig(instancePath);
-  const entries = moduleIds ? cfg.modules.filter((m) => moduleIds.includes(m.id)) : cfg.modules;
-  const out: WizardStorageOption[] = [];
-  for (const entry of entries) {
-    let candidate: { storage?: { accepts?: string[]; preferred?: string } } | null = null;
-    try {
-      const local = await engine.localModuleManifest({ source: entry.source, rootDir: instancePath });
-      candidate = local?.manifest ?? null;
-    } catch {
-      candidate = null; // 解析失败（包不存在/manifest 非法）：降级为 core 单选，不阻断向导启动
-    }
-    const accepts = (candidate?.storage?.accepts ?? ['core']).filter((l): l is (typeof STORAGE_LEVELS)[number] =>
-      (STORAGE_LEVELS as readonly string[]).includes(l),
-    );
-    const preferred = candidate?.storage?.preferred;
-    out.push({
-      id: entry.id,
-      accepts: accepts.length > 0 ? accepts : ['core'],
-      ...(preferred && (STORAGE_LEVELS as readonly string[]).includes(preferred)
-        ? { preferred: preferred as (typeof STORAGE_LEVELS)[number] }
-        : {}),
-    });
-  }
-  return out;
-}
-
 export interface DeployResult {
   baseUrl: string;
   setupToken: string | null;
@@ -230,7 +185,7 @@ export async function effectiveConfig(
   return {
     ...base,
     domain: override?.domain !== undefined ? override.domain : base.domain,
-    // 向导传入的条目形态比引擎类型宽松（对象条目可只有 id + storage 选择）——装配期会归一化。
+    // 向导传入的条目形态比引擎类型宽松（对象条目可只有 id + source）——装配期会归一化。
     modules: (override?.modules ?? base.modules) as EngineUnselfConfig['modules'],
   };
 }
@@ -246,22 +201,6 @@ export async function runDeploy(input: RunDeployOptions): Promise<DeployResult> 
   // 向导①粘贴的 token（#272）：建显式 RestClient（不落 process.env；本次调用结束即随作用域消失）。
   const client = input.token ? new engine.RestClient({ token: input.token }) : undefined;
   const configOverride = await effectiveConfig(input.instancePath, { domain: input.domain, modules: input.modules });
-  // ③½ 用户存储选择（#55）写进各模块 manifest 快照：declaration 进注册表快照，
-  // 引擎据此决定两值落点（core 核心代管自建表 / self 自托管不接线）。
-  const modulesOverride = input.storageChoices
-    ? (configOverride.modules ?? []).map((entry) => {
-        const choice = input.storageChoices?.[entry.id];
-        if (!choice) {
-          return entry;
-        }
-        if (!(STORAGE_LEVELS as readonly string[]).includes(choice)) {
-          throw new Error(
-            `模块 ${entry.id} 的存储选择「${choice}」不是两值词表之一（core/self，issue 349 U5）`,
-          );
-        }
-        return { id: entry.id, source: entry.source, storage: { declaration: choice } };
-      })
-    : configOverride.modules;
   const summary = await engine.runNineSteps({
     ...(input.engineOverrides ?? {}),
     // rootDir = **实例目录本身**（#269 修正）：实例的 unself.config.jsonc / unself.lock / .deploy 都在
@@ -272,7 +211,7 @@ export async function runDeploy(input: RunDeployOptions): Promise<DeployResult> 
     ...(client ? { client } : {}),
     ...(input.allowAdopt ? { allowAdopt: true } : {}),
     ...(input.yes ? { yes: true } : {}),
-    ...(modulesOverride !== configOverride.modules ? { configOverride: { ...configOverride, modules: modulesOverride } } : { configOverride }),
+    configOverride,
     reporter: rep.reporter,
   });
   rep.complete();
@@ -296,7 +235,6 @@ export interface ModuleSourcePreview {
   integrity?: string;
   /** 声明的能力（词表内；未知能力已在预览期被引擎拒绝，不会走到这里）。 */
   permissions: string[];
-  storage: { accepts: string[]; preferred?: string };
   /** manifest 规范化哈希（写 unself.lock 用；与引擎 manifestHashOf 同源）。 */
   manifestHash: string;
   /** 解包后的包根（`module add` 据此把包放进暂存区，让 deploy 复用）。 */
@@ -304,7 +242,7 @@ export interface ModuleSourcePreview {
 }
 
 /**
- * 解析来源并返回「将要装什么」（来源/版本/SRI/permissions/落点）。
+ * 解析来源并返回「将要装什么」（来源/版本/SRI/permissions）。
  * 未知能力 → 引擎抛人话错（点名能力），调用方在用户面展示并拒绝。
  */
 export async function describeModuleSource(
@@ -326,10 +264,6 @@ export async function describeModuleSource(
     version: preview.version,
     ...(preview.integrity !== undefined ? { integrity: preview.integrity } : {}),
     permissions: [...preview.permissions],
-    storage: {
-      accepts: [...preview.storage.accepts],
-      ...(preview.storage.preferred !== undefined ? { preferred: preview.storage.preferred } : {}),
-    },
     manifestHash: engine.manifestHashOf(preview.manifest),
     packageDir: preview.packageDir,
   };
@@ -485,15 +419,13 @@ export async function packModule(input: {
 // `unself module remove`（#270）：引擎卸载 + 同步 config
 // ---------------------------------------------------------------------------
 
-/** `unself module remove <id>` 结果。 */
+/** `unself module remove <id>` 结果（引擎 RemoveModuleResult + configRemoved）。 */
 export interface RemoveModuleResult {
   moduleId: string;
-  /** 生效数据落点（core|self，#349 U5 两值）。 */
-  level: string;
-  /** 实际删除的清单表。 */
-  tablesDropped: string[];
-  /** 被清的迁移记账表名（无则 null）。 */
-  ledgerTable: string | null;
+  /** 卸载计划（#421：dedicated-database | dedicated-schema；selfManagedStorage = 模块自带库例外）。 */
+  plan: import('./engine/index').RemoveModuleResult['plan'];
+  /** 专属 D1 库是否已删（selfManagedStorage 模块为 false）。 */
+  databaseDeleted: boolean;
   routeRemoved: boolean;
   workerDeleted: boolean;
   removedFromRegistry: boolean;
@@ -504,7 +436,7 @@ export interface RemoveModuleResult {
 
 /**
  * `unself module remove <id>`：先确认 id 在实例 config 的 modules 里（不在 → 抛错且零副作用），
- * 再调引擎卸载（撤路由 → 删 Worker → 按 tables 清单删表 → 清记账 → 注册表移除 → 更新 lock），
+ * 再调引擎卸载（撤路由 → 删 Worker → 删专属 D1 库 → 注册表移除 → 更新 lock），
  * 最后把该条目从 `unself.config.jsonc` 移除。
  *
  * 顺序要点：引擎成功后才改 config——CF/DB 清理失败时配置保持原样，重跑仍可卸载（幂等）。

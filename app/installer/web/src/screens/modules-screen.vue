@@ -77,7 +77,7 @@ async function submit(): Promise<void> {
   problem.value = '';
   try {
     const r = await postJson<{ step: WizardStep }>('/api/step3', { modules: selected.value });
-    if (r.ok) emit('advanced', r.data.step ?? 'storage');
+    if (r.ok) emit('advanced', r.data.step ?? 'ready');
     else problem.value = r.data.problem ?? '提交失败，请重试';
   } catch {
     problem.value = '网络错误：本地向导服务不可达';
@@ -107,7 +107,6 @@ async function submit(): Promise<void> {
             <li>来源：<code>{{ m.source }}</code>（{{ m.kind }}）</li>
             <li>SRI：<code>{{ m.integrity ? m.integrity.slice(0, 24) + '…' : '（本地目录形态，无下载字节）' }}</code></li>
             <li>声明权限：{{ m.permissions.length > 0 ? m.permissions.join('、') : '（不声明任何需授权能力）' }}</li>
-            <li>数据落点：accepts={{ m.storageAccepts.join('/') }}{{ m.storagePreferred ? `，preferred=${m.storagePreferred}` : '' }}</li>
           </ul>
         </li>
       </ul>

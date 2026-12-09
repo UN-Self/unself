@@ -42,8 +42,6 @@ export interface RegistryEntry {
    * direct = 模块真实可达 URL（CF 装机由系统算、自建反代由管理员填）；connect = core 自己的 /m/<id>/。
    */
   entry: string | null;
-  /** 存储落点（#349 U5 两值）：core（核心代管，分表隔离）| self（自托管）；NULL = 未选（undefined = self）。 */
-  storage_level: StorageLevel | null;
   /**
    * 反连凭证哈希（#349，决策 #108）：SHA-256 hex（64 位小写），core 验证用、明文不落库；
    * 0013 起有列。mode=connect 且完成保存（registry upsert 激活）后必有值；未完成保存可有值（pending 态）。
@@ -55,12 +53,8 @@ export interface RegistryEntry {
 export const DEPLOY_MODES = ['direct', 'connect'] as const;
 export type DeployMode = (typeof DEPLOY_MODES)[number];
 
-/** 存储落点两值枚举（#349 U5 定案；0014 映射后的列值域同源清单）。 */
-export const STORAGE_LEVELS = ['core', 'self'] as const;
-export type StorageLevel = (typeof STORAGE_LEVELS)[number];
-
 /**
- * 落点不变式（#348：两个平行入口——API zod 与 installer 直写——各自调用；
+ * 接入不变式（#348：两个平行入口——API zod 与 installer 直写——各自调用；
  * 数据层 0012 CHECK 是同一规则的构成定义）。返回人话错误，null = 合法。
  */
 export function checkProvisioning(mode: string, entry: string | null | undefined): string | null {
@@ -81,8 +75,8 @@ export const CREDENTIAL_HASH_PATTERN = /^[0-9a-f]{64}$/;
 
 /**
  * 注册/更新输入（装配器传完整快照；core-api 路由层已有 zod 门禁）。
- * 落点三列合并语义（#348 review 定案）：本次未写（undefined/缺字段）= 保留列中旧值，
- * 本语句不承担清空——清空走独立管理动作；首次插入的缺省值由 0012 列 DEFAULT 承载。
+ * 接入两列与凭证合并语义（#348 review 定案）：本次未写（undefined/缺字段）= 保留列中旧值，
+ * 本语句不承担清空——清空走独立管理动作；首次插入的缺省值由 SQL 的 coalesce 承载。
  */
 export interface ModuleRegistration {
   id: string;
@@ -90,14 +84,11 @@ export interface ModuleRegistration {
   manifest: unknown;
   /** manifest.version 镜像列（upsert 时随快照刷新）。 */
   version?: string;
-  /** 落点形态；未写 = 保留旧值（#348 review 定案）。 */
   /** 接入方式；未写 = 保留旧值（#348 review 定案）。 */
   mode?: DeployMode | null;
   /** 装载地址（见 RegistryEntry.entry）；未写 = 保留旧值。 */
   entry?: string | null;
-  /** 存储落点两值；未写 = 保留旧值（NULL = 未选，undefined = self）。 */
-  storage_level?: StorageLevel | null;
-  /** 反连凭证哈希（#349）；未写 = 保留旧值（合并语义同落点三列）。 */
+  /** 反连凭证哈希（#349）；未写 = 保留旧值（合并语义同接入两列）。 */
   credential_hash?: string | null;
 }
 

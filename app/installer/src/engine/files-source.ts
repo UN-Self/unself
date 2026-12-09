@@ -2,16 +2,15 @@
 /**
  * FILES 统一对象存储来源解析（#310）：实例共享桶 / 模块独立桶 / 部署者自备 S3。
  *
- * 设计口径（用户确认 2026-09-30）：
- * - provider=r2 + 落点 shared   → 共享实例桶（`storage.bucket`）；
- * - provider=r2 + 落点 dedicated → 模块独立桶（`unself-<id>-files`）；
- * - provider=s3                → 自备 S3（endpoint/bucket/region 来自 `unself.config.jsonc`，
- *                                凭据走部署进程环境变量，不落 config / unself.lock）。
+ * 设计口径（用户确认 2026-09-30；PR #421 后模块数据落点随 core 走，不再有 core|self 两值——
+ * FILES 通道只由实例对象存储 provider 决定）：
+ * - provider=r2 → 模块独立桶（`unself-<id>-files`）；
+ * - provider=s3 → 自备 S3（endpoint/bucket/region 来自 `unself.config.jsonc`，
+ *   凭据走部署进程环境变量，不落 config / unself.lock）。
  *
- * **不静默回退**：配置非法、落点不支持、S3 凭据缺失一律显式失败。
+ * **不静默回退**：配置非法、S3 凭据缺失一律显式失败。
  */
 import type { UnselfConfig } from './config';
-import type { StorageLevel } from './migrate';
 import { resourceName } from './naming';
 
 /** FILES 绑定来源：R2（共享实例桶 / 模块独立桶）或自备 S3。 */
@@ -38,13 +37,12 @@ export function moduleFilesBucket(moduleId: string): string {
 }
 
 /**
- * 解析 FILES 来源。落点 self（自托管）无对象存储通道（FILES 依赖 core 自建表落点或实例 S3），
- * 直接失败而非回退到另一种存储。
+ * 解析 FILES 来源（#421：模块数据落点随 core 走，不存在「落点 self 无通道」——
+ * provider=r2 走模块独立桶，provider=s3 走自备 S3，二者必有其一）。
  */
 export function resolveFilesSource(input: {
   config: UnselfConfig;
   moduleId: string;
-  level: StorageLevel;
   /**
    * 既有实例已把本模块附件落在模块独立 R2（旧 lock 台账里有该桶）：#310 升级兼容——
    * 即使实例 storage.provider 现为 s3，也保留原 R2 落点，否则历史附件留在旧桶不可读。
@@ -52,7 +50,7 @@ export function resolveFilesSource(input: {
    */
   existingModuleBucket?: boolean;
 }): FilesSource {
-  const { config, level, moduleId, existingModuleBucket } = input;
+  const { config, moduleId, existingModuleBucket } = input;
   const moduleR2 = (): FilesSource => ({ kind: 'r2', binding: 'FILES', origin: 'module', bucket: moduleFilesBucket(moduleId) });
   if (config.storage.provider === 's3') {
     if (existingModuleBucket) return moduleR2();
@@ -64,13 +62,7 @@ export function resolveFilesSource(input: {
       bucket: config.storage.bucket,
     };
   }
-  if (level === 'core') {
-    return moduleR2();
-  }
-  throw new Error(
-    `模块 ${moduleId} 落点 ${level} 没有对象存储通道（FILES 需 core 落点或 storage.provider=s3）——` +
-      '拒绝静默回退到另一种来源',
-  );
+  return moduleR2();
 }
 
 /** 自备 S3 凭据：从部署进程环境读；缺任一即显式失败。 */

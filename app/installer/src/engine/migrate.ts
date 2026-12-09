@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * 模块迁移与两值数据落点（#248，决策 #55/#61/#74 → #349 U5 两值收敛）：
+ * 模块迁移与包内迁移执行（#248；PR #421 后数据落点随 core 走，不是安装选项）。
  *
- * 落点（storage.declaration，用户安装时选定；缺省 = preferred ?? self）：
- * - core ：核心代管（分表隔离）——模块数据落核心分配的库，包内迁移建表（表名 `<模块id>_`
- *          前缀 + 独立记账表）；无自建表的 tableless 模块同归 core 值（数据经代理/绑定，无迁移）；
- * - self ：自托管（原 external）——自备外部库，装配器只声明不接线（连接串走配置页），无迁移。
+ * 落点（docs/modules.md §4.2，由部署环境推出，manifest 不再声明）：
+ * - CF 形态：core 给每个模块**无条件**开专属 D1 库（`unself-<id>`）并绑定 `<ID>_DB`；
+ *   包内迁移建表（表名 `<模块id>_` 前缀 + 独立记账表）。
+ * - 自托管形态：专属 schema + 角色（未落地，docs/modules.md §11）。
+ * - 模块自带库/桶是唯一例外：模块在自己 env 里写外部连接，平台不建不碰，安装器不探测。
  *
  * 失败处理（#61 硬）：停住并指出「模块 / 文件 / 第几条语句」，不自动重试、不自动回滚。
  *
@@ -16,21 +17,10 @@ import { readFile, readdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { splitSqlStatements } from '@unself/contracts';
-import type { ModuleManifest } from '@unself/contracts';
 import { resourceName } from './naming';
 
-/** 数据落点两值（#349 U5）：core（核心代管，分表隔离）| self（自托管）。 */
-export type StorageLevel = 'core' | 'self';
-
-/** 模块存储决定（装配输入）：declaration 缺省 = preferred ?? self（undefined = self）。 */
-export function storageLevelFor(mod: { manifest?: ModuleManifest; id: string }): StorageLevel {
-  const declared = mod.manifest?.storage?.declaration;
-  if (declared) return declared;
-  const preferred = mod.manifest?.storage?.preferred;
-  return preferred ?? 'self';
-}
-
-/** dedicated 独立库名（chat 普通化后同规：unself-<模块id>；带 UNSELF_RESOURCE_PREFIX 时随前缀，#257）。 */
+/**
+ * 模块专属库名（#421：CF 形态每个模块无条件开专属 D1 `unself-<id>`；带 UNSELF_RESOURCE_PREFIX 时随前缀，#257）。 */
 export function dedicatedDbNameFor(moduleId: string): string {
   return resourceName(moduleId);
 }
@@ -100,10 +90,12 @@ export function planDoMigrations(input: {
 }
 
 /**
- * 分表隔离护栏③（决策 #55 → #349 U5）的硬校验：**单一实现住 @unself/contracts**
+ * 分表隔离护栏③（决策 #55，docs/modules.md §6）的硬校验：**单一实现住 @unself/contracts**
  * （`shared-guards.ts`），发布期 `unself module validate` 与装配期这里共用一份，防两处漂移。
  *
- * 装配时执行，违者停住：表名必须 `<模块id>_` 前缀 + 外键不得指向本模块申报清单之外的表。
+ * 装配时执行，违者停住。申报清单已随 PR #421 删除——对照清单 = 迁移实际建出的表全集
+ * （契约 validate 同款），因此护栏实际产「跨模块外键 + SQL 形状」两类问题；
+ * `<模块id>_` 前缀降为命名约定（`tablePrefixFor`，专属库库级隔离后不再硬拦）。
  * `checkSharedGuards` 返回人话消息（既有接口）；结构化问题用 `sharedGuardProblems`。
  */
 export { checkSharedGuards, foreignKeyTargets, tablePrefixFor } from '@unself/contracts';
@@ -119,7 +111,7 @@ export async function readSqlFiles(dir: string): Promise<Array<{ name: string; s
   return files;
 }
 
-/** 迁移模块目录：migrations/<模块id>/（包布局 §2；core 自建表落点用，self 无迁移）。 */
+/** 迁移模块目录：migrations/<模块id>/（包布局 §2；平台库落点用，自带库模块自管）。 */
 export function migrationDirFor(moduleDir: string, moduleId: string): string {
   return join(moduleDir, 'migrations', moduleId);
 }

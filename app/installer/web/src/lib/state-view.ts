@@ -2,14 +2,14 @@
 /**
  * 向导状态（服务端 /api/state 投影）的客户端视图类型与派生选择器。
  * 类型镜像 src/web/state.ts（服务端零依赖纯状态机）——SPA 只读投影，不镜像迁移逻辑。
+ * PR #421：无 storage 屏——数据落点随 core 走，不是安装选项（docs/modules.md §4.2）。
  */
-import type { WizardConfigField, WizardModuleConfig, WizardResourceName, WizardStorageOption } from './state-dto';
+import type { WizardConfigField, WizardModuleConfig, WizardResourceName } from './state-dto';
 
 export type {
   WizardConfigField,
   WizardModuleConfig,
   WizardResourceName,
-  WizardStorageOption,
 } from './state-dto';
 
 export type WizardStep =
@@ -17,7 +17,6 @@ export type WizardStep =
   | 'domain'
   | 'modules'
   | 'module-config'
-  | 'storage'
   | 'ready'
   | 'deploying'
   | 'done'
@@ -59,8 +58,6 @@ export interface WizardModuleAddDto {
   version: string
   integrity?: string
   permissions: string[]
-  storageAccepts: WizardStorageOption['accepts']
-  storagePreferred?: string
   configFields?: WizardConfigField[]
 }
 
@@ -71,13 +68,10 @@ export interface WizardStateDto {
   domainChoice: 'workers' | 'custom' | null
   domain: string
   modules: string[]
-  storageOptions: WizardStorageOption[]
   moduleAdds: WizardModuleAddDto[]
   moduleConfigs: WizardModuleConfig[]
   configValues: Record<string, Record<string, string>>
   resourceNames: WizardResourceName[]
-  storageChoices: Record<string, string>
-  sharedConsent: boolean
   events: WizardEvent[]
   error: WizardError | null
   result: WizardResult | null
@@ -94,7 +88,6 @@ export const STEPS: Array<{ id: WizardStep; label: string }> = [
   { id: 'domain', label: '域名' },
   { id: 'modules', label: '模块' },
   { id: 'module-config', label: '配置' },
-  { id: 'storage', label: '数据' },
   { id: 'ready', label: '装配' },
   { id: 'done', label: '完成' },
 ];

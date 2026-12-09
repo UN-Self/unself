@@ -35,7 +35,7 @@ describe('createInstanceDir', () => {
     expect(config).toContain('SPDX-License-Identifier: AGPL-3.0-only');
     expect(config).toContain('"domain": ""');
     // #77：官方模块也写 npm 串（没有 official/builtin 特权来源）
-    expect(config).toContain('"modules": [{ "id": "hello", "source": "npm:@unself/hello@0.1.2" }]');
+    expect(config).toContain('"modules": [{ "id": "hello", "source": "npm:@unself/hello@0.2.0" }]');
     expect(config).toContain('"provider": "r2"');
     // #272：命名空间落成显式字段（从实例目录名派生）
     expect(config).toContain(`"namespace": "${deriveNamespace(root.split('/').pop() as string)}"`);
