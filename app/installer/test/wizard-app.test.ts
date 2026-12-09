@@ -24,13 +24,10 @@ function stateOf(over: Record<string, unknown>): Record<string, unknown> {
     domainChoice: 'workers',
     domain: '',
     modules: ['hello'],
-    storageOptions: [],
     moduleAdds: [],
     moduleConfigs: [],
     configValues: {},
     resourceNames: [],
-    storageChoices: {},
-    sharedConsent: false,
     events: [],
     error: null,
     result: null,
@@ -126,10 +123,10 @@ describe('向导根组件：/api/state 真实状态链', () => {
     expect(wrapper.text()).toContain('装配完成')
   })
 
-  it('?step=domain（storage 步回退）→ 根组件切视图渲染②屏且不 POST', async () => {
+  it('?step=domain（已完成步回退）→ 根组件切视图渲染②屏且不 POST', async () => {
     window.history.replaceState(null, '', '/?step=domain')
     try {
-      stubState(stateOf({ step: 'storage' }))
+      stubState(stateOf({ step: 'modules' }))
       const wrapper = mount(WizardApp)
       await flushPromises()
       await flushPromises()

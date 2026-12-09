@@ -43,6 +43,8 @@ describe('三方一致性（#59 §5.3：entry 装载点 == route 路由点 == sm
     const routeCfg = JSON.parse(moduleWranglerConfig({
       config: CONFIG,
       dbIds: { modules: 'modules-uuid' },
+      // PR #421：专属 D1 恒建，装配入参必填 dedicatedDbId
+      dedicatedDbId: 'dedicated-hello-uuid',
       mod: { id: 'hello' },
       jwksJson: JWKS_JSON,
       zoneName: 'handywote.top',
@@ -112,6 +114,7 @@ describe('三方一致性（#59 §5.3：entry 装载点 == route 路由点 == sm
     const cfg = JSON.parse(moduleWranglerConfig({
       config: { ...CONFIG, domain: '' },
       dbIds: { modules: 'modules-uuid' },
+      dedicatedDbId: 'dedicated-hello-uuid',
       mod: { id: 'hello' },
       jwksJson: JWKS_JSON,
     })) as { routes?: unknown };
@@ -128,6 +131,7 @@ describe('三方一致性（#59 §5.3：entry 装载点 == route 路由点 == sm
     const mod = JSON.parse(moduleWranglerConfig({
       config: CONFIG,
       dbIds: { modules: 'modules-uuid' },
+      dedicatedDbId: 'dedicated-hello-uuid',
       mod: { id: 'hello' },
       jwksJson: JWKS_JSON,
       zoneName: 'handywote.top',

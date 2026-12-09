@@ -64,7 +64,7 @@ describe('带前缀的九步（隔离探针口径）', () => {
         workbenchDir: artifacts,
         client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
         yes: true,
-      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], storage: { provider: 'r2', bucket: 'unself-probe-257-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-probe-257-storage' } },
         http: {
           smoke: async (b: string, mods: Array<{ id: string; baseUrl: string }>) =>
             [{ name: 'core-api', url: `${b}/api/health`, ok: true, status: 200 }].concat(
@@ -73,7 +73,7 @@ describe('带前缀的九步（隔离探针口径）', () => {
         },
       });
       // 资源名全部带前缀：线上 unself-core / unself-workbench 一个都不会被撞
-      expect([...fake.state.d1.keys()].sort()).toEqual(['unself-probe-257-core', 'unself-probe-257-modules']);
+      expect([...fake.state.d1.keys()].sort()).toEqual(['unself-probe-257-core', 'unself-probe-257-hello', 'unself-probe-257-modules']);
       expect(fake.state.uploads.some((u) => u.worker === 'unself-probe-257-workbench')).toBe(true);
       expect(fake.state.uploads.some((u) => u.worker === 'unself-probe-257-module-hello')).toBe(true);
       expect(fake.state.uploads.some((u) => u.worker.startsWith('unself-module-'))).toBe(false);

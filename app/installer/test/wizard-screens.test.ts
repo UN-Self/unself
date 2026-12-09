@@ -8,7 +8,6 @@ import DeployScreen from '../web/src/screens/deploy-screen.vue';
 import AuthScreen from '../web/src/screens/auth-screen.vue';
 import DomainScreen from '../web/src/screens/domain-screen.vue';
 import ModulesScreen from '../web/src/screens/modules-screen.vue';
-import StorageScreen from '../web/src/screens/storage-screen.vue';
 import DoneScreen from '../web/src/screens/done-screen.vue';
 import type { WizardEventDto } from '../web/src/lib/activity-projection';
 
@@ -18,6 +17,7 @@ import type { WizardEventDto } from '../web/src/lib/activity-projection';
  * - 活动去重：同 i 事件只渲染一次（快照+增量重叠窗口防重）；
  * - 键盘/折叠/激活入口/重跑保留等用户可见行为。
  * fetch 全部经 vi.stubGlobal 打桩：只断「发了什么请求」，不打内部调用。
+ * PR #421：无存储屏（storage-screen 已删）——③ 模块屏提交后直接 ready。
  */
 
 const HINT = { hasEnvToken: false, oauthUsable: true, needsTotalTls: false, ci: false };
@@ -249,10 +249,10 @@ describe('③ 模块屏：勾选提交 + 高级添加', () => {
         body: {
           step: 'modules',
           modules: ['hello', 'todo'],
-          moduleAdds: [{ id: 'todo', source: 'npm:@acme/x@1.0.0', kind: 'npm', version: '1.0.0', permissions: [], storageAccepts: ['core'] }],
+          moduleAdds: [{ id: 'todo', source: 'npm:@acme/x@1.0.0', kind: 'npm', version: '1.0.0', permissions: [] }],
         },
       },
-      { match: /\/api\/step3$/, body: { step: 'storage' } },
+      { match: /\/api\/step3$/, body: { step: 'ready' } },
     ]);
     const wrapper = mount(ModulesScreen, { props: { modules: ['hello'], moduleAdds: [] } });
     const boxes = wrapper.findAll('input[type=checkbox]');
@@ -262,7 +262,8 @@ describe('③ 模块屏：勾选提交 + 高级添加', () => {
     await flushPromises();
     let post = fetchCalls.find((c) => c.url.endsWith('/api/step3'));
     expect(JSON.parse(String(post?.init?.body))).toEqual({ modules: ['hello', 'chat'] });
-    expect(wrapper.emitted('advanced')?.at(-1)).toEqual(['storage']);
+    // ③ 确认后直接 ready（PR #421：无存储步）
+    expect(wrapper.emitted('advanced')?.at(-1)).toEqual(['ready']);
 
     // 高级添加
     await wrapper.find('details.fold summary').trigger('click');
@@ -273,57 +274,6 @@ describe('③ 模块屏：勾选提交 + 高级添加', () => {
     expect(JSON.parse(String(addPost?.init?.body))).toEqual({ source: 'npm:@acme/unself-todo@1.2.0' });
     // 添加成功：输入清空 + 通知父级刷新清单（moduleAdds 是父级数据，屏不私改）
     expect((wrapper.find('input[name=source]').element as HTMLInputElement).value).toBe('');
-  });
-});
-
-describe('③½ 存储屏：单项声明说明卡 + shared 知情同意', () => {
-  it('多选项模块发真单选；单项声明模块自动取唯一 accepts；shared 必须勾同意', async () => {
-    stubFetch([{ match: /\/api\/step3b$/, body: { step: 'ready' } }]);
-    const wrapper = mount(StorageScreen, {
-      props: {
-        storageOptions: [
-          { id: 'hello', accepts: ['core', 'shared'], preferred: 'core' },
-          { id: 'chat', accepts: ['dedicated'], preferred: 'dedicated' },
-        ],
-        storageChoices: {},
-        sharedConsent: false,
-      },
-    });
-    // 单项声明卡可见、无 radio
-    expect(wrapper.text()).toContain('作者声明：只支持');
-    const chatField = wrapper.find('[data-mod=chat]');
-    expect(chatField.findAll('input[type=radio]')).toHaveLength(0);
-    // hello 选 shared → 需同意
-    const radios = wrapper.find('[data-mod=hello]').findAll('input[type=radio]');
-    await radios[1]!.setValue(true);
-    await wrapper.find('[data-test=storage-submit]').trigger('click');
-    await flushPromises();
-    // 未勾同意照样提交（sharedConsent:false）——知情同意闸在服务端（wizard-server 集成测试断 400）
-    let post = fetchCalls.find((c) => c.url.endsWith('/api/step3b'));
-    expect(JSON.parse(String(post?.init?.body))).toEqual({
-      choices: { hello: 'shared', chat: 'dedicated' },
-      sharedConsent: false,
-    });
-    await wrapper.find('[data-test=shared-consent]').setValue(true);
-    await wrapper.find('[data-test=storage-submit]').trigger('click');
-    await flushPromises();
-    post = fetchCalls.filter((c) => c.url.endsWith('/api/step3b')).at(-1);
-    expect(JSON.parse(String(post?.init?.body))).toEqual({
-      choices: { hello: 'shared', chat: 'dedicated' },
-      sharedConsent: true,
-    });
-    expect(wrapper.emitted('advanced')?.at(-1)).toEqual(['ready']);
-  });
-
-  it('空存储选项 → 空态确认卡（不空白屏），提交空 choices', async () => {
-    stubFetch([{ match: /\/api\/step3b$/, body: { step: 'ready' } }]);
-    const wrapper = mount(StorageScreen, {
-      props: { storageOptions: [], storageChoices: {}, sharedConsent: false },
-    });
-    expect(wrapper.text()).toContain('默认落点');
-    await wrapper.find('[data-test=storage-submit]').trigger('click');
-    await flushPromises();
-    expect(wrapper.emitted('advanced')?.at(-1)).toEqual(['ready']);
   });
 });
 

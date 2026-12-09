@@ -43,7 +43,6 @@ function base64Url(bytes: Uint8Array): string {
 export function registerConnectModule(input: {
   moduleId: string
   keyHash: string
-  storageLevel?: AdminModule['storage_level']
 }): Promise<{ id: string; mode: string; enabled: boolean }> {
   return request(ADD_MODULE_PATHS.register, {
     method: 'POST',
@@ -63,7 +62,7 @@ export function fetchConnectStatus(moduleId: string): Promise<{ moduleId: string
 
 /**
  * 保存＝激活：复用既有注册端点（同一条 upsert 写入口），只翻 enabled。
- * 落点三列/凭证哈希一律不写——合并语义（#348 review 定案）保留记账段的值。
+ * mode/凭证哈希一律不写——合并语义（#348 review 定案）保留记账段的值。
  */
 export async function activateConnectModule(moduleId: string): Promise<AdminModule> {
   const modules = await fetchAdminModulesSafe()
@@ -111,7 +110,6 @@ export function installCloudflareModule(input: {
   npmSpec?: string
   cfToken?: string
   accountId?: string
-  storageLevel?: AdminModule['storage_level']
   mount: ModuleMount
 }): Promise<AdminModule> {
   return request<AdminModule>(ADD_MODULE_PATHS.install, {

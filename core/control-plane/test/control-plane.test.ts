@@ -4,7 +4,7 @@
  * 同一份 SQL 跑在 sqlite 实现上，验证注册表收敛 / setup token 三态 / 原子消费 /
  * 按模块独立记账（#55 护栏①）/ node:sqlite 友好探测。
  * 两问检验：把 upsert 改成「不收敛」（如 INSERT 无 ON CONFLICT）必红；
- * 把记账表改成全局共享（同表）必红；落点三列改回覆盖式（excluded.x 直赋）必红（#348 review）。
+ * 把记账表改成全局共享（同表）必红；接入两列改回覆盖式（excluded.x 直赋）必红（#348 review）。
  */
 import { describe, expect, it } from 'vitest';
 import { D1ControlPlane } from '../src/d1';
@@ -26,6 +26,8 @@ defineControlPlaneContract('SqliteControlPlane（真 sqlite）', async () => {
     close: async () => {
       cp.db.close();
     },
+    columns: async (table: string) =>
+      (cp.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name),
   };
 });
 

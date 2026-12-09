@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * 分表隔离护栏③（决策 #55 → #349 U5 两值收敛，docs/modules.md §4/§6）：core（核心代管）
- * 模块在专属库内建表，禁止外键指向本模块申报清单之外的表（库级隔离已由专属库承载，
- * 表名前缀不再是硬规则——原 dedicated 形态存量实例零迁移）。
+ * 分表隔离护栏③（决策 #55 → #349 U5 两值收敛，docs/modules.md §6）：使用平台库的模块
+ * 在专属库/schema 内建表，禁止外键指向模块自身清单之外的表（库级隔离由专属库承载）。
  *
  * **单一实现**：#248 装配期的硬校验（app/installer/src/engine/migrate.ts）与发布期
  * `unself module validate` 共用这一份——两处各写一套必然漂移，而漂移只在装到一半时才暴露。
  *
- * schema 层只兜护栏②（tables 申报只存在于 core 形态）；护栏③（外键）是迁移文本级检查，
- * 归这里与 validate。
+ * schema 层不再兜护栏②（tables 申报字段已随 PR #421 从清单删除）；护栏③（外键）
+ * 是迁移文本级检查，归这里与 validate；表名前缀照旧管迁移文件本身。
  */
 import { parseSqlStructure } from './sql-tables';
 
@@ -42,8 +41,8 @@ export function tablePrefixFor(moduleId: string): string {
 /**
  * 护栏③硬校验：返回全部问题（结构化，调用方决定拦/报）。
  * - 迁移建的每张表必须以 `<模块id>_` 前缀命名；
- * - 建的表必须在 tables 申报清单内（护栏②兜底）；
- * - FOREIGN KEY 引用的表只能是本模块申报清单内的表（禁止跨模块外键）。
+ * - 建的表必须在 tables 清单内（清单由调用方给出；契约层已无 manifest.tables 字段）；
+ * - FOREIGN KEY 引用的表只能是本模块清单内的表（禁止跨模块外键）。
  */
 export function sharedGuardProblems(input: {
   moduleId: string;
@@ -70,7 +69,7 @@ export function sharedGuardProblems(input: {
           'undeclared',
           name,
           file.name,
-          `${input.moduleId} / ${file.name}：表 ${name} 不在 tables 申报清单内（护栏②「core 库不接收未经申报的表」）`,
+          `${input.moduleId} / ${file.name}：表 ${name} 不在 tables 清单内（护栏②「平台库不接收清单之外的表」）`,
         );
       }
     }

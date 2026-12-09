@@ -338,7 +338,10 @@ export function coreWranglerConfig(input: {
   );
 }
 
-/** 生成模块部署配置（前缀剥除 wrapper + D1 绑定 + CORE_JWKS_JSON + route）。 */
+/**
+ * 模块部署配置生成输入（#421 新口径：数据落点随 core 走，不是安装选项）。
+ * CF 形态 core 给每个模块无条件开专属 D1 库（`unself-<id>`）并绑定 `<ID>_DB`。
+ */
 export function moduleWranglerConfig(input: {
   config: UnselfConfig;
   dbIds: { modules: string };
@@ -347,13 +350,10 @@ export function moduleWranglerConfig(input: {
   jwksJson: string;
   /** zone 路由必填（wrangler schema：routes[] 元素需 zone_id|zone_name）；部署脚本经 API 探测注入。 */
   zoneName?: string;
-  /** 数据落点（#349 U5 两值）：core（核心代管，分表隔离）→ 额外绑专属库 `<id>_DB`（unself-<id>），
-   *  无自建表时仅 MODULES_DB；self（自托管）→ 绑 MODULES_DB（建表归模块自己的库，这里仅共用绑定名）。 */
-  storageLevel?: 'core' | 'self';
-  /** core（自建表）专属库 id（storageLevel=core 且模块自建表时必填）。 */
-  dedicatedDbId?: string;
+  /** 模块专属 D1 id（必填：专属库无条件生成；docs/modules.md §4.2）。 */
+  dedicatedDbId: string;
 }): string {
-  const { config, dbIds, mod, jwksJson, zoneName, storageLevel = 'self', dedicatedDbId } = input;
+  const { config, dbIds, mod, jwksJson, zoneName, dedicatedDbId } = input;
   return JSON.stringify(
     {
       $schema: 'node_modules/wrangler/config-schema.json',
@@ -381,21 +381,19 @@ export function moduleWranglerConfig(input: {
           database_name: modulesDbName(),
           database_id: dbIds.modules,
         },
-        ...(storageLevel === 'core'
-          ? [
-              {
-                binding: `${mod.id.toUpperCase().replaceAll('-', '_')}_DB`,
-                database_name: resourceName(mod.id),
-                database_id: dedicatedDbId ?? '',
-              },
-            ]
-          : []),
+        // 专属库无条件绑定（#421 新口径 docs/modules.md §4.2）：落点随 core 走，不是安装选项——
+        // CF 形态 core 给每个模块无条件开专属 D1 并绑 <ID>_DB；卸载 = 删整库，模块自带库的
+        // 例外由模块 env 决定，安装器不探测。
+        {
+          binding: `${mod.id.toUpperCase().replaceAll('-', '_')}_DB`,
+          database_name: resourceName(mod.id),
+          database_id: dedicatedDbId,
+        },
       ],
-      // 数据落点（#349 U5 两值）：模块 SDK/路由据此判落点；core（自建表）直连专属绑定，
-      // self 无接线（连接串走配置页）。
+      // vars 只承载部署事实：模块 id + 公钥 JWKS。不再有 STORAGE_LEVEL——数据落点由专属
+      // D1 绑定承载（docs/modules.md §4.2），不是模块 SDK 运行期要判的通道开关。
       vars: {
         MODULE_ID: mod.id,
-        STORAGE_LEVEL: storageLevel,
         // 部署期注入公钥 JWKS：模块本地验签零运行时网络（#71 根因①：跨 Worker 拉 core JWKS)
         // 被 CF 同 zone 禁令拦截 → 恒 401。换钥 = core secret 更新后重跑部署同步。
         CORE_JWKS_JSON: jwksJson,

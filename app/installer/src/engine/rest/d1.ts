@@ -34,6 +34,11 @@ export async function d1Create(client: RestClient, accountId: string, name: stri
   return res.result;
 }
 
+/** 删除 D1 库（#421 卸载口径：模块专属库整库删；安装期建库走 d1Create/ensureD1，与此一一对应）。 */
+export async function d1Delete(client: RestClient, accountId: string, databaseId: string): Promise<void> {
+  await client.delete(`/accounts/${accountId}/d1/database/${databaseId}`);
+}
+
 /** 查漏补建：按名找到 → 返回既有；不存在 → 创建（并发撞车 → 回查自愈）。 */
 export async function ensureD1(client: RestClient, accountId: string, name: string, log: (m: string) => void): Promise<string> {
   const list = await d1List(client, accountId);

@@ -45,7 +45,7 @@ const MANIFEST = {
   permissions: ['storage'],
 };
 
-function manifestText(over?: Partial<typeof MANIFEST> & { storage?: Record<string, unknown>; tables?: string[] }): string {
+function manifestText(over?: Partial<typeof MANIFEST>): string {
   return JSON.stringify({ ...MANIFEST, ...over }, null, 2);
 }
 
@@ -145,24 +145,27 @@ describe('parseSource loopback http 规则（issue #269）', () => {
 // ---------------------------------------------------------------------------
 
 describe('previewModuleSource：file: 目录形态', () => {
-  it('返回 id / version / permissions / storage（manifest.json + worker.js 形态）', async () => {
+  it('返回 id / version / permissions（manifest.json + worker.js 形态）；storage/tables 旧键不进投影', async () => {
     const dir = join(work, 'my-module');
     await mkdir(dir, { recursive: true });
     await writeFile(
       join(dir, 'manifest.json'),
-      manifestText({
+      JSON.stringify({
+        ...MANIFEST,
         description: '目录预览模块',
-        storage: { accepts: ['core', 'self'], preferred: 'core' },
         permissions: ['storage', 'notify'],
+        // PR #421 已删除的字段：schema 解析时静默剪掉，预览投影不携带
+        storage: { accepts: ['core', 'self'], preferred: 'core' },
         tables: ['todos'],
-      }),
+      }, null, 2),
     );
     await writeFile(join(dir, 'worker.js'), 'export default {};\n');
     const preview = await previewModuleSource({ source: `file:${dir}`, cwd: work });
     expect(preview.id).toBe('todo');
     expect(preview.version).toBe('1.2.0');
     expect(preview.permissions).toEqual(['storage', 'notify']);
-    expect(preview.storage).toEqual({ accepts: ['core', 'self'], preferred: 'core' });
+    expect((preview.manifest as Record<string, unknown>).storage).toBeUndefined();
+    expect((preview.manifest as Record<string, unknown>).tables).toBeUndefined();
     expect(preview.kind).toBe('file');
     expect(preview.integrity).toBeUndefined(); // 目录形态无下载字节
     expect(preview.manifestText).toContain('"id": "todo"');

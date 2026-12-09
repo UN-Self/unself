@@ -64,42 +64,41 @@ describe('registry（⑤ · 形状契约）', () => {
     expect(sqlString("o'brien")).toBe(`'o''brien'`);
   });
 
-  it('registryUpsertCommand：enabled=1 + manifest 快照 JSON + 落点三列（#348；U9 起 entry 列承载地址）', () => {
+  it('registryUpsertCommand：enabled=1 + manifest 快照 JSON + entry 列（#348；U9 起 entry 承载地址）；storage_level 恒不写（#421）', () => {
     const cmd = registryUpsertCommand({
       manifest: ModuleManifestSchema.parse(manifest),
       mode: 'direct',
       entry: 'https://team.example.com/m/hello/',
-      storage_level: 'core',
     });
     expect(cmd.binds[0]).toBe('hello');
     expect(cmd.binds[1]).toBe(1);
     expect(cmd.binds[2]).toBe('0.1.0');
     expect(JSON.parse(String(cmd.binds[3]))).toMatchObject({ id: 'hello' });
-    // 落点三列（#348）：显式传参原样透传，缺省回落直接 (direct)/空；entry（U9）= 装配器算的实例地址
+    // 落点三列（#348）：mode/entry 显式传参原样透传；storage_level 恒 NULL
+    //（PR #421：落点随 core 走，装配器不再是落点写入者——SQL 合并语义保留既有值）
     expect(cmd.binds[4]).toBe('direct');
     expect(cmd.binds[5]).toBe('https://team.example.com/m/hello/');
-    expect(cmd.binds[6]).toBe('core');
+    expect(cmd.binds[6]).toBeNull();
     const bare = registryUpsertCommand({ manifest: ModuleManifestSchema.parse(manifest) });
-    // 合并语义（#348 review 定案）：未写三列 binds 归一 NULL（= 保留旧值），
+    // 合并语义（#348 review 定案）：未写列 binds 归一 NULL（= 保留旧值），
     // 首次插入的 mode 缺省 'direct' 由 SQL 内 coalesce 承载，不在 binds 里补。
     expect(bare.binds[4]).toBeNull();
     expect(bare.binds[5]).toBeNull();
     expect(bare.binds[6]).toBeNull();
     expect(cmd.sql).toContain('ON CONFLICT(id) DO UPDATE');
-    expect(cmd.sql).toContain('mode, entry, storage_level');
+    expect(cmd.sql).toContain('mode, entry, credential_hash');
   });
 
-  it('registryUpsertCommand：未写三列 binds 全 NULL，SQL 冲突分支引用原始 ?N 保留旧值（#348 review）', () => {
+  it('registryUpsertCommand：未写列 binds 全 NULL，SQL 冲突分支引用原始 ?N 保留旧值（#348 review）', () => {
     const bare = registryUpsertCommand({ manifest: ModuleManifestSchema.parse(manifest) });
-    // #349 起 8 参形态：第 8 参 credential_hash 恒 NULL（installer 不经手凭证；首插落 NULL，冲突保留旧值）
-    expect(bare.binds).toEqual(['hello', 1, '0.1.0', expect.any(String), null, null, null, null]);
+    // 7 参形态（PR #421 删 storage_level 列）：第 7 参 credential_hash 恒 NULL（installer 不经手凭证）
+    expect(bare.binds).toEqual(['hello', 1, '0.1.0', expect.any(String), null, null, null]);
     expect(bare.sql).toContain("coalesce(?5, 'direct')");
     // 写语句本体已改为「目标行必须带表名」形态（#360 真 PG 实测：DO UPDATE 里裸 `mode`
     // 与 excluded 撞名，PG 报 ambiguous；SQLite 接受限定名，两方言共用这一份）。
     expect(bare.sql).toContain('coalesce(?5, module_registry.mode)');
     expect(bare.sql).toContain("coalesce(?6, CASE WHEN coalesce(?5, module_registry.mode) = 'connect' THEN module_registry.entry END)");
-    expect(bare.sql).toContain('coalesce(?7, module_registry.storage_level)');
-    expect(bare.sql).toContain('coalesce(?8, module_registry.credential_hash)');
+    expect(bare.sql).toContain('coalesce(?7, module_registry.credential_hash)');
   });
 
   it('registryDisableCommand：只翻 enabled，不凭空建行', () => {

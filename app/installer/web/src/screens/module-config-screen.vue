@@ -93,7 +93,7 @@ async function save(): Promise<void> {
       return;
     }
     const r2 = await postJson<{ step: WizardStep }>('/api/step3c/finish', {});
-    if (r2.ok) emit('advanced', r2.data.step ?? 'storage');
+    if (r2.ok) emit('advanced', r2.data.step ?? 'ready');
     else problem.value = r2.data.problem ?? '保存失败，请重试';
   } catch {
     problem.value = '网络错误：本地向导服务不可达';

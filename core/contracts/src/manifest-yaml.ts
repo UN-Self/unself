@@ -8,12 +8,11 @@
  * 支持的 YAML 子集（docs/modules.md §3 字段表的书写形态）：
  * - 顶层标量 `key: value`（行尾 `# 注释` 剥除）；
  * - 顶层空值 key 开启块：缩进 list 项 `  - item`，或一层嵌套标量 `key: value`
- *   （以点路径记，如 storage.preferred / storage.accepts；#349 U5 后 accepts/preferred/declaration
- *   只有 core|self 两值）；
+ *   （以点路径记，如 license.<子键>；storage/tables 已随 PR #421 删除，不再解析）；
  * - flow 式 `key: [a, b]` **不支持**——直接报错而非静默丢（#64：静默丢会致权限漏授）。
  */
 
-/** 解析产物：标量与 list 均可能带一层点路径（storage.*）；config 走独立的 objects 通道（#349 U8）。 */
+/** 解析产物：标量与 list 均可能带一层点路径（嵌套块）；config 走独立的 objects 通道（#349 U8）。 */
 export interface ParsedManifestYaml {
   scalars: Record<string, string>;
   lists: Record<string, string[]>;
@@ -37,7 +36,7 @@ const LIST_ITEM_RE = /^\s*-\s+(.+?)\s*(?:#.*)?$/;
 /**
  * config 块的 list-of-maps 项首行：`- key: value`（#349 U8）。
  * config 是「字段声明数组」，每项以 `- key: <名>` 开行，后续缩进标量归该项
- * （label/type/required/options…）；两层嵌套是本解析器唯二的嵌套形态之一（另一处 storage.*）。
+ * （label/type/required/options…）；两层嵌套是本解析器唯二的嵌套形态之一（另一处 license.*）。
  */
 const CONFIG_ITEM_RE = /^(\s*)-\s+([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*(?:#.*)?$/;
 
@@ -80,7 +79,7 @@ export function parseManifestYamlFields(text: string): ParsedManifestYaml {
         declared.push(`config.${configItem.key}.${key}`);
         continue;
       }
-      // 嵌套标量恒归属最近顶层块（一层嵌套，如 storage.preferred），
+      // 嵌套标量恒归属最近顶层块（一层嵌套，如 config.<key>.<field>），
       // 不受中间 list 项影响；更深嵌套不在 §3 字段表内，不做。
       const path = indent === 0 ? key : topLevelKey ? `${topLevelKey}.${key}` : key;
       declared.push(path);
@@ -148,9 +147,6 @@ function resolveLicenseField(parsed: ParsedManifestYaml): { present: boolean; va
 /** 解析产物 → 契约候选对象（只映射 §3 冻结字段 + config，#349 U8）。 */
 export function manifestYamlToCandidate(parsed: ParsedManifestYaml): ManifestCandidate {
   const { scalars, lists, configItems } = parsed;
-  const storageAccepts = lists['storage.accepts'];
-  const storagePreferred = scalars['storage.preferred'];
-  const storageDeclaration = scalars['storage.declaration'];
   const license = resolveLicenseField(parsed);
   return {
     id: scalars.id,
@@ -163,16 +159,8 @@ export function manifestYamlToCandidate(parsed: ParsedManifestYaml): ManifestCan
     // 只有完全省略才 omit —— 省略时 pack 才回落平台默认
     ...(license.present ? { license: license.value } : {}),
     ...(lists.permissions ? { permissions: lists.permissions } : {}),
-    ...(storageAccepts || storagePreferred || storageDeclaration
-      ? {
-          storage: {
-            accepts: storageAccepts ?? [],
-            ...(storagePreferred ? { preferred: storagePreferred } : {}),
-            ...(storageDeclaration ? { declaration: storageDeclaration } : {}),
-          },
-        }
-      : {}),
-    ...(lists.tables ? { tables: lists.tables } : {}),
+    // storage/tables 已随 PR #421 删除（落点由 core 按部署环境提供）；清单里写了也不带出，
+    // 靠 schema 层剥掉或由 validate 报未知字段——解析层不做特判，保持单一真相源在 schema。
     // config（#349 U8）：list-of-maps 按声明顺序带出。YAML 子集的值恒为字符串，
     // 字段名形已知（required=default=boolean、options=list）——在此按字段名形转换成
     // 契约 schema 的期待形态（严格校验仍归 schema：非 true/false 的 required 会被拒）。

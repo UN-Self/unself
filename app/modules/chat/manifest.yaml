@@ -1,42 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # 模块契约 v1（docs/modules.md §3 字段冻结；决策 #56/#57）
 # 地址不在此声明（#347 U9）：壳装载与白名单只读注册表 entry 列
-# storage（#347 U5 两值收敛：core=核心代管（分表隔离，专属 D1/KV/DO）| self=自托管）：
-#   - core（preferred/默认）：专属 D1/KV/DO，表名不带前缀（分表隔离，存量实例零迁移）；
-#   - self：自备外部库自托管，连接串走配置页，装配器不接线。
+# storage 字段已删（PR #421）：数据落点由 core 按部署环境提供（docs/modules.md §4.2），不是安装选项。
 id: chat
 route: /m/chat
 runtimes:
   - worker
   - node
-version: 0.1.5
+version: 0.2.0
 description: EdgeChat 频道聊天（fork 自 aozorae/Edgechat，GPL-3.0-only）
 permissions:
   - storage
   - notify
-storage:
-  accepts:
-    - core
-  preferred: core
-tables:
-  - users
-  - channels
-  - channel_members
-  - messages
-  - user_blocks
-  - channel_pins
-  - message_reads
-  - site_settings
-  - registration_invites
-  - registration_invite_uses
-  - uploaded_files
-  - device_sessions
-  - realtime_tickets
-  - message_events
-  - message_event_compaction
-  - pending_r2_delete
-  - core_identities
-  - read_receipts
-  - message_deletion_audit
-  - message_block_payloads
-  - message_attachments

@@ -12,7 +12,6 @@ import AuthScreen from './screens/auth-screen.vue';
 import DomainScreen from './screens/domain-screen.vue';
 import ModulesScreen from './screens/modules-screen.vue';
 import ModuleConfigScreen from './screens/module-config-screen.vue';
-import StorageScreen from './screens/storage-screen.vue';
 import DeployScreen from './screens/deploy-screen.vue';
 import DoneScreen from './screens/done-screen.vue';
 
@@ -40,9 +39,6 @@ const App = defineComponent({
       if (!s) return 'auth';
       const target = viewStep.value;
       const step: WizardStep = target ? (canNavigateTo(s.step, target) ? target : s.step) : s.step;
-      // ③★ 自动跳过语义（同旧 renderPage 的 configPages()||storageScreen 兜底）：
-      // 视图落 module-config 但无任何声明 → 实渲染 storage 屏
-      if (step === 'module-config' && s.moduleConfigs.length === 0) return 'storage';
       return step;
     });
 
@@ -133,13 +129,6 @@ const App = defineComponent({
             ),
           ]);
         }
-        case 'storage':
-          return h(StorageScreen, {
-            storageOptions: s.storageOptions,
-            storageChoices: s.storageChoices,
-            sharedConsent: s.sharedConsent,
-            onAdvanced: clearViewOverride,
-          });
         case 'ready':
         case 'deploying':
         case 'failed': {

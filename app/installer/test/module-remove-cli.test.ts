@@ -58,7 +58,7 @@ describe('#270 config-edit：移除模块条目', () => {
 });
 
 describe('#270 module remove（真引擎 + REST 替身）', () => {
-  it('卸载：删清单表 + 清记账 + 移 config 条目 + 更新 lock', async () => {
+  it('卸载：删专属库 + 移 config 条目 + 更新 lock', async () => {
     await run(opts(['init', 'demo']));
     const layout = instanceLayout(join(cwd, 'demo'));
 
@@ -77,13 +77,12 @@ describe('#270 module remove（真引擎 + REST 替身）', () => {
     await createCoreControlPlane(client, 'f7351bdd-acc0-0000-0000-000000000001', coreUuid).upsertModule({
       id: 'hello',
       enabled: true,
+      // PR #421 契约：manifest 无 storage/tables（卸载按 id 删专属库，不读落点声明）
       manifest: {
         id: 'hello',
         version: '0.1.0',
         runtimes: ['worker'],
         route: '/m/hello',
-        storage: { accepts: ['core'], declaration: 'core' },
-        tables: ['hello_counter'],
       },
     });
 
@@ -97,10 +96,14 @@ describe('#270 module remove（真引擎 + REST 替身）', () => {
       },
     });
 
-    expect(result.tablesDropped).toEqual(['hello_counter']);
-    expect(result.ledgerTable).toBe('unself_migrations_hello');
+    // 新契约形状：按 id 删专属库（整库删），无逐表 DROP 面
+    expect(result.moduleId).toBe('hello');
+    expect(result.plan).toEqual({ moduleId: 'hello', resource: 'dedicated-database' });
+    expect(result.databaseDeleted).toBe(true);
     expect(result.removedFromRegistry).toBe(true);
     expect(result.configRemoved).toBe(true);
+    expect(fake.state.deletedD1).toEqual(['unself-hello']);
+    expect(fake.state.droppedTables).toEqual([]);
 
     // config 条目真被移除；lock 模块条目真被移除
     expect(readFileSync(layout.configPath, 'utf8')).not.toContain('hello');
@@ -126,9 +129,8 @@ describe('#270 module remove CLI 接线与文案', () => {
     const o = opts(['module', 'remove', 'hello'], {
       moduleRemove: async () => ({
         moduleId: 'hello',
-        level: 'shared',
-        tablesDropped: ['hello_counter'],
-        ledgerTable: 'unself_migrations_hello',
+        plan: { moduleId: 'hello', resource: 'dedicated-database' as const },
+        databaseDeleted: true,
         routeRemoved: false,
         workerDeleted: true,
         removedFromRegistry: true,
@@ -138,9 +140,44 @@ describe('#270 module remove CLI 接线与文案', () => {
     });
     await run(o);
     const text = out.join('\n');
-    expect(text).toContain('已卸载模块：hello（落点 shared）');
-    expect(text).toContain('已删表（按 tables 清单）：hello_counter');
-    expect(text).toContain('已清记账表：unself_migrations_hello');
+    // 摘要与 cli.ts 输出同源（新契约：删库口径，不再有「已删表/已清记账」行）
+    expect(text).toContain('已卸载模块：hello');
+    expect(text).toContain('已删专属库（dedicated-database，整库删除——表与迁移记账随库消失）');
+    expect(text).toContain('路由：未涉及；Worker：已删；注册表：已移除');
+  });
+
+  it('module remove 注入桥返回「无专属库可删」/「模块自管」→ 摘要分支各归各位', async () => {
+    await run(opts(['init', 'demo']));
+    const o1 = opts(['module', 'remove', 'hello'], {
+      moduleRemove: async () => ({
+        moduleId: 'hello',
+        plan: { moduleId: 'hello', resource: 'dedicated-database' as const },
+        databaseDeleted: false,
+        routeRemoved: false,
+        workerDeleted: true,
+        removedFromRegistry: true,
+        lockUpdated: true,
+        configRemoved: true,
+      }),
+    });
+    await run(o1);
+    expect(out.join('\n')).toContain('无专属库可删（本就未建）');
+
+    out = [];
+    const o2 = opts(['module', 'remove', 'hello'], {
+      moduleRemove: async () => ({
+        moduleId: 'hello',
+        plan: { moduleId: 'hello', resource: 'dedicated-database' as const, selfManagedStorage: true },
+        databaseDeleted: false,
+        routeRemoved: false,
+        workerDeleted: true,
+        removedFromRegistry: true,
+        lockUpdated: true,
+        configRemoved: true,
+      }),
+    });
+    await run(o2);
+    expect(out.join('\n')).toContain('模块自带库：平台不碰其数据，未删任何库');
   });
 
   it('module remove 失败不贴部署语义提示；deploy 失败仍贴', async () => {

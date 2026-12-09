@@ -47,8 +47,8 @@ describe('官方模块迁移到契约 v1 并通过 validate（验收①）', () 
     expect(manifest.id).toBe('hello');
     expect(manifest.runtimes).toEqual(['worker']);
     expect(manifest.permissions).toEqual(['storage']);
-    expect(manifest.storage?.accepts).toEqual(['core']); // 显式声明：核心代管（tableless，计数键落 module_kv）
-    expect(manifest.storage?.declaration).toBeUndefined();
+    // PR #421：落点由 core 按部署环境提供，manifest 不再声明 storage
+    expect(manifest).not.toHaveProperty('storage');
     // U8（#349）：config 块经 YAML 轨解析进契约对象（真实文件锁定形状：list-of-maps 声明序）
     expect(manifest.config).toEqual([{ key: 'greeting', label: '问候语', type: 'string', required: true }]);
   });
@@ -59,17 +59,16 @@ describe('官方模块迁移到契约 v1 并通过 validate（验收①）', () 
     expect(result.ok).toBe(true);
   });
 
-  it('chat manifest.yaml 过 ModuleManifestSchema（#349 U5 两值：core 自建表，tables 21）', () => {
+  it('chat manifest.yaml 过 ModuleManifestSchema（PR #421：storage/tables 已从清单删除）', () => {
     const text = readFileSync(join(REPO_ROOT, 'app', 'modules', 'chat', 'manifest.yaml'), 'utf8');
     const manifest = ModuleManifestSchema.parse(manifestFromYamlText(text));
-    expect(manifest.storage?.accepts).toEqual(['core']);
-    expect(manifest.storage?.preferred).toBe('core');
-    expect(manifest.tables).toHaveLength(21);
-    expect(manifest.tables?.every((t) => !t.startsWith('chat_'))).toBe(true);
+    // 官方模块清单还没清 storage/tables 块（归 W4）；PR #421 下它们不再被解析、也不再拦安装
+    expect(manifest).not.toHaveProperty('storage');
+    expect(manifest).not.toHaveProperty('tables');
     expect(manifest.permissions).toEqual(['storage', 'notify']);
   });
 
-  it('chat 通过 validate：tables 与迁移实际建表逐一一致（真实文件）', () => {
+  it('chat 通过 validate：迁移护栏照旧（前缀/外键/命名/幂等），申报清单已不存在', () => {
     const input = officialInput('chat');
     const result = validateModulePackage(input);
     // 迁移链全部纳入校验：新表通过独立迁移加入，不能只看 0001 基线。

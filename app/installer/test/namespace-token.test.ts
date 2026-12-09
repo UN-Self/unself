@@ -68,7 +68,7 @@ describe('#272 向导① token 接线', () => {
       expect(await post('/api/step1', { token: TOKEN })).toBe(200);
       expect(await post('/api/step2', { choice: 'workers' })).toBe(200);
       expect(await post('/api/step3', { modules: 'hello' })).toBe(200);
-      expect(await post('/api/step3b', { choices: {}, sharedConsent: false })).toBe(200);
+      // ③ 确认后直接 ready（PR #421：无存储步，无 step3b）
       expect(await post('/api/step4', { allowAdopt: true })).toBe(202);
       for (let i = 0; i < 50 && captures.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
 

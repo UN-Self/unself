@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * 两值落点 + 迁移契约测试（#248/#349 U5，决策 #55/#61）：
- * - storageLevelFor：declaration → preferred → self 的缺省链（undefined = self）；
- * - checkSharedGuards：申报/跨模块外键护栏（专属库库级隔离，前缀不再是硬规则）；
+ * 迁移契约测试（#248；PR #421 后数据落点随 core 走，manifest 不再声明 storage）：
+ * - checkSharedGuards：禁跨模块外键 + SQL 形状护栏（对照清单 = 调用方给的迁移实际建表全集）；
  * - migrationFailure：模块/文件/第几条语句 三要素定位；
  * - SqliteControlPlane.applyMigrations：同名 0001 跨模块记账隔离（护栏①）。
  *   ——红灯锚点：把记账表改回共用（applyMigrations('core', …) 用同名文件）→ 该组必红。
@@ -19,12 +18,11 @@ import {
   migrationDirFor,
   migrationFailure,
   planDoMigrations,
-  storageLevelFor,
   tablePrefixFor,
 } from '../../src/engine/migrate';
 
-describe('migrationDirFor（#349 U5：core 自建表恒用 <id>/）', () => {
-  it('恒用 migrations/<id>/（shared 前缀集已废除）', async () => {
+describe('migrationDirFor（恒用 migrations/<id>/）', () => {
+  it('恒用 migrations/<id>/（两值落点时代的前缀集已废除）', async () => {
     const { mkdtemp, mkdir } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
@@ -34,45 +32,34 @@ describe('migrationDirFor（#349 U5：core 自建表恒用 <id>/）', () => {
   });
 });
 
-describe('storageLevelFor（#55 → #349 U5 两值缺省链）', () => {
-  const M = (storage?: unknown) => ({ manifest: storage ? { storage } : undefined, id: 'demo' }) as Parameters<typeof storageLevelFor>[0];
-
-  it('declaration 优先；缺省 preferred；再缺省 self（undefined = self）', () => {
-    expect(storageLevelFor(M({ declaration: 'self', preferred: 'core' }))).toBe('self');
-    expect(storageLevelFor(M({ preferred: 'core' }))).toBe('core');
-    expect(storageLevelFor(M(undefined))).toBe('self');
-    expect(storageLevelFor(M({ accepts: ['core', 'self'] }))).toBe('self');
-  });
-});
-
-describe('checkSharedGuards（#55 → #349 U5 护栏：申报 + 跨模块外键；专属库库级隔离，前缀不是硬规则）', () => {
-  it('合规：清单内互引（表名不带前缀，原 dedicated 形态零迁移）→ 零问题', () => {
+describe('checkSharedGuards（护栏：禁跨模块外键 + SQL 形状；对照清单由调用方给）', () => {
+  it('合规：全部建表带模块前缀且外键互引 → 零问题', () => {
     const problems = checkSharedGuards({
       moduleId: 'demo',
-      tables: ['items', 'tags'],
+      tables: ['demo_items', 'demo_tags'],
       migrations: [
-        { name: '0001_init.sql', sql: 'CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY);' },
+        { name: '0001_init.sql', sql: 'CREATE TABLE IF NOT EXISTS demo_items (id INTEGER PRIMARY KEY);' },
         {
           name: '0002_tags.sql',
-          sql: 'CREATE TABLE IF NOT EXISTS tags (item_id INTEGER, FOREIGN KEY (item_id) REFERENCES items);',
+          sql: 'CREATE TABLE IF NOT EXISTS demo_tags (item_id INTEGER, FOREIGN KEY (item_id) REFERENCES demo_items);',
         },
       ],
     });
     expect(problems).toEqual([]);
   });
 
-  it('建了未申报的表 → 报问题（core 库不接收未经申报的表）', () => {
+  it('tables 清单 = 建表全集（PR #421）：无申报概念，不产「清单之外」类问题', () => {
     const problems = checkSharedGuards({
       moduleId: 'demo',
-      tables: ['demo_items'],
+      tables: ['demo_items', 'stray_table'],
       migrations: [
         {
           name: '0001_init.sql',
-          sql: 'CREATE TABLE IF NOT EXISTS demo_items (id INTEGER);\nCREATE TABLE IF NOT EXISTS demo_secret (id INTEGER);',
+          sql: 'CREATE TABLE IF NOT EXISTS demo_items (id INTEGER);\nCREATE TABLE IF NOT EXISTS stray_table (id INTEGER);',
         },
       ],
     });
-    expect(problems.some((p) => p.includes('demo_secret') && p.includes('申报'))).toBe(true);
+    expect(problems).toEqual([]);
   });
 
   it('外键引用他人模块的表 → 报问题（禁止跨模块外键）', () => {

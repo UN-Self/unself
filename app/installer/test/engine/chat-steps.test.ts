@@ -68,7 +68,7 @@ describe('#219 chat 全链路（干净装配「仅启用 chat」）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.1.1' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       workbenchDir: WB,
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),
@@ -104,7 +104,7 @@ describe('#219 chat 全链路（干净装配「仅启用 chat」）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: 'demo.handywote.top', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.1.1' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: 'demo.handywote.top', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       workbenchDir: WB,
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),
@@ -143,14 +143,14 @@ describe('#219 chat 全链路（干净装配「仅启用 chat」）', () => {
     const preLock = JSON.stringify({
       lockVersion: 1,
       generatedAt: '2026-09-19T00:00:00.000Z',
-      modules: { hello: { source: 'npm:@unself/hello@^0.1.0', version: '0.1.0', manifestHash: 'a'.repeat(64), contractVersion: '1.0' } },
+      modules: { hello: { source: 'npm:@unself/hello@^0.2.0', version: '0.2.0', manifestHash: 'a'.repeat(64), contractVersion: '1.0' } },
     });
     await runNineSteps({
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
       preLock,
-      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.1.1' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       workbenchDir: WB,
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),
@@ -177,7 +177,7 @@ describe('#219 幂等与密钥环（二跑收敛）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: first.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.1.1' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       workbenchDir: WB,
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),
@@ -201,7 +201,7 @@ describe('#219 幂等与密钥环（二跑收敛）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: second.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.1.1' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       workbenchDir: WB,
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),
@@ -218,7 +218,7 @@ describe('#219 幂等与密钥环（二跑收敛）', () => {
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fresh.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.1.1' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       workbenchDir: WB,
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),
@@ -231,8 +231,8 @@ describe('#219 幂等与密钥环（二跑收敛）', () => {
 describe('#219 模块面断言参数化（验收第 5 条）', () => {
   it('discoverModules 只认 config 条目：给什么返回什么（不再扫目录）', async () => {
     const entries = [
-      { id: 'chat', source: 'npm:@unself/chat@^0.1.1' },
-      { id: 'hello', source: 'npm:@unself/hello@^0.1.0' },
+      { id: 'chat', source: 'npm:@unself/chat@^0.2.0' },
+      { id: 'hello', source: 'npm:@unself/hello@^0.2.0' },
     ];
     const all = await discoverIds(ROOT, entries);
     expect(all).toEqual(['chat', 'hello']);
@@ -262,8 +262,8 @@ describe('#219 模块面断言参数化（验收第 5 条）', () => {
       lockVersion: 1,
       generatedAt: '2026-09-19T00:00:00.000Z',
       modules: {
-        hello: { source: 'npm:@unself/hello@^0.1.0', version: '0.1.0', manifestHash: 'a'.repeat(64), contractVersion: '1.0' },
-        chat: { source: 'npm:@unself/chat@^0.1.1', version: '0.1.0', manifestHash: 'b'.repeat(64), contractVersion: '1.0' },
+        hello: { source: 'npm:@unself/hello@^0.2.0', version: '0.2.0', manifestHash: 'a'.repeat(64), contractVersion: '1.0' },
+        chat: { source: 'npm:@unself/chat@^0.2.0', version: '0.2.0', manifestHash: 'b'.repeat(64), contractVersion: '1.0' },
       },
     });
     const all = ['chat', 'hello'];
@@ -294,7 +294,7 @@ describe('#255 DO 迁移判定 = 记账事实（不再靠 isWorkerNew / 脚本�
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.1.1' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       workbenchDir: WB,
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),
@@ -315,7 +315,7 @@ describe('#255 DO 迁移判定 = 记账事实（不再靠 isWorkerNew / 脚本�
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.1.1' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       workbenchDir: WB,
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),
@@ -354,7 +354,7 @@ describe('#255 DO 迁移判定 = 记账事实（不再靠 isWorkerNew / 脚本�
       rootDir: ROOT,
       client: new RestClient({ token: 't', fetchImpl: second.fetchImpl }),
       yes: true,
-      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.1.1' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
+      configOverride: { domain: '', modules: [{ id: 'chat', source: 'npm:@unself/chat@^0.2.0' }], storage: { provider: 'r2', bucket: 'unself-storage' } },
       http: SMOKE_OK,
       workbenchDir: WB,
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),

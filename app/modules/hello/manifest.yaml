@@ -5,7 +5,7 @@ id: hello
 route: /m/hello
 runtimes:
   - worker
-version: 0.1.2
+version: 0.2.0
 description: hello world 演示模块（SDK 存储计数器）
 # 门禁词表见 @unself/contracts MODULE_PERMISSIONS；hello 只经 SDK 存储读写
 permissions:
@@ -17,9 +17,4 @@ config:
     label: 问候语
     type: string
     required: true
-# storage（#349 U5 两值）：core = 核心代管（计数键落 core 的 module_kv，无自建表）；
-# self = 自托管。hello 只支持 core。
-storage:
-  accepts:
-    - core
-  preferred: core
+# storage 字段已删（PR #421）：数据落点由 core 按部署环境提供（docs/modules.md §4.2），不是安装选项。

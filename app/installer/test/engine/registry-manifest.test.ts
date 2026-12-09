@@ -42,7 +42,7 @@ describe('buildManifestSnapshot（§5.5 快照 · list 形式 YAML · 契约 v1�
     ).toThrow(/runtimes/);
   });
 
-  it('storage 块（一层嵌套标量 + list）解析为 accepts/preferred', () => {
+  it('storage/tables 旧键（PR #421 已删字段）不再进快照', () => {
     const manifest = buildManifestSnapshot({
       manifestText: `id: demo-mod
 runtimes:
@@ -56,8 +56,8 @@ tables:
 `,
       moduleId: 'demo-mod',
     });
-    expect(manifest.storage).toEqual({ accepts: ['core'], preferred: 'core' });
-    expect(manifest.tables).toEqual(['demo_items']);
+    expect((manifest as unknown as Record<string, unknown>).storage).toBeUndefined();
+    expect((manifest as unknown as Record<string, unknown>).tables).toBeUndefined();
   });
 
   it('list 项剥掉行尾注释、缩进无关', () => {

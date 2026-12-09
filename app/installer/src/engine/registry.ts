@@ -10,8 +10,9 @@ import type { DeployMode } from '@unself/control-plane/types';
 import type { UnselfConfig, ModuleRef } from './config';
 
 /**
- * 注册表 upsert 写语句（8 参形态：0012 起带落点三列，0013 起带 credential_hash（#349），
- * 0017 起 mode 首插缺省 'direct'（#369 两态））。合并语义见 control-plane sql.ts：
+ * 注册表 upsert 写语句（7 参形态：0012 曾带落点三列，0013 起带 credential_hash（#349），
+ * 0017 起 mode 首插缺省 'direct'（#369 两态）；PR #421 起删 storage_level 列——落点随 core 走，
+ * 注册表不再是落点记录面）。合并语义见 control-plane sql.ts：
  * 未写（绑定 NULL）保留列中旧值，#348 review 定案。installer 不传凭证（binds 恒 NULL =
  * 首插落 NULL / 冲突保留旧值）：反连凭证只经 workbench connect-register / 保存流程写入，
  * 装配不冲掉哈希。
@@ -60,15 +61,15 @@ export function sqlString(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
-/** 选中模块的 upsert 语句参数（--json 命令数组形态）；落点三列（#348）随命令给，未写归一 NULL = 保留旧值（#348 review 定案）。
+/** 选中模块的 upsert 语句参数（--json 命令数组形态）；entry 列随命令给，未写归一 NULL = 保留旧值（#348 review 定案）。
+ * storage_level 不再写（PR #421：落点随 core 走，不是用户选择；未写 = 保留旧值）。
  * credential_hash 恒 NULL（#349：installer 不经手凭证；首插落 NULL，冲突分支保留已有哈希）。 */
 export function registryUpsertCommand(input: {
   manifest: ModuleManifest;
   /** 接入方式（#369 两态 direct/connect）；缺省 NULL = 保留旧值，首插由 SQL 的 coalesce 落 'direct'。 */
   mode?: DeployMode | null;
   entry?: string | null;
-  storage_level?: string | null;
-}): { sql: string; binds: [string, number, string, string, string | null, string | null, string | null, string | null] } {
+}): { sql: string; binds: [string, number, string, string, string | null, string | null, string | null] } {
   const { manifest } = input;
   const manifestJson = JSON.stringify(manifest);
   return {
@@ -80,7 +81,7 @@ export function registryUpsertCommand(input: {
       manifestJson,
       input.mode ?? null,
       input.entry ?? null,
-      input.storage_level ?? null,
+      // credential_hash 恒 NULL：installer 不经手凭证（#349）
       null,
     ],
   };

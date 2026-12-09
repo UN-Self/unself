@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * 幂等九步编排（PRODUCT_SPEC §5.5，#14；#244 REST 化）：
- * ① 两 D1（chat 选中时含专属 D1/KV/R2）→ ② 迁移（REST import + 按模块独立记账）
+ * ① 两 D1（模块专属库步骤②无条件确保）→ ② 迁移（REST import + 按模块独立记账）
  * → ③ Shell Worker → ④ 模块构建/上传/路由绑定（assets 直传 + secret；未选模块路由删除）
  * → ⑤ registry（ControlPlane）→ ⑥ R2 → ⑦ OIDC（无操作）→ ⑧ 本地签发 setup token（ControlPlane）
  * → ⑨ 冒烟 + 主题体检。
@@ -22,7 +22,7 @@ import {
   type Provisioned,
 } from './assemble';
 import { loadUnselfConfig, moduleIds, normalizeModuleEntries, type ModuleRef, type NormalizedModuleEntry, type UnselfConfig } from './config';
-import { ModuleManifestSchema, type ModuleManifest } from '@unself/contracts';
+import { ModuleManifestSchema, tableNamesFromSql, type ModuleManifest } from '@unself/contracts';
 import { LOCK_FILENAME, emptyLock, parseLockText, serializeLock, type LockFile, type ResourceLedger } from './lock';
 import { lockRecordFrom, resolveSources } from './module-sources';
 import { resolvePlatformArtifacts } from './artifacts';
@@ -78,8 +78,6 @@ import {
   migrationFailure,
   planDoMigrations,
   readSqlFiles,
-  storageLevelFor,
-  type StorageLevel,
 } from './migrate';
 import { buildChatFrontendAssets } from './chat-frontend';
 import { buildManifestSnapshot } from './registry';
@@ -125,51 +123,21 @@ export async function discoverModules(
 }
 
 /**
- * 模块存储落点（#248/#349 U5）：只认 config 条目的 storage.declaration（用户选定）→ 无则按 manifest 声明。
- * 解析前 mod.dir 为空 → 按 self 处理（undefined = self）；来源解析后（步骤②½）按 resolved.manifest 重算。
- * 结果缓存：步骤②（迁移）与步骤④（绑定/生成配置）必须用同一个落点，避免两处各读一次走偏。
+ * 模块装配视图（PR #421 后无存储落点字段）：manifest 只供护栏与注册表快照。
  */
 interface StoragePlan {
-  level: StorageLevel;
-  /** 模块 manifest（#284 起必来自来源解析产物）；护栏②的 tables 从这里取。 */
+  /** 模块 manifest（#284 起必来自来源解析产物）；迁移护栏与快照从这里取。 */
   manifest?: ModuleManifest;
 }
 
-/** 从解析产物推落点（无 resolved → self：undefined = self；解析前调用方用，解析后一律有 resolved）。 */
-function storagePlanOf(mod: ModuleRef, declaration?: string): StoragePlan {
-  if (!mod.resolved) return { level: 'self' };
-  // 用户选定（config 条目 storage.declaration）覆写 manifest 声明后才进 level 判定（#248/#310）。
-  const base = mod.resolved.manifest;
-  const manifest = declaration
-    ? { ...base, storage: storageWithDeclaration(base.storage, declaration as StorageLevel) }
-    : base;
-  return {
-    level: storageLevelFor({ manifest, id: mod.id }),
-    manifest,
-  };
+/** 从解析产物取装配视图（无 resolved → 无 manifest：来源解析后一律有 resolved）。 */
+function storagePlanOf(mod: ModuleRef): StoragePlan {
+  return mod.resolved ? { manifest: mod.resolved.manifest } : {};
 }
 
-/**
- * 写进 manifest 的有效 storage 声明（#55）：用户选定（config 条目 `storage.declaration`）覆写
- * manifest 声明。落点判定（`storagePlanOf`）与注册表快照（步骤⑤）共用这一份——
- * 两处各写各的兜底会分叉，而分叉出来的兜底一旦被 schema 重建校验就会把契约默认值判成非法。
- *
- * manifest **省略** storage 时按契约物化为 `accepts: ['self']`（docs/modules.md §3：省略等价于
- * 只支持 self；undefined = self）。不能兜底成空数组——`accepts` 是模块的授权面，
- * 空数组与「declaration ∈ accepts」自相矛盾（#336 实障：向导对每个模块都写 declaration，
- * 省略 storage 的模块被兜底成 `{ accepts: [], declaration: 'core' }`，装配前置校验直接拒绝安装）。
- */
-function storageWithDeclaration(
-  storage: ModuleManifest['storage'],
-  declaration: StorageLevel,
-): ModuleManifest['storage'] {
-  return { ...(storage ?? { accepts: ['self'] }), declaration };
-}
-
-function storagePlansFor(modules: ModuleRef[], entries: NormalizedModuleEntry[]): Map<string, StoragePlan> {
-  const declaredById = new Map(entries.map((e) => [e.id, e.storage?.declaration]));
+function storagePlansFor(modules: ModuleRef[]): Map<string, StoragePlan> {
   const out = new Map<string, StoragePlan>();
-  for (const mod of modules) out.set(mod.id, storagePlanOf(mod, declaredById.get(mod.id)));
+  for (const mod of modules) out.set(mod.id, storagePlanOf(mod));
   return out;
 }
 
@@ -331,7 +299,7 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
   const credentialSource = resolved.source;
 
   // ②½ 来源解析（#245/#284）——**必须在步骤①之前**：
-  // ① 要读 chat 包配置（dir）与各模块存储落点（core 自建表目标名），那些都得先取到包。
+  // ① 要读 chat 包配置（dir）；全部模块的 manifest/migrations 都从解析产物取。
   // 全部模块都走这条路（#77：官方模块也是 npm 包，npm: 本地命中则零网络）；
   // 漂移未确认/哈希不匹配在此直接报错，不产生任何 CF 资源（fail before side effect）。
   // outDir 由 provisionAll 在步骤③建——本步先手动建（module-sources 暂存区要落盘）。
@@ -358,31 +326,17 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
    * 不再靠「扫目录扫出未选中的 builtin 模块」（#284：目录扫描已删）；lock 是实例已装模块的权威记录。
    */
   const removedIds = resolution.removed;
-  // 数据落点（#349 U5 两值）：声明来自来源解析产物（manifest），用户选择覆写 config 条目的 storage.declaration。
-  const storagePlans = storagePlansFor(selected, entries);
+  // 数据落点（PR #421 后随 core 走，不是安装选项）：装配视图只留 manifest（护栏与快照用）。
+  const storagePlans = storagePlansFor(selected);
   // 任何云资源写入前的前置校验（#310 验收退回）——不得依赖后续步骤偶然报错：
-  // 1) 覆写后的有效 manifest 重建校验（含 declaration ∈ accepts，由 schema superRefine 拦）；
-  // 2) 「仅新装 core 自建表」：既有专属库已有台账而 manifest 声明不含 core → 拒绝（避免静默重绑、旧数据不可见）。
+  // 有效 manifest 重建校验（未知能力/非法字段在装配前人话报，宁停不住）。
   for (const mod of selected) {
     const plan = storagePlans.get(mod.id);
     if (!plan?.manifest) continue;
     const parsed = ModuleManifestSchema.safeParse(plan.manifest);
     if (!parsed.success) {
       const detail = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('；');
-      throw new Error(`模块 ${mod.id} 有效 manifest 非法（含用户 storage 覆写）——拒绝安装：${detail}`);
-    }
-    const accepts = parsed.data.storage?.accepts ?? ['self'];
-    if (!accepts.includes(plan.level)) {
-      throw new Error(
-        `模块 ${mod.id} 用户选定 storage=${plan.level} 不在 accepts=[${accepts.join(', ')}] 内（#55）——拒绝安装`,
-      );
-    }
-    const existingDedicated = lock.resources?.d1?.some((r) => r.name === dedicatedDbNameFor(mod.id)) ?? false;
-    if (existingDedicated && plan.level === 'self') {
-      throw new Error(
-        `模块 ${mod.id} 既有 core（自建表）数据在 ${dedicatedDbNameFor(mod.id)}，改选 self 会静默弃管旧库、旧数据不可见` +
-          '——既有实例请走备份+重装的手工迁移（issue 310 口径）',
-      );
+      throw new Error(`模块 ${mod.id} manifest 非法——拒绝安装：${detail}`);
     }
   }
   // lock 记录（决策 #60）：只有本次 config 声明的模块进 lock（removed 的旧记录随 removedIds 移除）。
@@ -405,9 +359,7 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
       prefix: resourcePrefix(),
       moduleIds: selected.map((m) => m.id),
       ...(config.storage.provider === 'r2' ? { bucket: config.storage.bucket } : {}),
-      dedicatedModuleIds: selected
-        .filter((m) => storagePlans.get(m.id)?.level === 'core')
-        .map((m) => m.id),
+      dedicatedModuleIds: selected.map((m) => m.id),
       chatSelected: selected.some((m) => m.id === CHAT_MODULE_ID),
     });
     const existing = await probeExisting(client, accountId, targets);
@@ -440,27 +392,27 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
   let chatFiles: FilesSource | null = null;
   if (chatMod) {
     chatPkg = await readChatPackageConfig(chatMod.dir);
-    // chat 归 core 唯一代管形态：专属 D1 恒建（分表隔离的承载库）。
+    // 专属 D1 恒建（#421：每模块无条件专属库，chat 与通用口径同规）。
     chatResources = await ensureChatResources(client, accountId, rep.log);
     // 既有实例兼容（#310）：旧 lock 台账里有 chat 模块 R2 桶 → 保留原附件落点，不被 provider 切换改道。
     const existingModuleBucket = lock.resources?.r2?.some((r) => r.name === moduleFilesBucket(CHAT_MODULE_ID)) ?? false;
-    chatFiles = resolveFilesSource({ config, moduleId: CHAT_MODULE_ID, level: 'core', existingModuleBucket });
+    chatFiles = resolveFilesSource({ config, moduleId: CHAT_MODULE_ID, existingModuleBucket });
     // 模块独立桶才由 chat 供给；共享实例桶归步骤⑥，自备 S3 不建桶。
     if (chatFiles.kind === 'r2' && chatFiles.origin === 'module') {
       await ensureChatR2Bucket(client, accountId, rep.log);
     }
   }
 
-  // ② 迁移与数据落点（#349 U5 两值）：core→包内迁移建表（专属库，分表隔离护栏）；
-  //    self→接线归模块（连接串走配置页），装配器不碰、无迁移。
-  //    记账隔离：applyMigrations(module, …) → unself_migrations_<module>（#55 护栏①）。
+  // ② 迁移（PR #421 后无两值落点）：专属 D1 库无条件确保（unself-<id>，docs/modules.md §4.2）
+  //    + 包内迁移建表（分表隔离护栏：前缀 + 禁跨模块外键，对照清单 = 迁移实际建出的表全集）。
+  //    记账隔离：applyMigrations(module, …) → unself_migrations_<module>（#55 护栏①）；卸载 = 删整库，记账随库消失。
   //    失败处理（#61）：停住并指出「模块 / 文件 / 第几条语句」，不自动重试、不自动回滚。
   rep.step(2, '跑核心迁移与选中模块迁移（按模块独立记账，REST import）');
   const coreCp = createCoreControlPlane(client, accountId, dbIds.core);
   const coreMigrationDir = platform.coreMigrationsDir;
   await coreCp.applyMigrations('core', await readSqlFiles(coreMigrationDir));
   rep.log(`core 迁移已应用（${coreDbName()}，记账 unself_migrations_core）`);
-  /** core（自建表）模块的专属 D1 id（步骤②补建；摘要与绑定共用）。 */
+  /** 模块专属 D1 id（#421：无条件确保，步骤②补建；摘要与绑定共用）。 */
   const dedicatedDbIds = new Map<string, string>();
   /**
    * 模块记账表所在 D1（#255）：与步骤②里模块迁移落点**同一个库**——DO 迁移 tag 的
@@ -496,56 +448,40 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
     }
   }
   /**
-   * 单个模块的落点迁移（#349 U5）：self 无事；core 走专属库 + 分表隔离护栏（前缀/申报/外键）。
-   * 抽成闭包是为了 sourced 模块能在**来源解析之后**补跑一趟（解析前 mod.dir 还空，读不到 manifest 与 migrations/）。
+   * 单个模块的平台库落点迁移（PR #421 口径）：专属 D1 库无条件确保（docs/modules.md §4.2）+ 分表隔离护栏。
+   * 来源解析（②½）在步骤①之前对全部模块补齐 dir/resolved，这里单遍即可。
    */
   const applyModuleStorage = async (mod: ModuleRef): Promise<void> => {
-    const plan = storagePlans.get(mod.id) ?? storagePlanOf(mod, entries.find((e) => e.id === mod.id)?.storage?.declaration);
-    const level: StorageLevel = plan?.level ?? 'self';
     if (mod.id === CHAT_MODULE_ID && chatResources && chatResources.dbId) {
-      // chat（#74/#248 普通化，#349 U5 归 core）：专属库在步骤①建（`unself-chat`），这里把 id 记进落点表——
-      // 之后与任何 core 自建表模块走**同一条**通用迁移链（migrations/chat/0001_baseline.sql +
+      // chat（#74/#248 普通化）：专属库在步骤①建（`unself-chat`），这里把 id 记进落点表——
+      // 之后与任何模块走**同一条**通用迁移链（migrations/chat/0001_baseline.sql +
       // 独立记账 unself_migrations_chat），不再有「一次性灌 schema」的存储豁免。
       dedicatedDbIds.set(mod.id, chatResources.dbId);
-    }
-    if (level === 'self') {
-      rep.log(`模块 ${mod.id} 落点 self：自托管，自备外部库，装配器不接线（连接串走配置页）`);
-      return;
     }
     const migDir = migrationDirFor(mod.dir, mod.id);
     const files = await readSqlFiles(migDir);
     if (files.length === 0) {
-      // 无自建表（tableless）模块：合法的 core 形态，无迁移可跑。
-      const tables = plan?.manifest?.tables ?? [];
-      if (tables.length === 0) {
-        rep.log(`模块 ${mod.id} 落点 core（tableless）：无自建表，无迁移`);
-        return;
+      // 无迁移（tableless）模块：合法形态，无建表；专属库照常确保（卸载口径 = 删库）。
+      rep.log(`模块 ${mod.id} 无包内迁移：专属库照常确保，无建表动作`);
+    } else {
+      // 分表隔离护栏（装配时硬校验，违者停住）。注意：这是**命名空间**护栏，不是权限隔离
+      // ——专属库库级隔离。申报清单已随 PR #421 删除：对照清单 = 迁移实际建出的表全集
+      // （与 @unself/contracts validate 同款），护栏实际产「跨模块外键 + SQL 形状」两类问题；
+      // `<模块id>_` 前缀降为命名约定（tablePrefixFor），不再硬拦。
+      const created = new Set<string>();
+      for (const file of files) for (const name of tableNamesFromSql(file.sql)) created.add(name);
+      const problems = checkSharedGuards({ moduleId: mod.id, tables: [...created], migrations: files });
+      if (problems.length > 0) {
+        throw new Error(
+          `模块 ${mod.id} 未通过分表隔离护栏硬校验：\n${problems.map((p) => `  - ${p}`).join('\n')}`,
+        );
       }
-      throw new Error(
-        `模块 ${mod.id} 落点 core（自建表）但包内没有 migrations/${mod.id}/ 迁移文件——装一半的库没人受益，先补迁移再装`,
-      );
     }
-    const manifest = plan?.manifest;
-    // 表清单（物理名=逻辑名；分表隔离必须带模块前缀，护栏③）。
-    const tables = manifest?.tables ?? [];
-    // 分表隔离护栏③：命名前缀 + 禁止跨模块外键（装配时硬校验，违者停住）。
-    // 注意：这是**命名空间**护栏，不是权限隔离——核心代管库对模块零权限隔离，护栏只防表名碰撞与误引用。
-    // 护栏②（tables 申报）在契约 schema 已拦，这里对实际建的表再兜一道。
-    if (tables.length === 0) {
-      throw new Error(
-        `模块 ${mod.id} 落点 core（自建表）但未申报 tables（护栏②）——核心代管库不接收未经申报的表`,
-      );
-    }
-    const problems = checkSharedGuards({ moduleId: mod.id, tables, migrations: files });
-    if (problems.length > 0) {
-      throw new Error(
-        `模块 ${mod.id} 未通过分表隔离护栏硬校验：\n${problems.map((p) => `  - ${p}`).join('\n')}`,
-      );
-    }
-    let targetDbId = dbIds.modules;
-    targetDbId = dedicatedDbIds.get(mod.id) ?? (await ensureD1(client, accountId, dedicatedDbNameFor(mod.id), rep.log));
+    // 专属 D1 无条件确保（#421）：CF 形态 core 给每个模块开专属库并绑定；卸载 = 删整库。
+    const targetDbId = dedicatedDbIds.get(mod.id) ?? (await ensureD1(client, accountId, dedicatedDbNameFor(mod.id), rep.log));
     dedicatedDbIds.set(mod.id, targetDbId);
-    rep.log(`模块 ${mod.id} 落点 core：专属库 ${dedicatedDbNameFor(mod.id)}（${targetDbId}，分表隔离，独立记账 unself_migrations_${mod.id.replaceAll('-', '_')}）`);
+    rep.log(`模块 ${mod.id} 专属库 ${dedicatedDbNameFor(mod.id)} 就绪（${targetDbId}，分表隔离，独立记账 unself_migrations_${mod.id.replaceAll('-', '_')}）`);
+    if (files.length === 0) return;
     // 记账库登记（步骤④的 DO 迁移判定/写入必须用同一个库同一张表）
     moduleLedgerDbIds.set(mod.id, targetDbId);
     const targetCp = createCoreControlPlane(client, accountId, targetDbId);
@@ -779,8 +715,11 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
       : undefined;
     // chat 包配置（DO 绑定 + 首部署 DO migrations 元数据）；readChatPackageConfig 已在步骤①通过形状检查
     const chatPkgMeta = isChat && chatPkg ? chatPkg : null;
-    // 数据落点（#349 U5）：core（自建表）额外绑专属库；self（tableless 的 core 同理）仅 MODULES_DB
-    const modLevel: StorageLevel = storagePlans.get(mod.id)?.level ?? 'self';
+    // 专属 D1 id（步骤②无条件确保过）：生成配置与上传绑定都从这里取。
+    const dedicatedDbId = dedicatedDbIds.get(mod.id);
+    if (!dedicatedDbId) {
+      throw new Error(`模块 ${mod.id} 专属库未就绪（引擎内部不一致：步骤②应已确保）`);
+    }
     await writeConfig(
       join(provisioned.outDir, `modules/${mod.id}.wrangler.jsonc`),
       isChat && chatResources && chatPkg
@@ -800,8 +739,7 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
             mod,
             jwksJson,
             zoneName: resolvedZone?.name,
-            storageLevel: modLevel,
-            ...(modLevel === 'core' ? { dedicatedDbId: dedicatedDbIds.get(mod.id) } : {}),
+            dedicatedDbId,
           }),
     );
     await writeConfig(
@@ -820,21 +758,14 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
     );
     // 模块上传：wrapper(main) + app.js(bundle) + SDK 资产目录
     const moduleDir = join(provisioned.outDir, 'modules', mod.id);
+    // 专属库绑定（#421 分表隔离）：unself-<id> 无条件绑 <ID>_DB；chat 的 DB 绑定走包配置同名兼容
     const moduleBindings: Array<Record<string, unknown>> = [
       { type: 'd1', name: 'MODULES_DB', id: dbIds.modules },
+      { type: 'd1', name: `${mod.id.toUpperCase().replaceAll('-', '_')}_DB`, id: dedicatedDbId },
       { type: 'assets', name: 'ASSETS' },
       { type: 'plain_text', name: 'MODULE_ID', text: mod.id },
       { type: 'plain_text', name: 'CORE_JWKS_JSON', text: jwksJson },
     ];
-    if (modLevel === 'core' && dedicatedDbIds.has(mod.id)) {
-      // core 自建表专属库绑定（#349 U5 分表隔离）：unself-<id>，绑定名 <ID>_DB（chat 的 DB 绑定走包配置同名兼容）
-      moduleBindings.push({
-        type: 'd1',
-        name: `${mod.id.toUpperCase().replaceAll('-', '_')}_DB`,
-        id: dedicatedDbIds.get(mod.id),
-      });
-    }
-    // STORAGE_LEVEL 入 vars（由 moduleWranglerConfig 生成，模块 SDK 据此选通道）
     if (chatPkgMeta && chatResources && chatFiles) {
       // chat 绑定（#349 U5 归 core）：D1 指专属库（chat_ 前缀分表隔离）。FILES 按统一来源：R2 绑桶，或自备 S3 的 FILES_S3_* vars。
       const chatD1Id = chatResources.dbId;
@@ -860,8 +791,8 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
       const ledgerDbId = moduleLedgerDbIds.get(mod.id);
       if (!ledgerDbId) {
         throw new Error(
-          `模块 ${mod.id} 声明了 DO 迁移（migrations）但落点 self（无模块记账库）：` +
-            'DO 迁移的「已应用」判定必须有落脚账表，先声明 core 落点（自建表）',
+          `模块 ${mod.id} 声明了 DO 迁移（migrations）但无模块记账库（包内没有 migrations/<id>/ 文件）：` +
+            'DO 迁移的「已应用」判定必须有落脚账表，先补包内迁移再装',
         );
       }
       doMigrationCp = createCoreControlPlane(client, accountId, ledgerDbId);
@@ -997,25 +928,17 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
       moduleId: mod.id,
       ...(mod.resolved ? { manifest: mod.resolved.manifest } : {}),
     });
-    // 存储选择（#55/#349 U5）写进快照：declaration 由 config 条目覆写（向导③½ / CLI），注册表快照即
-    // 「这台实例上该模块数据在哪」的权威记录（core-api 门禁与运行时可读）。
-    const configEntry = entries.find((e) => e.id === mod.id);
-    const declaration = configEntry?.storage?.declaration;
-    const snapshot = declaration
-      ? { ...manifest, storage: storageWithDeclaration(manifest.storage, declaration as StorageLevel) }
-      : manifest;
+    // 快照（§5.5）：manifest 原样物化（PR #421 后无 storage/tables 字段，schema 会剪掉旧键）。
     // 落点三列（#348/#103②/#349 U9）：mode=direct（CF 装配路径；#369 两态——direct = 壳 iframe
     // 直指模块真实地址，不回答模块跑在哪），entry=模块**真实**可达 URL
     // （#273 形态决策：domain → zone 路径 /m/<id>/；workers.dev → 模块自有子域——moduleEntryUrl
-    // 是注册表 entry / 冒烟 / 主题体检共用的唯一真值源），storage_level=用户两值选择（同一
-    // declaration，列是用户选择 + 地址真值面，快照不再承载任何地址）。
-    // 合并语义（#348 review 定案）：declaration 未选时不写该键——「未写 = 保留旧值」，
-    // 装配器不把用户此前通过管理接口选的落点冲成 NULL。entry 列每次显式写（U9：装配器是
-    // CF 形态地址的写入者），mode='direct' 是本次装配的事实（worker 部署在 CF，壳直连其地址）。
+    // 是注册表 entry / 冒烟 / 主题体检共用的唯一真值源）。
+    // storage_level 不再写（#421：落点随 core 走，不是用户选择；SQL 合并语义 = 未写保留旧值）。
+    // entry 列每次显式写（U9：装配器是 CF 形态地址的写入者），mode='direct' 是本次装配的事实。
     await coreCp.upsertModule({
       id: mod.id,
       enabled: true,
-      manifest: snapshot,
+      manifest,
       mode: 'direct',
       entry: moduleEntryUrl({
         domain: config.domain ?? '',
@@ -1023,9 +946,8 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
         moduleId: mod.id,
         moduleWorkerName: moduleWorkerName(mod.id),
       }),
-      ...(declaration ? { storage_level: declaration as StorageLevel } : {}),
     });
-    rep.log(`upsert ${mod.id}（enabled=1，快照刷新${declaration ? `，落点 ${declaration}` : ''}）`);
+    rep.log(`upsert ${mod.id}（enabled=1，快照刷新）`);
   }
   for (const mod of disabledIds.map((id) => ({ id }))) {
     await coreCp.toggleModule(mod.id, false);

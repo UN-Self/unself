@@ -15,15 +15,13 @@ import {
   manifestFromYamlText,
 } from '../src/index';
 
-/** 一份合法 manifest（§3 字段冻结表全字段的最小子集 + 常用可选字段）。 */
+/** 一份合法 manifest（§3 字段冻结表；storage/tables 已随 PR #421 删除）。 */
 const VALID_MANIFEST = {
   id: 'todo',
   version: '1.2.0',
   runtimes: ['worker'],
   route: '/m/todo',
   permissions: ['storage', 'notify'],
-  storage: { accepts: ['core', 'self'], preferred: 'core' },
-  tables: ['todo_items'],
   compat: { min: '1.0', max: '1.0' },
   description: '待办模块',
   icon: 'list-todo',
@@ -41,7 +39,7 @@ describe('#294 契约对外可见面：manifest 自校验', () => {
   it('parse 入口对合法 manifest 返回同一对象语义', () => {
     const parsed = ModuleManifestSchema.parse(VALID_MANIFEST);
     expect(parsed.id).toBe('todo');
-    expect(parsed.storage?.preferred).toBe('core');
+    expect(parsed.description).toBe('待办模块');
   });
 
   it('【红灯】非法 manifest → safeParse success=false 且 issue 点名出错字段', () => {
@@ -78,16 +76,17 @@ describe('#294 契约对外可见面：manifest 自校验', () => {
     expect(result.error.issues.some((issue) => String(issue.path[0]) === 'permissions')).toBe(true);
   });
 
-  it('两值词表：旧值 shared/dedicated/external 全拒；tables 申报但 accepts 不含 core → 拒（护栏②，#349 U5）', () => {
-    expect(ModuleManifestSchema.safeParse({ ...VALID_MANIFEST, storage: { accepts: ['shared'] } }).success).toBe(false);
-    expect(ModuleManifestSchema.safeParse({ ...VALID_MANIFEST, storage: { accepts: ['external'] } }).success).toBe(false);
-    // tableless 的 core（无 tables）合法（hello 形态）；tables + self 矛盾
-    expect(ModuleManifestSchema.safeParse({ ...VALID_MANIFEST, storage: { accepts: ['core'] } }).success).toBe(true);
-    const bad = ModuleManifestSchema.safeParse({ ...VALID_MANIFEST, storage: { accepts: ['self'] } });
-    expect(bad.success).toBe(false);
-    if (!bad.success) {
-      expect(bad.error.issues.some((issue) => String(issue.path[0]) === 'tables')).toBe(true);
-    }
+  it('【PR #421】manifest 带 storage/tables 字段 → 不再解析、不被校验，字段剥掉', () => {
+    const result = ModuleManifestSchema.safeParse({
+      ...VALID_MANIFEST,
+      storage: { accepts: ['shared'], preferred: 'core' },
+      tables: ['todo_items'],
+    });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    // 字段已不在契约内：旧值（含已废弃的 shared 词表值）不拦、不保留
+    expect(result.data).not.toHaveProperty('storage');
+    expect(result.data).not.toHaveProperty('tables');
   });
 
   it('coreOrigin 禁止 "*"（决策 #63）→ 拒绝', () => {
@@ -106,12 +105,6 @@ describe('#294 manifest.yaml 解析入口', () => {
       '  - worker',
       'permissions:',
       '  - storage',
-      'storage:',
-      '  accepts:',
-      '    - core',
-      '  preferred: core',
-      'tables:',
-      '  - todo_items',
     ].join('\n');
     const candidate = manifestFromYamlText(yaml);
     const result = ModuleManifestSchema.safeParse(candidate);

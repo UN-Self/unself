@@ -16,7 +16,6 @@ import {
   apexZone,
   beginDeploy,
   chooseDomain,
-  chooseStorage,
   collectConfigValues,
   completeDeploy,
   confirmModules,
@@ -37,7 +36,6 @@ import {
   type WizardResourceName,
   type WizardState,
   type WizardStep,
-  type WizardStorageOption,
 } from './state';
 // 失败三要素单一真源（2026-09-21 走查实锤：本地副本已与引擎漂移——10000 一刀切归因 DNS，
 // 实际 API Token 缺 KV 权限同样 10000）。errors.ts 零依赖纯函数，不违反「壳不 import 引擎
@@ -108,8 +106,6 @@ export interface WizardDeps {
      * TODO(#307 后续)：引擎侧消费（写进模块 wrangler vars / wrangler secret），另开任务。
      */
     configValues?: Record<string, Record<string, string>>;
-    /** ③½ 用户存储选择（#55/#349 U5）：模块 id → 两值（core|self）之一；缺省模块 = preferred ?? self。 */
-    storageChoices?: Record<string, string>;
     storage: { provider: 'r2'; bucket: string };
     onEvent: (text: string) => void;
     /** 向导①粘贴的 token（#272）：只进本次部署调用内存，不落盘不回显。 */
@@ -143,11 +139,6 @@ export interface WizardDeps {
    */
   refreshModuleConfigs?: (moduleIds: string[]) => Promise<WizardModuleConfig[]>;
   /**
-   * ③ 改模块后重算存储声明投影（#309 ③：③½ 卡片集合 == 选中集合；缺省 = 沿用启动快照）。
-   * CLI 从模块包 manifest 读（同 wizardStorageOptions 本地解析）；测试直给。
-   */
-  refreshStorageOptions?: (moduleIds: string[]) => Promise<WizardStorageOption[]>;
-  /**
    * ② zone 自动发现（#307）：用 ① 的凭证列账户 active zone。
    * token 传 '' = 引擎默认凭证优先级（本机 wrangler OAuth）；拿不到返回 ok:false（UI 走手填回退）。
    * CLI 缺省注入 wizardListZones（deploy.ts）；测试直给替身。
@@ -158,11 +149,6 @@ export interface WizardDeps {
    * CLI 缺省注入 testHttpEndpoint；测试直给替身。返回 ok + 人话 message（不透传内部细节）。
    */
   testConnection?: (url: string) => Promise<{ ok: boolean; message: string }>;
-  /**
-   * 模块存储声明投影（#55）：③½ 渲染单选 + accepts 校验的依据。
-   * 由启动方注入（CLI 从模块包 manifest 读；测试直给）；缺省 = 无可选模块（全按 preferred ?? core）。
-   */
-  storageOptions?: WizardStorageOption[];
   /** 环境已带凭证（CLOUDFLARE_API_TOKEN）：① 步页面展示「已检测」态。 */
   hasEnvToken: boolean;
   /**
@@ -204,8 +190,7 @@ export function viewStepOf(state: WizardState, reqStep: string | null): WizardSt
   const target = reqStep as WizardStep;
   if (!WIZARD_STEP_ORDER.includes(target)) return state;
   if (wizardStepIndexOf(target) >= wizardStepIndexOf(state.step)) return state;
-  // ③★ 自动跳过不可达：module-config 无声明 = 该步从未发生（同旧 renderPage 的
-  // configPages()||storageScreen 兜底语义），渲染视图落回当前步。
+  // ③★ 自动跳过不可达：module-config 无声明 = 该步从未发生，渲染视图落回当前步。
   if (target === 'module-config' && state.moduleConfigs.length === 0) return state;
   return { ...state, step: target };
 }
@@ -444,11 +429,6 @@ export function createWizardServer(opts: ServeOptions): Server {
           const declared = deps.refreshModuleConfigs
             ? await deps.refreshModuleConfigs(mods)
             : (deps.moduleConfigs ?? EMPTY_CONFIGS).filter((c) => mods.includes(c.id));
-          // #309 ③：存储声明投影同步重算（启动快照只对首次进入 ③½ 正确；改选后必须重算，
-          // 否则出现幽灵模块卡——走查实锤：先勾 hello 再取消，③½ 仍渲染 hello 卡）。
-          const storageOptions = deps.refreshStorageOptions
-            ? await deps.refreshStorageOptions(mods)
-            : (deps.storageOptions ?? []).filter((o) => mods.includes(o.id));
           const r = confirmModules({ ...state, moduleConfigs: declared }, mods);
           if (r.problem) {
             json(res, 400, { problem: r.problem });
@@ -456,11 +436,10 @@ export function createWizardServer(opts: ServeOptions): Server {
           }
           // #269：③ 改了模块清单 → 资源名预览重算（不再沿用启动时快照）。
           // #307：③★ 配置声明同步重算（模块清单变化 → 每模块一页清单变化）。
-          // 步进语义：confirmModules 已按重算声明判定 module-config / storage；这里只落数据。
+          // 步进语义：confirmModules 已按重算声明判定 module-config / ready；这里只落数据。
           const next = {
             ...r.state,
             moduleConfigs: declared,
-            storageOptions,
             ...(deps.previewResources
               ? { resourceNames: await deps.previewResources(r.state.modules) }
               : {}),
@@ -469,7 +448,7 @@ export function createWizardServer(opts: ServeOptions): Server {
           json(res, 200, { step: next.step });
           return;
         }
-        // ③ 添加来源模块（#269）：解析安装串 → 权限门禁（未知能力报名字）→ 并入清单 + 落点单选。
+        // ③ 添加来源模块（#269）：解析安装串 → 权限门禁（未知能力报名字）→ 并入清单。
         if (req.method === 'POST' && url.pathname === '/api/step3/add') {
           if (!state.hasToken) {
             json(res, 400, { problem: '请先完成①凭证' });
@@ -500,7 +479,6 @@ export function createWizardServer(opts: ServeOptions): Server {
             return;
           }
           // #307：③★ 配置声明同步重算（新模块可能带 config 声明——resolveModule 投影或 refresh 注入）。
-          // #309 ③：存储声明投影同步重算（新增模块也可能带 storage.accepts）。
           const next = {
             ...r.state,
             moduleConfigs: deps.refreshModuleConfigs
@@ -509,11 +487,6 @@ export function createWizardServer(opts: ServeOptions): Server {
                   ...(deps.moduleConfigs ?? EMPTY_CONFIGS).filter((c) => r.state.modules.includes(c.id)),
                   ...(preview.configFields ? [{ id: preview.id, fields: preview.configFields }] : []),
                 ],
-            // refresh 未注入时保留 addModule 已并入的 state.storageOptions（resolveModule
-            // 投影已含新模块 accepts；注入快照是启动期数据，反而没有新模块）。
-            storageOptions: deps.refreshStorageOptions
-              ? await deps.refreshStorageOptions(r.state.modules)
-              : r.state.storageOptions,
             ...(deps.previewResources
               ? { resourceNames: await deps.previewResources(r.state.modules) }
               : {}),
@@ -602,25 +575,7 @@ export function createWizardServer(opts: ServeOptions): Server {
           json(res, 200, r);
           return;
         }
-        // ③½ 存储选择（#55/#349 U5）：逐模块从 accepts 里选，选外即拒绝（两值词表 core|self）。
-        if (req.method === 'POST' && url.pathname === '/api/step3b') {
-          if (!state.hasToken) {
-            json(res, 400, { problem: '请先完成①凭证' });
-            return;
-          }
-          const body = await readJsonBody(req);
-          const raw = (body.choices ?? {}) as Record<string, unknown>;
-          const choices: Record<string, string> = {};
-          for (const [k, v] of Object.entries(raw)) choices[k] = String(v);
-          const r = chooseStorage(state, choices, body.sharedConsent === true);
-          if (r.problem) {
-            json(res, 400, { problem: r.problem });
-            return;
-          }
-          deps.setState(r.state);
-          json(res, 200, { step: r.state.step });
-          return;
-        }
+/** ③½ 存储选择端点（/api/step3b）已随 PR #421 删除：落点随 core 走，不是安装选项。 */
         if (req.method === 'POST' && url.pathname === '/api/step4') {
           if (state.step !== 'ready' && state.step !== 'failed' && state.step !== 'done') {
             json(res, 400, { problem: `当前步骤 ${state.step} 不能开始装配（请先完成①②③）` });
@@ -643,7 +598,6 @@ export function createWizardServer(opts: ServeOptions): Server {
               domain: st.domain,
               // #269：③ 添加的来源模块以 {id, source} 进装配；builtin 仍为字符串。
               modules: deployModules(st),
-              storageChoices: Object.keys(st.storageChoices).length > 0 ? { ...st.storageChoices } : undefined,
               storage: { provider: 'r2', bucket: 'unself-storage' },
               // #269：③ 已在装配前展示「将要装什么」且用户点确认 → 来源漂移视为已确认（#245 闸门不⭕）。
               yes: true,

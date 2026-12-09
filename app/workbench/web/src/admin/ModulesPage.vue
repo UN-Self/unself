@@ -50,20 +50,6 @@ async function onToggle(mod: AdminModule): Promise<void> {
   }
 }
 
-/** 存储列显示收敛（#349 U7）：值→文案映射两头都认——旧 shared/dedicated→Core、legacy self→自托管；''/null→自托管。 */
-const STORAGE_LEVEL_LABELS: Record<string, string> = {
-  core: 'Core',
-  self: '自托管',
-  dedicated: 'Core',
-  shared: 'Core',
-  external: '自托管',
-  '': '自托管',
-}
-
-function storageLabel(level: AdminModule['storage_level']): string {
-  return STORAGE_LEVEL_LABELS[level ?? ''] ?? '自托管'
-}
-
 /** 接入方式的人话（#369 两态）：direct = 壳 iframe 直指模块，connect = core 隧道转发。 */
 function modeLabel(mode: AdminModule['mode']): string {
   return mode === 'connect' ? '反连' : '直连'
@@ -252,9 +238,10 @@ async function onRemoveConfirm(): Promise<void> {
         <div class="module-id">
           {{ mod.id }}
           <span v-if="mod.version" class="module-version">v{{ mod.version }}</span>
-          <!-- #348/#369 落点展示（决策 #107 最小消费面）：接入方式给人话，徽章视觉属 D3 -->
+          <!-- #348/#369 落点展示（决策 #107 最小消费面）：接入方式给人话，徽章视觉属 D3；
+               存储落点已删（PR #421）：落点由 core 按部署环境提供（docs/modules.md §4.2） -->
           <span class="module-provisioning" data-test="module-provisioning">
-            落点 {{ modeLabel(mod.mode) }} · 存储 {{ storageLabel(mod.storage_level) }}<template v-if="mod.mode === 'connect' && mod.entry"> · 接入 {{ mod.entry }}</template>
+            落点 {{ modeLabel(mod.mode) }}<template v-if="mod.mode === 'connect' && mod.entry"> · 接入 {{ mod.entry }}</template>
           </span>
         </div>
         <span class="badge" :class="mod.enabled ? 'badge-ok' : 'badge-muted'">

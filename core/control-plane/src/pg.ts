@@ -152,7 +152,6 @@ export class PgControlPlane implements ControlPlane {
         version TEXT,
         manifest_json TEXT NOT NULL,
         entry TEXT,
-        storage_level TEXT,
         mode TEXT NOT NULL DEFAULT 'direct'
           CHECK (mode IN ('direct', 'connect') AND (mode != 'connect' OR entry IS NOT NULL)),
         credential_hash TEXT,
@@ -165,10 +164,10 @@ export class PgControlPlane implements ControlPlane {
 
   async upsertModule(reg: ModuleRegistration): Promise<RegistryEntry> {
     const version = reg.version ?? readVersion(reg.manifest);
-    const [mode, entry, storageLevel, credentialHash] = provisioningBinds(reg);
+    const [mode, entry, credentialHash] = provisioningBinds(reg);
     const row = await this.exec
       .prepare(REGISTRY_UPSERT_SQL)
-      .bind(reg.id, reg.enabled ? 1 : 0, version, JSON.stringify(reg.manifest), mode, entry, storageLevel, credentialHash)
+      .bind(reg.id, reg.enabled ? 1 : 0, version, JSON.stringify(reg.manifest), mode, entry, credentialHash)
       .first<Record<string, unknown>>();
     if (!row) throw new Error(`upsertModule 未返回行（id=${reg.id}）`);
     return rowToEntry(row);

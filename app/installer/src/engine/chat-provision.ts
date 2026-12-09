@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * chat 专属资源供给与部署配置（#219，决策 #50；#248 存储面去豁免；#349 U5 两值收敛）：
- * chat 落点 = **core 唯一代管形态**（storage.declaration=core，分表隔离）：
- * 数据落自己的库 `unself-chat`，迁移走标准链（migrations/chat/ + 独立记账 unself_migrations_chat）。
- * 本文件保留的 chat 专属面只有**模块资源**（与存储落点无关）：
+ * chat 专属资源供给与部署配置（#219，决策 #50；#248 存储面去豁免）：
+ * PR #421 后数据落点随 core 走（docs/modules.md §4.2）：每个模块无条件开专属 D1 库，
+ * chat 的库 `unself-chat` 与通用口径天然一致；迁移走标准链（migrations/chat/ + 独立记账
+ * unself_migrations_chat）。本文件保留的 chat 专属面只有**模块资源**：
  * - D1 `unself-chat`：迁移链（app/modules/chat/migrations/chat/0001_baseline.sql，逐文件记账应用；
  *   上游 23 个 migration 不搬，无「已应用迁移文件」记账问题）；
  * - KV/R2/DO/Secret：会话、附件、实时 —— 由 chat 包配置声明，装配器按声明供给。
- * - D1 `unself-chat`：迁移链（app/modules/chat/migrations/chat/0001_baseline.sql，逐文件记账应用；
- *   上游 23 个 migration 不搬，无「已应用迁移文件」记账问题）；
  * - KV `unself-chat-sessions`：会话/实时票券（worker 绑定名 SESSIONS）；
  * - R2 `unself-chat-files`：附件（worker 绑定名 FILES；可选增强，缺绑定时代码判空降级）；
  * - Secret `EDGECHAT_ENCRYPTION_KEYRING`：AES-256-GCM 消息加密密钥环，缺失时本地生成注入

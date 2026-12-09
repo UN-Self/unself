@@ -4,7 +4,7 @@
  *
  * 与装配期 `resolveSources` 走**同一批原语**（parseSource / resolveLocalNpmPackage / npmResolve /
  * githubResolve / downloadTo / extractTarball / fileStage / readManifest），只少了 lock 记账与落位：
- * 解析来源 → 取包到暂存目录 → 读 manifest（含未知能力门禁）→ 返回 id/版本/SRI/permissions/落点。
+ * 解析来源 → 取包到暂存目录 → 读 manifest（含未知能力门禁）→ 返回 id/版本/SRI/permissions。
  *
  * 四协议（决策 #58/#77）：npm: / github: / https: / file:。npm: 本地 node_modules 命中（版本匹配）
  * 直接用（零网络，与装配期同款），未命中才走 registry。
@@ -24,9 +24,6 @@ import {
 } from './sources';
 import { readManifest } from './module-sources';
 
-/** 两值落点（#349 U5；契约 StorageLevelSchema 同源）：core（核心代管，分表隔离）| self（自托管）。 */
-export type PreviewStorageLevel = 'core' | 'self';
-
 export interface ModulePreview {
   /** 生效的实例内 id（作者建议名；部署者可覆盖 —— 覆盖由调用方决定，本函数只报 manifest.id）。 */
   id: string;
@@ -38,8 +35,6 @@ export interface ModulePreview {
   /** 包字节 SRI（sha512-…）；builtin/file: 目录形态无下载字节 → undefined。 */
   integrity?: string;
   permissions: ModulePermission[];
-  /** 数据落点声明（省略 = 只支持 core）。 */
-  storage: { accepts: PreviewStorageLevel[]; preferred?: PreviewStorageLevel };
   manifest: ModuleManifest;
   /** manifest 原文（快照/哈希用）。 */
   manifestText: string;
@@ -130,7 +125,6 @@ export async function previewModuleSource(input: PreviewInput): Promise<ModulePr
     version: versionHint ?? manifest.version,
     integrity,
     permissions: manifest.permissions ?? [],
-    storage: { accepts: manifest.storage?.accepts ?? ['core'], ...(manifest.storage?.preferred ? { preferred: manifest.storage.preferred } : {}) },
     manifest,
     manifestText: text,
     packageDir,
@@ -152,10 +146,6 @@ async function previewFromDir(input: {
     kind: input.parsed.kind,
     version: manifest.version,
     permissions: manifest.permissions ?? [],
-    storage: {
-      accepts: manifest.storage?.accepts ?? ['core'],
-      ...(manifest.storage?.preferred ? { preferred: manifest.storage.preferred } : {}),
-    },
     manifest,
     manifestText: text,
     packageDir: input.packageDir,

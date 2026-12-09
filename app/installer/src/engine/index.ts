@@ -5,8 +5,8 @@
 export { runNineSteps } from './steps';
 export type { Summary, StepReporter } from './steps';
 
-// 模块卸载（#270）：平台按 tables 清单清理（撤路由 → 删 Worker → 删表 → 清记账 → 删注册表行）。
-export { removeModule, assertDroppable } from './uninstall';
+// 模块卸载（#270）：平台删专属资源（撤路由 → 删 Worker → 删专属 D1 库 → 删注册表行）。
+export { removeModule } from './uninstall';
 export type { RemoveModuleOptions, RemoveModuleResult } from './uninstall';
 
 // 平台产物（#303 修订 #257 口径）：产物随 @unself/workbench 包发布，引擎只解析与消费。
@@ -51,7 +51,7 @@ export type { UnselfConfig } from './config';
 
 // 模块来源入口与打包（#269）：来源预览 / 打包器 / unself.lock 记账原语（安装器 module add 复用）。
 export { previewModuleSource } from './module-preview';
-export type { ModulePreview, PreviewInput, PreviewStorageLevel } from './module-preview';
+export type { ModulePreview, PreviewInput } from './module-preview';
 export { localModuleManifest } from './module-sources';
 export { modulePackageFiles, packModuleDir } from './module-pack';
 export type { ModulePackageFile, ModulePackageInput } from './module-pack';

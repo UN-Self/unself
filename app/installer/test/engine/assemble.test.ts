@@ -83,6 +83,8 @@ describe('moduleWranglerConfig（④生成的部署配置）', () => {
     } as UnselfConfig,
     dbIds: { modules: 'modules-uuid' },
     mod: { id: 'hello' },
+    // PR #421：专属 D1 恒建，装配入参必填 dedicatedDbId
+    dedicatedDbId: 'dedicated-hello-uuid',
     jwksJson: JWKS_FIXTURE,
     zoneName: 'example.com',
   };
@@ -96,6 +98,8 @@ describe('moduleWranglerConfig（④生成的部署配置）', () => {
     // 整对象断言：zone 路径 pattern 且无 custom_domain 键（Custom Domain 子域形态已废弃）
     expect(cfg.routes).toEqual([{ pattern: 'team.example.com/m/hello/*', zone_name: 'example.com' }]);
     expect(cfg.d1_databases[0]?.database_id).toBe('modules-uuid');
+    // 专属 D1 无条件绑定 HELLO_DB（#421：落点随 core 走，不再是安装选项）
+    expect(cfg.d1_databases[1]).toEqual({ binding: 'HELLO_DB', database_name: 'unself-hello', database_id: 'dedicated-hello-uuid' });
     expect(cfg.vars.MODULE_ID).toBe('hello');
     // vars：仅注入的 JWKS JSON 字符串，无运行时 JWKS URL（#71 根因①：模块零运行时网络取钥）
     expect(cfg.vars.CORE_JWKS_URL).toBeUndefined();

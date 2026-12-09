@@ -37,17 +37,6 @@ export interface ModuleManifest {
   route: string;
   /** 权限门禁声明（词表见 MODULE_PERMISSIONS）；省略 = 不调用需授权的 Core API。 */
   permissions?: ModulePermission[];
-  /** 数据落点声明（#349 U5 两值：core=核心代管，分表隔离）；省略等价于只支持 self。 */
-  storage?: {
-    /** 支持的数据落点（至少一项）：core（分表隔离，自建表）| self（自托管）。 */
-    accepts: ('core' | 'self')[];
-    /** 安装器默认勾选偏好；必须是 accepts 成员。 */
-    preferred?: 'core' | 'self';
-    /** 安装时实际选择；必须是 accepts 成员；缺省 = self。 */
-    declaration?: 'core' | 'self';
-  };
-  /** 表名清单（accepts 含 core 自建表时必需）。 */
-  tables?: string[];
   /** 配置页字段声明（决策 #53/#66）。 */
   config?: ModuleConfigField[];
   /** 契约版本区间（决策 #57）；省略 = 接受任意版本。 */
@@ -58,6 +47,8 @@ export interface ModuleManifest {
   icon?: string;
   /** 壳页面 origin（决策 #63）；同域可省略，禁止 `'*'`。 */
   coreOrigin?: string;
+  /** 模块自身许可证（SPDX 表达式）；省略 = 回落平台默认。 */
+  license?: string;
 }
 
 /** 配置页字段声明（结构镜像契约包的 `ModuleConfigFieldSchema` 推断类型）。 */

@@ -79,7 +79,7 @@ export function makeCfRestFake(options: FakeAccountOptions = {}) {
     dnsA: new Set(options.dnsA ?? []),
     totalTlsCalls: 0,
     // core 库的迷你 SQL 态（module_registry / setup_tokens / 记账表）
-    registry: new Map<string, { enabled: number; version: string; manifest_json: string; mode: string; entry: string | null; storage_level: string | null; credential_hash?: string | null }>(),
+    registry: new Map<string, { enabled: number; version: string; manifest_json: string; mode: string; entry: string | null; credential_hash?: string | null }>(),
     importEtags: new Set<string>(),
     importCalls: [] as Array<{ action: string; etag?: string; bookmark?: string }>,
     /** 已因注入失败而被拒绝的 etag（重放也必须失败，否则「逐文件定位」测试会看到假成功）。 */
@@ -96,6 +96,8 @@ export function makeCfRestFake(options: FakeAccountOptions = {}) {
     droppedByDb: new Map<string, string[]>(),
     /** #270 卸载：被删除的 worker 名。 */
     deletedWorkers: new Set<string>(),
+    /** #270/#421 卸载：被整库删除的 D1 库名（按序）。 */
+    deletedD1: [] as string[],
   };
 
   const calls: Call[] = [];
@@ -133,13 +135,30 @@ export function makeCfRestFake(options: FakeAccountOptions = {}) {
     // ---- accounts ----
     if (path === '/accounts' && method === 'GET') return env([{ id: A, name: 'probe' }]);
 
-    // ---- D1：list / create ----
+    // ---- D1：list / create / delete ----
     if (path.endsWith('/d1/database') && method === 'GET') return env([...state.d1].map(([name, uuid]) => ({ name, uuid })));
     if (path.endsWith('/d1/database') && method === 'POST') {
       const name = (body as { name: string }).name;
       const uuid = fakeD1Uuid(name);
       state.d1.set(name, uuid);
       return env({ name, uuid });
+    }
+    // 卸载（#270/#421）：删库 = 整库消失；不存在 → CF 404（引擎按幂等处理）
+    const dbDel = path.match(/\/d1\/database\/([^/]+)$/);
+    if (dbDel && method === 'DELETE') {
+      const id = decodeURIComponent(dbDel[1]!);
+      const name = [...state.d1].find(([, u]) => u === id)?.[0];
+      if (!name) {
+        return new Response(JSON.stringify({ success: false, result: null, errors: [{ code: 7500, message: 'database not found' }] }), { status: 404 });
+      }
+      state.d1.delete(name);
+      state.deletedD1.push(name);
+      // 库内记账表随库消失（#270：整库删不逐表 DROP；fake 记账按表名全局存，删库时按
+      // unself-<id> → unself_migrations_<id> 同名约定清掉该库专属记账）
+      const ledgerOfDb = `unself_migrations_${name.replace(/^[a-z0-9][a-z0-9-]*-/, '').replaceAll('-', '_')}`;
+      state.ledgerTables.delete(ledgerOfDb);
+      state.ledgerRows.delete(ledgerOfDb);
+      return env(null);
     }
 
     // ---- D1：query（迷你 SQL 态）----
@@ -358,7 +377,8 @@ export function makeCfRestFake(options: FakeAccountOptions = {}) {
         JSON.stringify({ success: true, result: [{ results: rows, success: true, meta: { changes, duration: 0 } }], errors: [] }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
-    // 记账表存在性探测
+    // 记账表存在性探测（applyMigrations 建出的表已进 ledgerTables，与预置 existingLedger 同一状态集；
+    // 删库时按库名清掉对应 unself_migrations_* → 重建后从零重放）
     if (sql.startsWith('SELECT COUNT(*)')) {
       const table = params[1] as string;
       const exists = state.ledgerTables.has(table) || table === 'd1_migrations';
@@ -385,7 +405,8 @@ export function makeCfRestFake(options: FakeAccountOptions = {}) {
       return env(null, false, 7500, 'no such table: d1_migrations', 400);
     }
     if (sql.startsWith('INSERT INTO module_registry')) {
-      const [id, enabled, version, manifestJson, mode, entry, storageLevel, credentialHash] = params as [
+      // PR #421 删 storage_level 列：7 参形态，第 7 参是 credential_hash
+      const [id, enabled, version, manifestJson, mode, entry, credentialHash] = params as [
         string,
         number,
         string,
@@ -393,10 +414,9 @@ export function makeCfRestFake(options: FakeAccountOptions = {}) {
         string,
         string | null,
         string | null,
-        string | null,
       ];
-      state.registry.set(id, { enabled, version, manifest_json: manifestJson, mode, entry, storage_level: storageLevel, credential_hash: credentialHash });
-      return envRow([{ id, enabled, version, manifest_json: manifestJson, mode, entry, storage_level: storageLevel, credential_hash: credentialHash }], 1);
+      state.registry.set(id, { enabled, version, manifest_json: manifestJson, mode, entry, credential_hash: credentialHash });
+      return envRow([{ id, enabled, version, manifest_json: manifestJson, mode, entry, credential_hash: credentialHash }], 1);
     }
     if (sql.startsWith('DELETE FROM module_registry')) {
       const id = String(params[0]);
@@ -420,15 +440,15 @@ export function makeCfRestFake(options: FakeAccountOptions = {}) {
       const row = state.registry.get(id);
       if (!row) return envRow([], 0);
       row.enabled = enabled;
-      return envRow([{ id, enabled, version: row.version, manifest_json: row.manifest_json, mode: row.mode, entry: row.entry, storage_level: row.storage_level, credential_hash: row.credential_hash }], 1);
+      return envRow([{ id, enabled, version: row.version, manifest_json: row.manifest_json, mode: row.mode, entry: row.entry, credential_hash: row.credential_hash }], 1);
     }
+    // #348/#349/#421 三代列清单（前缀匹配到 mode/entry/storage_level/credential_hash 尾列变化；storage_level 代已删）
     if (sql.startsWith('SELECT id, enabled, version, manifest_json FROM module_registry') ||
-      // #348/#349 两代列清单（前缀匹配到 mode/credential_hash 尾列变化）
-      /^SELECT id, enabled, version, manifest_json, mode, entry, storage_level(, credential_hash)? FROM module_registry/.test(sql)) {
+      /^SELECT id, enabled, version, manifest_json, mode, entry(, storage_level)?(, credential_hash)? FROM module_registry/.test(sql)) {
       return envRow(
         [...state.registry]
           .sort()
-          .map(([id, r]) => ({ id, enabled: r.enabled, version: r.version, manifest_json: r.manifest_json, mode: r.mode, entry: r.entry, storage_level: r.storage_level, credential_hash: r.credential_hash })),
+          .map(([id, r]) => ({ id, enabled: r.enabled, version: r.version, manifest_json: r.manifest_json, mode: r.mode, entry: r.entry, credential_hash: r.credential_hash })),
       );
     }
     if (sql.includes('instance_config')) {

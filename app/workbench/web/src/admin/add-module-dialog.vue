@@ -14,6 +14,7 @@
  * - CF 部署：npm 规格 + 挂到哪 + CF token + 账号 → 一次请求完成部署/登记（token 用后即焚，#165）。
  *   挂到三种（#369）：账号下已有域名（上传 + zone 路由）/ workers.dev 子域（上传 + 开子域）/ 我已有地址
  *   （不上传不读包：管理员自己的 worker 已经部署好了，只登记「模块 id + 模块地址」）。
+ * 存储落点已删（PR #421）：数据落点由 core 按部署环境提供（docs/modules.md §4.2），不是安装选项。
  *
  * 为什么不做「模式一先测试再保存」：运行时装配本身就是部署动作（拉包→校验→上传），
  * 没有「半成品可保存态」；失败即什么都没发生，重试即重跑（决策 #109 的语义）。
@@ -75,11 +76,11 @@ const connectId = ref('')
 const connectKey = ref<string | null>(null)
 const connectStatus = ref<'idle' | 'testing' | 'online' | 'offline'>('idle')
 /**
- * 上一次测试通过时的输入快照（id + 存储落点）。
- * 绿只是「那一刻的 id 绿」：id/落点一变即失效，必须对当前输入重测才能保存（不能只看一个全局 online）。
+ * 上一次测试通过时的输入快照（模块 id）。
+ * 绿只是「那一刻的 id 绿」：id 一变即失效，必须对当前输入重测才能保存（不能只看一个全局 online）。
  */
 const testedSnapshot = ref<string | null>(null)
-const connectSnapshot = computed(() => JSON.stringify([connectId.value.trim(), connectStorage.value]))
+const connectSnapshot = computed(() => connectId.value.trim())
 /** env 区默认打码；右侧内嵌眼睛是显式切换，明文只在此刻渲染进 DOM。 */
 const keyVisible = ref(false)
 /** 接入码展示框，降级复制时选中它，不靠全局 querySelector。 */
@@ -113,20 +114,6 @@ const cfModuleId = ref('')
 const cfEntry = ref('')
 /** Token 权限说明 tooltip（同 coreUrlTip 的 hover/focus 承载方式）。 */
 const cfTokenTip = ref(false)
-
-// 存储落点收敛为两档：core（经核心代理）/ self（自托管，默认）。undefined 即 self（#349 验收定案）；
-// AdminModule['storage_level'] 契约尚未并入 'self'（另一 worker 负责契约层 enum('core','self')），先用本地类型
-const storageOptions: SelectOption[] = [
-  { value: 'self', label: '自托管' },
-  { value: 'core', label: 'Core' },
-]
-const connectStorageOptions = storageOptions
-const cfStorageOptions = storageOptions
-
-/** 本组件的存储落点取值：契约层收敛期间，'self' 用 undefined（=默认）承载。 */
-type StorageChoice = 'core' | 'self'
-const connectStorage = ref<StorageChoice>('self')
-const cfStorage = ref<StorageChoice>('self')
 
 /** 展示行：默认打码占位，显示态才渲染明文。 */
 const envLines = computed(() => [`UNSELF_MODULE_KEY=${keyVisible.value ? connectKey.value : '••••••••'}`])
@@ -206,7 +193,6 @@ async function onGenerate(): Promise<void> {
     await registerConnectModule({
       moduleId,
       keyHash,
-      storageLevel: connectStorage.value === 'core' ? 'core' : undefined,
     })
     connectKey.value = key
     keyVisible.value = false
@@ -344,7 +330,6 @@ async function onInstall(): Promise<void> {
         : { kind: 'workers-dev' }
   try {
     await installCloudflareModule({
-      storageLevel: cfStorage.value === 'core' ? 'core' : undefined,
       mount,
       // 已有地址：不读 npm 包（worker 已部署）、不要 CF 凭证；npm 输入值留着不动，
       // 用户切回上传形态时照旧能用（不清空用户输入）。
@@ -401,17 +386,6 @@ function close(): void {
         <span class="add-field-label">模块 id</span>
         <input v-model="connectId" class="add-field-input" data-test="connect-id" placeholder="如 bridge" />
       </label>
-      <div class="add-field">
-        <span class="add-field-label" id="connect-storage-label">存储落点</span>
-        <UMotionSelect
-          v-model="connectStorage"
-          :options="connectStorageOptions"
-          label="存储落点"
-          aria-labelledby="connect-storage-label"
-          placeholder="自托管"
-          data-test="connect-storage"
-        />
-      </div>
 
       <span v-if="!connectKey" class="add-help-row">
         <UButton
@@ -543,18 +517,6 @@ function close(): void {
           </span>
         </div>
       </template>
-
-      <div class="add-field">
-        <span class="add-field-label" id="cf-storage-label">存储落点</span>
-        <UMotionSelect
-          v-model="cfStorage"
-          :options="cfStorageOptions"
-          label="存储落点"
-          aria-labelledby="cf-storage-label"
-          placeholder="自托管"
-          data-test="cf-storage"
-        />
-      </div>
     </div>
 
     <p v-if="errorText" class="add-dialog-alert" role="alert" data-test="add-module-alert">{{ errorText }}</p>

@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { CONTRACT_VERSION, ModuleManifestSchema } from '../src/manifest';
 import { manifestFromYamlText, validateModulePackage } from '../src/validate';
+import { parseSqlStructure } from '../src/sql-tables';
 import { findRepoRoot } from './helpers/repo-root';
 
 /** 仓库根（core/contracts → 上两级）。 */
@@ -41,7 +42,7 @@ function helloPackageInput(): {
   };
 }
 
-/** chat 官方模块包输入：tables 申报 = migrations/chat/0001_baseline.sql 的 18 张表（与迁移一致）。 */
+/** chat 官方模块包输入：迁移 = migrations/chat/0001_baseline.sql（护栏对照用建表全集）。 */
 function chatPackageInput(): {
   manifestText: string;
   packageName: string;
@@ -56,27 +57,6 @@ function chatPackageInput(): {
     route: '/m/chat',
     description: 'EdgeChat：频道聊天模块',
     permissions: ['storage', 'notify'],
-    storage: { accepts: ['core'], preferred: 'core' },
-    tables: [
-      'users',
-      'channels',
-      'channel_members',
-      'messages',
-      'user_blocks',
-      'channel_pins',
-      'message_reads',
-      'site_settings',
-      'registration_invites',
-      'registration_invite_uses',
-      'uploaded_files',
-      'device_sessions',
-      'realtime_tickets',
-      'message_events',
-      'message_event_compaction',
-      'pending_r2_delete',
-      'core_identities',
-      'read_receipts',
-    ],
   };
   return {
     manifestText: JSON.stringify(manifest, null, 2) + '\n',
@@ -105,7 +85,7 @@ function minimalInput(): Parameters<typeof validateModulePackage>[0] {
 }
 
 describe('validateModulePackage：绿路径', () => {
-  it('最小合法包通过（core 级、无 permissions、无 storage）', () => {
+  it('最小合法包通过（无 permissions、无迁移）', () => {
     const result = validateModulePackage(minimalInput());
     expect(result.errors).toEqual([]);
     expect(result.warnings).toEqual([]);
@@ -118,7 +98,7 @@ describe('validateModulePackage：绿路径', () => {
     expect(result.ok).toBe(true);
   });
 
-  it('官方 chat 通过 validate（真实 0001_baseline.sql，18 张表申报一致）', () => {
+  it('官方 chat 通过 validate（真实 0001_baseline.sql，迁移护栏全绿）', () => {
     const result = validateModulePackage(chatPackageInput());
     expect(result.errors).toEqual([]);
     expect(result.ok).toBe(true);
@@ -134,12 +114,10 @@ describe('validateModulePackage：绿路径', () => {
 });
 
 describe('护栏③与真 SQLite 对照（#310 实测退回：括号/注释形态漏检）', () => {
+  /** 迁移包（清单申报字段已删；护栏只看迁移文本）。 */
   function sharedPkgWith(migrationSql: string): Parameters<typeof validateModulePackage>[0] {
     const base = minimalInput();
-    const manifest = JSON.parse(base.manifestText) as Record<string, unknown>;
-    manifest.storage = { accepts: ['core'] };
-    manifest.tables = ['todo_items'];
-    return { ...base, manifestText: JSON.stringify(manifest), migrations: { '0001_init.sql': migrationSql } };
+    return { ...base, migrations: { '0001_init.sql': migrationSql } };
   }
 
   it('REFERENCES [foreign_table] → 真库建出跳模块 FK，validate 必须拒绝', () => {
@@ -245,7 +223,7 @@ describe('护栏③与真 SQLite 对照（#310 实测退回：括号/注释形�
     expect(result.errors.some((e) => e.check === 'tables' && e.message.includes('CREATE TABLE'))).toBe(true);
   });
 
-  it('REFERENCES todo_items外（Unicode 标识符不得截断为已申报 todo_items）→ 真库 FK 指向未申报表，validate 拒绝', () => {
+  it('REFERENCES todo_items外（Unicode 标识符不得截断）：解析层保住完整名，模块内互引不误拒（#310）', () => {
     const sql =
       'CREATE TABLE IF NOT EXISTS todo_items外 (id INTEGER PRIMARY KEY);\n' +
       'CREATE TABLE IF NOT EXISTS todo_items (id INTEGER, f INTEGER REFERENCES todo_items外(id));';
@@ -257,9 +235,12 @@ describe('护栏③与真 SQLite 对照（#310 实测退回：括号/注释形�
     expect(fk.map((r) => r.t)).toEqual(['todo_items外']);
     db.close();
 
+    // PR #421：无申报清单，模块专属库内互引合法；回归价值 = 解析不把 Unicode 名截断成 todo_items
     const result = validateModulePackage(sharedPkgWith(sql));
-    expect(result.ok).toBe(false);
-    expect(result.errors.some((e) => e.message.includes('todo_items外'))).toBe(true);
+    expect(result.ok).toBe(true);
+    const parsed = parseSqlStructure(sql);
+    expect(parsed.tables).toContain('todo_items外');
+    expect(parsed.references).toContain('todo_items外');
   });
 
   it('CREATE VIRTUAL TABLE（fts5 影子表）→ 未支持必显式拒绝，不静默跳过', () => {
@@ -295,42 +276,47 @@ describe('六类硬错（docs/modules.md §7，每类红灯）', () => {
     expect(mismatch.errors.map((e) => e.check)).toContain('id');
   });
 
-  it('② storage.accepts 与实现用法不符（带 migrations 却只声明 self）→ error(storage)（#349 U5）', () => {
+  it('② storage.accepts 已删：manifest 写 storage/tables 只报未知字段 warning，不报 error（PR #421）', () => {
     const base = minimalInput();
     const manifest = JSON.parse(base.manifestText) as Record<string, unknown>;
     manifest.storage = { accepts: ['self'] };
+    manifest.tables = ['todo_items'];
     const result = validateModulePackage({
       ...base,
       manifestText: JSON.stringify(manifest),
       migrations: { '0001_init.sql': 'CREATE TABLE IF NOT EXISTS todo_items (id INTEGER PRIMARY KEY);' },
     });
-    expect(result.ok).toBe(false);
-    expect(result.errors.map((e) => e.check)).toContain('storage');
+    // 字段不再被 schema 拒；validate 只提示未知字段（增量变更不拦人）
+    expect(result.ok).toBe(true);
+    expect(result.errors.map((e) => e.check)).not.toContain('storage');
+    expect(result.warnings.map((w) => w.message).join('\n')).toContain('storage');
   });
 
-  it('③ tables 与迁移不一致（建了未申报 / 申报未建）→ error(tables)', () => {
+  it('③ 迁移建表违反护栏（跨模块外键）→ error(tables)；专属库内自建表无清单限制（PR #421）', () => {
     const base = minimalInput();
     const manifest = JSON.parse(base.manifestText) as Record<string, unknown>;
-    manifest.storage = { accepts: ['core'], declaration: 'core' };
-    manifest.tables = ['todo_items'];
-    const undeclared = validateModulePackage({
+    // 专属库/schema 整体归模块，多建表不再需要申报（原「建了未申报」检查随清单删除）
+    const selfContained = validateModulePackage({
       ...base,
       manifestText: JSON.stringify(manifest),
       migrations: {
-        '0001_init.sql': 'CREATE TABLE IF NOT EXISTS todo_items (id INTEGER PRIMARY KEY);\nCREATE TABLE todo_extra (id INTEGER);',
+        '0001_init.sql': 'CREATE TABLE IF NOT EXISTS todo_items (id INTEGER PRIMARY KEY);\nCREATE TABLE IF NOT EXISTS todo_extra (id INTEGER);',
       },
     });
-    expect(undeclared.ok).toBe(false);
-    expect(undeclared.errors.some((e) => e.check === 'tables' && e.message.includes('todo_extra'))).toBe(true);
+    expect(selfContained.errors.filter((e) => e.check === 'tables')).toEqual([]);
+    expect(selfContained.ok).toBe(true);
 
-    manifest.tables = ['todo_items', 'todo_ghost'];
-    const ghost = validateModulePackage({
+    // 外键指向别的模块的表 → 仍拒（护栏③）
+    const crossFk = validateModulePackage({
       ...base,
       manifestText: JSON.stringify(manifest),
-      migrations: { '0001_init.sql': 'CREATE TABLE IF NOT EXISTS todo_items (id INTEGER PRIMARY KEY);' },
+      migrations: {
+        '0001_init.sql':
+          'CREATE TABLE IF NOT EXISTS todo_items (other_id INTEGER, FOREIGN KEY (other_id) REFERENCES other_module_table);',
+      },
     });
-    expect(ghost.ok).toBe(false);
-    expect(ghost.errors.some((e) => e.message.includes('todo_ghost'))).toBe(true);
+    expect(crossFk.ok).toBe(false);
+    expect(crossFk.errors.some((e) => e.message.includes('other_module_table'))).toBe(true);
   });
 
   it('④ 缺 LICENSE → error(license)', () => {
@@ -385,12 +371,8 @@ describe('增量友好（#57）与附加检查', () => {
 
   it('迁移文件名不符合 000N_描述.sql → error(tables)', () => {
     const base = minimalInput();
-    const manifest = JSON.parse(base.manifestText) as Record<string, unknown>;
-    manifest.storage = { accepts: ['core'], declaration: 'core' };
-    manifest.tables = ['todo_items'];
     const result = validateModulePackage({
       ...base,
-      manifestText: JSON.stringify(manifest),
       migrations: { 'init.sql': 'CREATE TABLE IF NOT EXISTS todo_items (id INTEGER);' },
     });
     expect(result.ok).toBe(false);
@@ -415,18 +397,18 @@ describe('护栏③（#55 → #349 U5 分表隔离）：core 自建表前缀 + �
     return { ...base, manifestText: JSON.stringify(manifest), migrations };
   }
 
-  it('core（自建表）迁移表名无模块前缀 → 不报护栏（专属库库级隔离，原 dedicated 零迁移，#349 U5）；未申报才报', () => {
+  it('迁移表名无模块前缀 → 不再报错（#349 U5 专属库库级隔离，chat 形态零迁移）', () => {
     const result = validateModulePackage(sharedPkg(
-      { storage: { accepts: ['core'] }, tables: ['todo_items'] },
+      {},
       { '0001_init.sql': 'CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY);' },
     ));
-    expect(result.ok).toBe(false);
-    expect(result.errors.some((e) => e.check === 'tables' && e.message.includes('items') && e.message.includes('申报'))).toBe(true);
+    expect(result.errors.filter((e) => e.check === 'tables')).toEqual([]);
+    expect(result.ok).toBe(true);
   });
 
-  it('core（自建表）外键指向清单之外的表 → error(tables)，点名跨模块外键', () => {
+  it('迁移外键指向别的模块的表 → error(tables)，点名跨模块外键', () => {
     const result = validateModulePackage(sharedPkg(
-      { storage: { accepts: ['core'] }, tables: ['todo_items'] },
+      {},
       {
         '0001_init.sql':
           'CREATE TABLE IF NOT EXISTS todo_items (other_id INTEGER, FOREIGN KEY (other_id) REFERENCES other_module_table);',
@@ -440,9 +422,9 @@ describe('护栏③（#55 → #349 U5 分表隔离）：core 自建表前缀 + �
     ).toBe(true);
   });
 
-  it('合规 core 自建表包（前缀 + 模块内互引）→ 护栏③零报错', () => {
+  it('合规迁移包（前缀 + 模块内互引）→ 护栏③零报错', () => {
     const result = validateModulePackage(sharedPkg(
-      { storage: { accepts: ['core'] }, tables: ['todo_items', 'todo_tags'] },
+      {},
       {
         '0001_init.sql': 'CREATE TABLE IF NOT EXISTS todo_items (id INTEGER PRIMARY KEY);',
         '0002_tags.sql': 'CREATE TABLE IF NOT EXISTS todo_tags (item_id INTEGER, FOREIGN KEY (item_id) REFERENCES todo_items);',
@@ -452,9 +434,9 @@ describe('护栏③（#55 → #349 U5 分表隔离）：core 自建表前缀 + �
     expect(result.ok).toBe(true);
   });
 
-  it('self（自托管）模块不受前缀约束（护栏③只针对 core 自建表）→ 无前缀也不报护栏', () => {
+  it('无迁移的模块不触发护栏③（空态不拦人）', () => {
     const result = validateModulePackage(sharedPkg(
-      { storage: { accepts: ['self'], preferred: 'self' } },
+      {},
       {},
     ));
     expect(result.errors).toEqual([]);
@@ -463,13 +445,10 @@ describe('护栏③（#55 → #349 U5 分表隔离）：core 自建表前缀 + �
 });
 
 describe('迁移静态检查（决策 #61，#248）：逐条幂等 + 只写增量安全语句', () => {
-  /** core 自建表级合法最小包（带迁移入口）。 */
+  /** 带迁移入口的最小包（清单不再声明 storage/tables）。 */
   function sharedInput(migrations: Record<string, string>): Parameters<typeof validateModulePackage>[0] {
     const base = minimalInput();
-    const manifest = JSON.parse(base.manifestText) as Record<string, unknown>;
-    manifest.storage = { accepts: ['core'], declaration: 'core' };
-    manifest.tables = ['todo_items'];
-    return { ...base, manifestText: JSON.stringify(manifest), migrations };
+    return { ...base, migrations };
   }
 
   it('全幂等增量迁移 → 绿（官方 hello 真实文件同规）', () => {
@@ -545,43 +524,8 @@ describe('契约真值锚定', () => {
   });
 });
 
-describe('storage.declaration（#55 增量字段：安装时用户选定）', () => {
-  function baseWithStorage(storage: Record<string, unknown>): Parameters<typeof validateModulePackage>[0] {
-    const base = minimalInput();
-    const manifest = JSON.parse(base.manifestText) as Record<string, unknown>;
-    manifest.storage = storage;
-    return { ...base, manifestText: JSON.stringify(manifest) };
-  }
-
-  it('declaration=core（自建表）带 tables+迁移 → 绿；declaration=self 与 tables 共存 → schema 拒', () => {
-    // core 选择：tables + 迁移齐备（自建表硬护栏不回退）。
-    const base = minimalInput();
-    const manifest = JSON.parse(base.manifestText) as Record<string, unknown>;
-    manifest.storage = { accepts: ['core', 'self'], preferred: 'core', declaration: 'core' };
-    manifest.tables = ['todo_items'];
-    const result = validateModulePackage({
-      ...base,
-      manifestText: JSON.stringify(manifest),
-      migrations: { '0001_init.sql': 'CREATE TABLE IF NOT EXISTS todo_items (id INTEGER PRIMARY KEY);' },
-    });
-    expect(result.errors).toEqual([]);
-    expect(result.ok).toBe(true);
-  });
-
-  it('declaration=self 且无 tables/迁移 → 绿（自托管，接线归模块）', () => {
-    const ok = validateModulePackage(baseWithStorage({ accepts: ['core', 'self'], declaration: 'self' }));
-    expect(ok.errors.filter((e) => e.check === 'tables')).toEqual([]);
-    expect(ok.ok).toBe(true);
-  });
-
-  it('declaration 不在 accepts 内 → schema 层 error（选了声明之外的模式即拒绝安装，#55）', () => {
-    const result = validateModulePackage(baseWithStorage({ accepts: ['core'], declaration: 'self' }));
-    expect(result.ok).toBe(false);
-    expect(result.errors.map((e) => e.check)).toContain('storage');
-    expect(result.errors.some((e) => e.message.includes('declaration') && e.message.includes('self'))).toBe(true);
-  });
-
-  it('manifest.yaml 形态：storage.declaration 解析进候选（yaml 三字段齐备）', () => {
+describe('storage/tables 删除后的 YAML/JSON 解析口径（PR #421）', () => {
+  it('manifest.yaml 带 storage 块 → 不再解析进候选（字段已从契约删除）', () => {
     const yaml = [
       'id: demo',
       'route: /m/demo',
@@ -594,8 +538,42 @@ describe('storage.declaration（#55 增量字段：安装时用户选定）', ()
       '  preferred: core',
       '  declaration: core',
     ].join('\n');
-    const parsed = ModuleManifestSchema.parse(manifestFromYamlText(yaml));
-    expect(parsed.storage).toEqual({ accepts: ['core'], preferred: 'core', declaration: 'core' });
+    const parsed = ModuleManifestSchema.parse(manifestFromYamlText(yaml)) as Record<string, unknown>;
+    // 解析层不再拼装 storage（点路径不特判）；schema 层对未知顶层键也不拦，只当垃圾剥掉
+    expect(parsed).not.toHaveProperty('storage');
+    expect(parsed).not.toHaveProperty('tables');
+  });
+
+  it('manifest.yaml 带 tables 块 → 不再解析进候选', () => {
+    const yaml = [
+      'id: demo',
+      'route: /m/demo',
+      'runtimes:',
+      '  - worker',
+      'version: 1.0.0',
+      'tables:',
+      '  - todo_items',
+    ].join('\n');
+    const parsed = ModuleManifestSchema.parse(manifestFromYamlText(yaml)) as Record<string, unknown>;
+    expect(parsed).not.toHaveProperty('tables');
+    expect(parsed.id).toBe('demo');
+  });
+
+  it('JSON 带旧 storage/tables 字段 → schema 剥掉不拦（validate 侧另报未知字段 warning）', () => {
+    const base = minimalInput();
+    const manifest = JSON.parse(base.manifestText) as Record<string, unknown>;
+    manifest.storage = { accepts: ['core'], declaration: 'core' };
+    manifest.tables = ['todo_items'];
+    const result = validateModulePackage({
+      ...base,
+      manifestText: JSON.stringify(manifest),
+      migrations: { '0001_init.sql': 'CREATE TABLE IF NOT EXISTS todo_items (id INTEGER PRIMARY KEY);' },
+    });
+    // 字段已删：不因旧字段报 error；迁移本身合规，包仍通过
+    expect(result.errors).toEqual([]);
+    expect(result.ok).toBe(true);
+    expect(result.warnings.map((w) => w.message).join('\n')).toContain('storage');
+    expect(result.warnings.map((w) => w.message).join('\n')).toContain('tables');
   });
 });
 

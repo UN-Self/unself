@@ -170,7 +170,6 @@ describe('POST /api/modules/:id/token（模块 token 签发）', () => {
       'version',
       'manifest_json',
       'entry',
-      'storage_level',
       'mode',
       'credential_hash',
       'config_values',

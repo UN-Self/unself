@@ -13,8 +13,9 @@ export type { ApiError }
 /**
  * 注册表条目（core-api RegistryEntry 的成员侧子集，#348 遗留收窄 / #349）。
  * GET /api/modules 回 id/enabled/name/manifest + **entry**（#349 U9：清单不再承载地址后，
- * 这是壳 iframe 装载的唯一地址源，值 = 注册表 entry 列）；mode/storage_level/credential_hash
- * 继续不回（落点形态/存储选择管理员视角才有，凭证敏感面在 GET /api/admin/modules）。
+ * 这是壳 iframe 装载的唯一地址源，值 = 注册表 entry 列）；mode/credential_hash
+ * 继续不回（接入方式/凭证敏感面在 GET /api/admin/modules）。存储落点已随 PR #421 删除：
+ * 数据落点由 core 按部署环境提供（docs/modules.md §4.2），不再是任何接口的字段。
  */
 export interface RegistryModule {
   id: string

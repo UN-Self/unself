@@ -61,8 +61,6 @@ export interface AdminModule {
   mode: 'direct' | 'connect'
   /** 装载地址：direct = 模块真实地址（如 https://<domain>/m/<id>/）；connect = core 的 /m/<id>/。 */
   entry: string | null
-  /** 存储落点两值（#349 U5：core|self；旧值由迁移 0014 映射，NULL = 未选）。 */
-  storage_level: 'core' | 'self' | null
   /**
    * manifest 快照（#349 U8 行内设置入口的真值）：结构由 contracts ModuleManifestSchema
    * 定；前端只读 config 字段数组判断「有没有暴露配置项」。快照损坏/缺失为 null（后端 rowToEntry 同口径）。

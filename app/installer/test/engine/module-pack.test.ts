@@ -279,8 +279,8 @@ describe('#285 生成的 package.json（npm 发布形态）', () => {
 
   it('不传 --version：沿用 manifest 里的版本（C8 行为不变）', async () => {
     const r = await packModuleDir({ dir: helloDir(), outDir: join(work, 'out-noversion') });
-    expect(r.tarballPath.endsWith('hello-0.1.2.tgz')).toBe(true);
-    expect(r.manifest.version).toBe("0.1.2");
+    expect(r.tarballPath.endsWith('hello-0.2.0.tgz')).toBe(true);
+    expect(r.manifest.version).toBe("0.2.0");
   });
 
   it('非法 --version / --name 人话报错', async () => {

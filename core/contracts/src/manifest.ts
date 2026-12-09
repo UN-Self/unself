@@ -6,8 +6,11 @@ import { isValidSpdxExpression } from './spdx';
  * 模块清单（manifest.json）契约 v1：字段冻结（决策 #56/#57，2026-09-17 定稿）。
  * 权威字段表：docs/modules.md §3；本文件是词表与契约版本的权威去处。
  *
- * 冻结字段：id / version / route / runtimes / storage / config / tables / compat / icon / description / permissions
+ * 冻结字段：id / version / route / runtimes / config / compat / icon / description / permissions
  * 已删除（#56）：capabilities（「模块提供什么功能」不属 core 契约，放错层）与 requires（恒定值、无消费者）。
+ * 已删除（PR #421）：storage / tables——数据落点不是模块属性也不是安装选项，
+ * 由 core 按部署环境提供（CF 形态 = 专属 D1 库并绑定；自托管 = 专属 schema + 角色）；
+ * 模块自带库/桶是唯一例外，写在模块自己的 env 里（docs/modules.md §4.2）。
  * 已收敛（#349 U9）：entry 移出清单——地址只由 core 定（注册表 entry 列；反连 = core 在
  * connect-register 写 /m/<id>/，CF = 装配器写实例地址）。清单里声明 entry 直接拒绝（防双源漂移）。
  */
@@ -40,27 +43,6 @@ export const ModulePermissionSchema = z.enum(MODULE_PERMISSIONS);
  * 原 `external` 是入站能力不是运行时，两者都不是这根轴上的值，已删。
  */
 export const ModuleRuntimeSchema = z.enum(['worker', 'node']);
-
-const STORAGE_LEVEL_VALUES = ['core', 'self'] as const;
-
-/** 数据落点两值（#349 U5 定案，收敛原四级）：core（核心代管，分表隔离）| self（自托管）。 */
-export const StorageLevelSchema = z.enum(STORAGE_LEVEL_VALUES);
-
-/** 存储落点类型；storage 声明省略/declaration 缺省 = self（自托管，接线归模块）。 */
-export type StorageLevel = (typeof STORAGE_LEVEL_VALUES)[number];
-
-/** storage 声明：accepts 非空子集 + 可选偏好；部署者从 accepts 里选，选外即拒绝安装。 */
-export const ModuleStorageSchema = z.object({
-  /** 本模块支持的数据落点（至少一项）；省略 storage = 只支持 self（自托管）。 */
-  accepts: z.array(StorageLevelSchema).min(1),
-  /** 安装器默认勾选的偏好；必须是 accepts 的成员。 */
-  preferred: StorageLevelSchema.optional(),
-  /**
-   * 安装时的存储选择（部署者选定；增量字段，缺省 = preferred ?? self）。
-   * 只允许 accepts 的成员——选了声明之外的模式在 schema 层直接拒绝（不靠安装器二次校验）。
-   */
-  declaration: StorageLevelSchema.optional(),
-});
 
 /** 配置页字段声明（决策 #53/#66）：安装器渲染表单，不执行模块提供的页面。 */
 export const ModuleConfigFieldSchema = z.object({
@@ -100,14 +82,10 @@ export function compareContractVersion(a: string, b: string): number {
   return (aMajor ?? 0) - (bMajor ?? 0) || (aMinor ?? 0) - (bMinor ?? 0);
 }
 
-/** 表名声明清单：core（分表隔离）模式必需（卸载/备份按清单执行）。 */
-const TableNameSchema = z.string().regex(/^[a-z][a-z0-9_]*$/);
-
 /**
  * 模块清单契约 v1（docs/modules.md §3 字段冻结表）。
- * 硬护栏（schema 层直接拒绝）：storage.accepts 含 core（分表隔离，模块自建表）时必须申报 tables；
- * preferred 必须是 accepts 成员；coreOrigin 禁止 '*'/空串且跨域时必须 https（决策 #63）。
- * 其余语义检查（六类）在 validate 模块。
+ * 硬护栏（schema 层直接拒绝）：coreOrigin 禁止 '*'/空串且跨域时必须 https（决策 #63）。
+ * 其余语义检查（六类）在 validate 模块；数据落点不在此声明（见文件头注 v2 删除记录）。
  */
 export const ModuleManifestSchema = z
   .object({
@@ -121,10 +99,6 @@ export const ModuleManifestSchema = z
     route: z.string().startsWith('/m/'),
     /** 权限门禁声明（词表见 MODULE_PERMISSIONS）；省略 = 不调用任何需授权的 Core API。 */
     permissions: z.array(ModulePermissionSchema).optional(),
-    /** 数据落点声明（core=核心代管 / self=自托管）；省略等价于只支持 self。 */
-    storage: ModuleStorageSchema.optional(),
-    /** 本模块的表名清单：accepts 含 core（自建表）时必需（硬护栏）。 */
-    tables: z.array(TableNameSchema).optional(),
     /** 配置页字段声明（#53/#66）。 */
     config: ModuleConfigSchema.optional(),
     /** 契约版本区间（#57）；省略 = 接受任意版本。 */
@@ -156,43 +130,6 @@ export const ModuleManifestSchema = z
       .optional(),
   })
   .superRefine((manifest, ctx) => {
-    const accepts = manifest.storage?.accepts;
-    const declared = manifest.storage?.declaration;
-    const declaresTables = (manifest.tables?.length ?? 0) > 0;
-    // 护栏②（#55/#349 U5）：tables 清单只在 core（自建表）形态有意义——声明了 tables 就必须
-    // 支持 core，且实际选定 self 时自相矛盾，都直接拒绝（two-value 后无 shared 触发词，
-    // 「是否自建」由 tables 申报表达；tableless 的 core（如 hello）不申报 tables，合法）。
-    if (declaresTables && accepts && !accepts.includes('core')) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['tables'],
-        message: 'declared tables 但 storage.accepts 不含 core——自建表只存在于 core（核心代管，分表隔离）形态（docs/modules.md §4 护栏②）',
-      });
-    }
-    if (declaresTables && declared === 'self') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['tables'],
-        message: 'storage.declaration=self（自托管）与 tables 申报矛盾——自建表落点须选 core',
-      });
-    }
-    if (manifest.storage?.preferred && accepts && !accepts.includes(manifest.storage.preferred)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['storage', 'preferred'],
-        message: `storage.preferred=${manifest.storage.preferred} 不在 accepts 内`,
-      });
-    }
-    // 决策 #55：安装时的存储选择（declaration）只允许 accepts 的成员——
-    // 装了声明之外的模式在 schema 层直接拒绝（不让它跑一半炸；用户选定后的
-    // 快照进注册表，snapshot 即「这台实例上该模块数据在哪」的权威记录）。
-    if (declared && accepts && !accepts.includes(declared)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['storage', 'declaration'],
-        message: `storage.declaration=${declared} 不在 accepts=[${accepts.join(', ')}] 内（#55：选了声明之外的模式即拒绝安装）`,
-      });
-    }
     // 决策 #63 硬禁止：coreOrigin 回落 '*' = 允许任意页面向模块投递 token——直接拒绝
     if (manifest.coreOrigin === '*') {
       ctx.addIssue({

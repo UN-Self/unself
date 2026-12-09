@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * FILES 统一来源解析（#310）行为测试：三来源 + 不静默回退。
- * 只测 resolveFilesSource 的落点口径与显式失败，不碰网络。
+ * FILES 统一来源解析（#310）行为测试：来源只由实例对象存储 provider 决定（PR #421 后无两值落点）。
+ * 只测 resolveFilesSource 的来源口径与显式失败，不碰网络。
  */
 import { describe, expect, it } from 'vitest';
 
@@ -14,7 +14,6 @@ import {
   S3_SECRET_KEY_ENV,
 } from '../../src/engine/files-source';
 import type { UnselfConfig } from '../../src/engine/config';
-import type { StorageLevel } from '../../src/engine/migrate';
 
 function config(storage: UnselfConfig['storage']): UnselfConfig {
   return { domain: '', modules: [], storage };
@@ -28,13 +27,13 @@ const S3 = {
   region: 'us-east-1',
 } as const;
 
-function resolve(level: StorageLevel, storage: UnselfConfig['storage']) {
-  return resolveFilesSource({ config: config(storage), moduleId: 'chat', level });
+function resolve(storage: UnselfConfig['storage']) {
+  return resolveFilesSource({ config: config(storage), moduleId: 'chat' });
 }
 
-describe('resolveFilesSource（#310 三来源 → #349 U5 两值）', () => {
-  it('r2 + core → 模块独立桶（核心代管自建表的 FILES 通道）', () => {
-    expect(resolve('core', R2)).toEqual({
+describe('resolveFilesSource（provider 决定来源；#421 后无落点参数）', () => {
+  it('provider=r2 → 模块独立桶（FILES 通道默认形态）', () => {
+    expect(resolve(R2)).toEqual({
       kind: 'r2',
       binding: 'FILES',
       origin: 'module',
@@ -42,39 +41,33 @@ describe('resolveFilesSource（#310 三来源 → #349 U5 两值）', () => {
     });
   });
 
-  it('provider=s3 → 自备 S3 参数（与落点无关）', () => {
-    expect(resolve('core', S3)).toEqual({
+  it('provider=s3 → 自备 S3 参数', () => {
+    expect(resolve(S3)).toEqual({
       kind: 's3',
       binding: 'FILES',
       endpoint: 'https://s3.example.com',
       region: 'us-east-1',
       bucket: 'my-bucket',
     });
-    expect(resolve('self', S3).kind).toBe('s3');
   });
 
-  it('self 落点没有对象存储通道 → 显式失败，不回退（接线归模块）', () => {
-    expect(() => resolve('self', R2)).toThrow(/没有对象存储通道/);
-  });
-
-  it('既有 core 实例（旧 lock 有模块桶）：provider=s3 也保留模块 R2 落点（#310 升级兼容）', () => {
+  it('既有实例（旧 lock 有模块桶）：provider=s3 也保留模块 R2 落点（#310 升级兼容）', () => {
     const preserved = resolveFilesSource({
       config: config(S3),
       moduleId: 'chat',
-      level: 'core',
       existingModuleBucket: true,
     });
     expect(preserved).toEqual({ kind: 'r2', binding: 'FILES', origin: 'module', bucket: moduleFilesBucket('chat') });
   });
 
   it('无旧模块桶的新装：provider=s3 才走 S3（新选择只对新装/显式切换生效）', () => {
-    const fresh = resolveFilesSource({ config: config(S3), moduleId: 'chat', level: 'core' });
+    const fresh = resolveFilesSource({ config: config(S3), moduleId: 'chat' });
     expect(fresh.kind).toBe('s3');
   });
 
   it('filesSourceVars：仅自备 S3 注入 FILES_S3_* vars', () => {
-    expect(filesSourceVars(resolve('core', R2))).toEqual({});
-    expect(filesSourceVars(resolve('core', S3))).toEqual({
+    expect(filesSourceVars(resolve(R2))).toEqual({});
+    expect(filesSourceVars(resolve(S3))).toEqual({
       FILES_S3_ENDPOINT: 'https://s3.example.com',
       FILES_S3_REGION: 'us-east-1',
       FILES_S3_BUCKET: 'my-bucket',

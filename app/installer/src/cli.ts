@@ -37,8 +37,6 @@ export interface RunOptions {
     instancePath: string;
     hasEnvToken: boolean;
     port?: number;
-    /** 模块存储声明投影（#55）：CLI 从模块包 manifest 读出后传入（③½ 渲染与校验依据）。 */
-    storageOptions?: Array<{ id: string; accepts: string[]; preferred?: string }>;
     /** 本实例资源名预览（#272）：向导页展示「会占用哪些 CF 资源名」。 */
     resourceNames?: Array<{ kind: string; name: string }>;
     /** 模块配置声明投影（#307 ③★）：CLI 从模块包 manifest 读（每模块一页的依据）。 */
@@ -59,9 +57,10 @@ export interface RunOptions {
    */
   moduleRemove?: (input: { instancePath: string; moduleId: string; log?: (line: string) => void }) => Promise<{
     moduleId: string;
-    level: string;
-    tablesDropped: string[];
-    ledgerTable: string | null;
+    /** 卸载计划（#421：dedicated-database | dedicated-schema；selfManagedStorage = 模块自带库例外）。 */
+    plan: { moduleId: string; resource: 'dedicated-database' | 'dedicated-schema'; selfManagedStorage?: boolean };
+    /** 专属 D1 库是否已删（selfManagedStorage 模块为 false）。 */
+    databaseDeleted: boolean;
     routeRemoved: boolean;
     workerDeleted: boolean;
     removedFromRegistry: boolean;
@@ -326,7 +325,6 @@ async function exec(opts: RunOptions): Promise<number> {
       log(`已添加模块：${r.id} v${r.version}（来源 ${r.source}）`);
       if (r.integrity) log(`SRI：${r.integrity}`);
       log(`声明权限：${r.permissions.length > 0 ? r.permissions.join('、') : '（无）'}`);
-      log(`数据落点：accepts=${r.storage.accepts.join('/')}${r.storage.preferred ? `，preferred=${r.storage.preferred}` : ''}`);
       log(`已写入：${pathline(r.configPath)}（modules 段）与 ${pathline(r.lockPath)}`);
       log('下一步：`installer deploy`（lock 已命中，不会重复下载，也不会因来源漂移报错）。');
       echoPathline(inst.path, log);
@@ -356,13 +354,14 @@ async function exec(opts: RunOptions): Promise<number> {
       const { removeModuleFromInstance } = await import('./deploy');
       const fn = opts.moduleRemove ?? ((i) => removeModuleFromInstance(i));
       const r = await fn({ instancePath: inst.path, moduleId: id, log });
-      log(`已卸载模块：${r.moduleId}（落点 ${r.level}）`);
+      log(`已卸载模块：${r.moduleId}`);
       log(
-        r.tablesDropped.length > 0
-          ? `已删表（按 tables 清单）：${r.tablesDropped.join('、')}`
-          : '清单内无表可删（self 落点或未申报）',
+        r.databaseDeleted
+          ? `已删专属库（${r.plan.resource}，整库删除——表与迁移记账随库消失）`
+          : r.plan.selfManagedStorage
+            ? '模块自带库：平台不碰其数据，未删任何库'
+            : '无专属库可删（本就未建）',
       );
-      if (r.ledgerTable) log(`已清记账表：${r.ledgerTable}`);
       log(`路由：${r.routeRemoved ? '已撤' : '未涉及'}；Worker：${r.workerDeleted ? '已删' : '本不存在'}；注册表：${r.removedFromRegistry ? '已移除' : '本无'}`);
       log(`已从 unself.config.jsonc 的 modules 段移除${r.lockUpdated ? '，unself.lock 已更新' : ''}。`);
       echoPathline(inst.path, log);
@@ -410,7 +409,6 @@ async function exec(opts: RunOptions): Promise<number> {
       const { startWizardServer } = await import('./web/server');
       const stateMod = await import('./web/state');
       let state = stateMod.initialWizardState(o.instancePath, {
-        ...(o.storageOptions ? { storageOptions: o.storageOptions as never[] } : {}),
         ...(o.resourceNames ? { resourceNames: o.resourceNames } : {}),
         ...(o.moduleConfigs ? { moduleConfigs: o.moduleConfigs } : {}),
       });
@@ -422,14 +420,12 @@ async function exec(opts: RunOptions): Promise<number> {
             state = s;
           },
           hasEnvToken: o.hasEnvToken,
-          ...(o.storageOptions ? { storageOptions: o.storageOptions as never[] } : {}),
           deploy: async (input) => {
             const fn = (await import('./deploy')).runDeploy;
             return fn({
               instancePath: o.instancePath,
               domain: input.domain,
               modules: input.modules,
-              ...(input.storageChoices ? { storageChoices: input.storageChoices } : {}),
               // #307 ③★：模块配置值透传（引擎侧消费后续任务接；先安全送达调用参数）。
               ...(input.configValues ? { configValues: input.configValues } : {}),
               ...(input.token ? { token: input.token } : {}),
@@ -449,8 +445,6 @@ async function exec(opts: RunOptions): Promise<number> {
               version: p.version,
               ...(p.integrity !== undefined ? { integrity: p.integrity } : {}),
               permissions: p.permissions,
-              storageAccepts: p.storage.accepts as never[],
-              ...(p.storage.preferred !== undefined ? { storagePreferred: p.storage.preferred as never } : {}),
               manifestHash: p.manifestHash,
             };
           },
@@ -466,9 +460,6 @@ async function exec(opts: RunOptions): Promise<number> {
           // #307 ③★ 改模块后重算配置声明（本地解析模块包 manifest，不联网）。
           refreshModuleConfigs: async (moduleIds) =>
             (await import('./deploy')).wizardModuleConfigs(o.instancePath, moduleIds),
-          // #309 ③ 改模块后重算存储声明投影（③½ 卡片集合 == 选中集合，不留幽灵卡）。
-          refreshStorageOptions: async (moduleIds) =>
-            (await import('./deploy')).wizardStorageOptions(o.instancePath, moduleIds),
           // #307 ② zone 自动发现（sessionToken 透传；'' = 本机 wrangler OAuth）。
           listZones: async (token) => (await import('./deploy')).wizardListZones(token),
           // #307 ③★ 测试连接（test:'http'）：服务端代理 HEAD/GET 验证可达，成功/失败人话。
@@ -501,9 +492,6 @@ async function exec(opts: RunOptions): Promise<number> {
       instancePath: inst.path,
       hasEnvToken: Boolean(env.CLOUDFLARE_API_TOKEN),
       port: port ? Number(port.slice('--port='.length)) : undefined,
-      // #55/#284：按 config 条目的来源做本地解析（npm 本地命中 / file: 目录）读模块 manifest
-      // 的 storage 声明，供向导③½ 做四级单选与 accepts 校验（不联网、不下载）
-      storageOptions: await (await import('./deploy')).wizardStorageOptions(inst.path),
       // #307 ③★：选中模块的 config 声明（每模块一页的依据；本地解析，不联网）
       moduleConfigs: await (await import('./deploy')).wizardModuleConfigs(inst.path),
       // #272：本实例会占用的 CF 资源名（ wizard 页预览）

@@ -15,11 +15,12 @@ import { removeModule } from '../../src/engine/uninstall';
 import { sriFromBuffer } from '../../src/engine/sources';
 import { makeCfRestFake } from './helpers/cf-rest-fake';
 import { makeFakeRepoRoot, workbenchDirOf } from './helpers/fake-repo';
-import { RestClient } from '../../src/engine/rest/client';
+import { RestClient, d1List } from '../../src/engine/rest';
 import { findRepoRoot } from '../helpers/repo-root';
 
 const REPO_ROOT = findRepoRoot();
-const HELLO_SOURCE = 'npm:@unself/hello@^0.1.0';
+// 工作区 @unself/hello 现为 v0.2.0（registry 已有多个 0.1.x → ^0.1.0 会走 registry，不再本地命中）
+const HELLO_SOURCE = 'npm:@unself/hello@^0.2.0';
 
 const FIXED_JWKS = JSON.stringify({
   keys: [
@@ -111,7 +112,7 @@ describe('#284 B1/B4：npm 本地命中 与 同内容 tarball 的安装结果逐
     const fakeB = makeCfRestFake();
     await deploy({
       rootDir: rootB,
-      source: 'https://example.invalid/hello-0.1.0.tgz',
+      source: 'https://example.invalid/hello-0.2.0.tgz',
       fake: fakeB,
       fetchers: localTarballFetcher(packed.tarballPath),
     });
@@ -124,7 +125,10 @@ describe('#284 B1/B4：npm 本地命中 与 同内容 tarball 的安装结果逐
     const manifestA = JSON.parse(rowA!.manifest_json) as Record<string, unknown>;
     expect(manifestA.permissions).toEqual(['storage']);
     expect(manifestA.id).toBe('hello');
-    expect(manifestA.version).toBe('0.1.2');
+    expect(manifestA.version).toBe('0.2.0');
+    // PR #421：快照无 storage/tables（落点随 core 走，不进 manifest）
+    expect(manifestA).not.toHaveProperty('storage');
+    expect(manifestA).not.toHaveProperty('tables');
     // #349 U9：快照不含地址；地址真值面 = 注册表 entry 列
     expect(manifestA).not.toHaveProperty('entry');
     expect(rowA!.entry).toBe('https://unself-module-hello.test-subdomain.workers.dev/');
@@ -170,7 +174,7 @@ describe('#284 B1/B4：npm 本地命中 与 同内容 tarball 的安装结果逐
 });
 
 describe('#284 B5：卸载一视同仁（官方/第三方同口径，零残留）', () => {
-  /** core（自建表）落点 fixture 包（表清单 + 迁移），落点由 manifest 声明。 */
+  /** fixture 包（PR #421 契约：manifest 无 storage/tables——落点随 core 走）：建专属库 + 迁移。 */
   async function writeSharedFixture(dir: string, id: string, version = '0.1.0'): Promise<void> {
     await mkdir(join(dir, 'migrations', id), { recursive: true });
     const table = `${id.replaceAll('-', '_')}_items`;
@@ -183,8 +187,6 @@ describe('#284 B5：卸载一视同仁（官方/第三方同口径，零残留�
           runtimes: ['worker'],
           route: `/m/${id}`,
           permissions: ['storage'],
-          storage: { accepts: ['core'], preferred: 'core' },
-          tables: [table],
         },
         null,
         2,
@@ -231,8 +233,9 @@ describe('#284 B5：卸载一视同仁（官方/第三方同口径，零残留�
         http: SMOKE_OK,
         reporter: { step: () => {}, log: () => {} },
       });
-      // 装好了：注册表有行、清单表已建（core → 专属库）
+      // 装好了：注册表有行、专属库已建（#421：每模块无条件专属库）
       expect(fake.state.registry.get('todo')?.enabled).toBe(1);
+      expect(fake.state.d1.has('unself-todo')).toBe(true);
 
       const removed = await removeModule({
         rootDir,
@@ -246,15 +249,20 @@ describe('#284 B5：卸载一视同仁（官方/第三方同口径，零残留�
         log: () => {},
       });
       results.push({ rootDir, fake });
-      // 与来源无关的卸载结果（同口径）
-      expect(removed.level).toBe('core');
-      expect(removed.tablesDropped).toEqual(['todo_items']);
-      expect(removed.ledgerTable).toBe('unself_migrations_todo');
+      // 与来源无关的卸载结果（同口径）：按 id 删专属库，不逐表 DROP
+      expect(removed.plan).toEqual({ moduleId: 'todo', resource: 'dedicated-database' });
+      expect(removed.databaseDeleted).toBe(true);
       expect(removed.removedFromRegistry).toBe(true);
       expect(removed.workerDeleted).toBe(true);
-      // 零残留：清单表 + 记账表全删、注册表无行、Worker 不存在
-      expect(fake.state.droppedTables.sort()).toEqual(['todo_items', 'unself_migrations_todo']);
-      expect([...fake.state.ledgerTables.keys()]).not.toContain('unself_migrations_todo');
+      // 零残留：专属库整库消失（数据表 + 记账表随库消失）、注册表无行、Worker 不存在、
+      // core/modules 共享库完好（误删防线）
+      expect(fake.state.deletedD1).toEqual(['unself-todo']);
+      expect(fake.state.droppedTables).toEqual([]);
+      const dbNames = (await d1List(
+        new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
+        'f7351bdd-acc0-0000-0000-000000000001',
+      )).map((d) => d.name);
+      expect(dbNames.sort()).toEqual(['unself-core', 'unself-modules']);
       expect(fake.state.registry.get('todo')).toBeUndefined();
       expect(fake.state.existingWorkers.has('unself-module-todo')).toBe(false);
       // lock 台账也清了该模块
@@ -262,6 +270,6 @@ describe('#284 B5：卸载一视同仁（官方/第三方同口径，零残留�
       expect(lock.modules.todo).toBeUndefined();
     }
     // 两次卸载的结果态一致（官方/第三方一视同仁）
-    expect(results[1]!.fake.state.droppedTables.sort()).toEqual(results[0]!.fake.state.droppedTables.sort());
+    expect(results[1]!.fake.state.deletedD1).toEqual(results[0]!.fake.state.deletedD1);
   });
 });

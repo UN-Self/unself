@@ -101,7 +101,7 @@ describe.sequential('#269 e2e：真远端取包 + 结果一致 + 篡改必红', 
     hits = 0;
 
     // ① 官方模块（npm 本地命中 → 仓库源码形态，装配期 esbuild 打包）
-    await runDeploy([{ id: 'hello', source: 'npm:@unself/hello@^0.1.0' }], { yes: true });
+    await runDeploy([{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }], { yes: true });
     const builtinApp = await readFile(join(DEPLOY_DIR, 'cloudflare/modules/hello/app.js'));
 
     // ② 真远端来源（loopback HTTP；不带任何 fetchers 替身）
