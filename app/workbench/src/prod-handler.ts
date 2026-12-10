@@ -41,7 +41,22 @@ const wantsHtml = (request: Request): boolean => (request.headers.get('accept') 
  * connect 反连数据面（#349）：/m/<id>/… 命中且 CONNECT_TUNNEL 在位 → 经隧道转发。
  * 只在 mode='connect' 的 id 上接管（直连模块零影响）；未知 id 回 null 走既有 404 面。
  */
-export async function tryTunnelDataPlane(request: Request, env: ProdEnv): Promise<Response | null> {
+/** DO stub 的最小结构面（CF 绑定与 node 隧道命名空间同形）。 */
+interface TunnelStub {
+  fetch(request: Request): Promise<Response>;
+}
+
+/** tryTunnelDataPlane / tryTunnelUpgradePlane 共用的转发目标解析结果。 */
+interface TunnelForwardTarget {
+  stub: TunnelStub;
+  forwardUrl: URL;
+}
+
+/**
+ * /m/<id> connect 模块的转发目标解析（HTTP 数据面与 WS 升级面共用，#433）：
+ * 命中返回 DO stub + 内部转发 URL；未命中（直连/未知 id/无绑定）回 null 走既有面。
+ */
+async function resolveTunnelForward(request: Request, env: ProdEnv): Promise<TunnelForwardTarget | null> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/m/')) return null;
   const ns = env.CONNECT_TUNNEL;
@@ -58,17 +73,60 @@ export async function tryTunnelDataPlane(request: Request, env: ProdEnv): Promis
   const forwardUrl = new URL(
     `${TUNNEL_INTERNAL_ORIGIN}/forward?target=${encodeURIComponent(innerPath + url.search)}`,
   );
-  // 同域隔离（#349 定案）：登录态类头不进模块隧道（DO 转发前还有一次纵深剔除）。
+  return { stub, forwardUrl };
+}
+
+/** 同域隔离（#349 定案）：登录态类头不进模块隧道（DO 转发前还有一次纵深剔除）。 */
+function tunnelForwardHeaders(request: Request): Headers {
   const headers = new Headers(request.headers);
   for (const name of TUNNEL_STRIPPED_REQUEST_HEADERS) headers.delete(name);
-  return stub.fetch(
-    new Request(forwardUrl, {
+  return headers;
+}
+
+export async function tryTunnelDataPlane(request: Request, env: ProdEnv): Promise<Response | null> {
+  const target = await resolveTunnelForward(request, env);
+  if (!target) return null;
+  // WS 直通（#433）：升级请求带 ws=1 标记（DO 据此走升级分支，不进 HTTP 帧队列）；
+  // CF 形态子请求必须显式带 upgrade 头，平台才会把 101 的 webSocket 绑到浏览器连接。
+  const isUpgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+  if (isUpgrade) {
+    target.forwardUrl.searchParams.set('ws', '1');
+  }
+  const headers = tunnelForwardHeaders(request);
+  if (isUpgrade) {
+    headers.set('upgrade', 'websocket');
+    headers.set('connection', 'Upgrade');
+  }
+  return target.stub.fetch(
+    new Request(target.forwardUrl, {
       method: request.method,
       headers,
       body:
         request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer(),
     }),
   );
+}
+
+/**
+ * node 运行体的 upgrade 分流（#433）：/m/<id> connect 模块的 WS 升级请求改投隧道 DO
+ * 的升级分支（101 + webSocket 由 tunnel-runtime 接到真 socket）。其余回 null，
+ * 走壳自己的 upgrade 面（模块 dial-in）。CF 形态不走这里：升级请求照常进
+ * tryTunnelDataPlane（fetch 面本身承载 upgrade）。
+ */
+export async function tryTunnelUpgradePlane(
+  request: Request,
+  env: ProdEnv,
+): Promise<((req: Request) => Response | Promise<Response>) | null> {
+  if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return null;
+  const target = await resolveTunnelForward(request, env);
+  if (!target) return null;
+  target.forwardUrl.searchParams.set('ws', '1');
+  const headers = tunnelForwardHeaders(request);
+  // handleForwardUpgrade 用 Upgrade 头识别升级请求（与 CF 内部转发同语义）。
+  headers.set('upgrade', 'websocket');
+  headers.set('connection', 'Upgrade');
+  const forwardRequest = new Request(target.forwardUrl, { method: 'GET', headers });
+  return () => target.stub.fetch(forwardRequest);
 }
 
 /**

@@ -663,3 +663,242 @@ describe('HTTP 兜底（poll + respond，同一核验纪律）', () => {
     expect(revoked.status).toBe(403);
   });
 });
+
+// ---------------------------------------------------------------------------
+// WS 直通升级（#433：upgrade 请求走升级帧协商 + 双向 relay，poll 队列不承载 upgrade）
+// ---------------------------------------------------------------------------
+
+describe('WS 直通升级（#433）', () => {
+  /** 模块 dial-home 建连 + 拿 server 槽替身（既有面同款）。 */
+  async function dialIn(moduleId = 'hello', key = 'k') {
+    await doConnect(room, moduleId, keyHashOf(key));
+    return state.accepted[0] as FakeWebSocketStub;
+  }
+
+  /** 内部 /forward?ws=1 升级请求（WS 直通入口形状）。 */
+  function wsForward(target: string, headers: Record<string, string> = { upgrade: 'websocket' }) {
+    return room.fetch(
+      new Request(`https://tunnel.internal/forward?target=${encodeURIComponent(target)}&ws=1`, {
+        headers,
+      }),
+    );
+  }
+
+  /** 一轮完整协商：升级帧到模块 → 模块回 101 → 返回浏览器侧 server 槽 + 通道事实。
+   * 从基线之后找新的升级帧（同一连接可多轮协商，不能拿旧帧的 requestId 配对）。 */
+  async function negotiate(moduleSocket: FakeWebSocketStub, target = '/api/inbox/ws?token=t1') {
+    const baseline = sentFrames(moduleSocket).length;
+    const pending = wsForward(target, {
+      upgrade: 'websocket',
+      authorization: 'Bearer module-token',
+      cookie: COOKIE_HEADER,
+    });
+    await vi.waitFor(() => {
+      expect(sentFrames(moduleSocket).slice(baseline).some((f) => f.type === 'upgrade-request')).toBe(true);
+    });
+    const upgradeFrame = sentFrames(moduleSocket).slice(baseline).find((f) => f.type === 'upgrade-request')!;
+    await room.webSocketMessage(
+      moduleSocket as unknown as WebSocket,
+      JSON.stringify({
+        v: TUNNEL_PROTOCOL_VERSION,
+        type: 'upgrade-response',
+        requestId: upgradeFrame.requestId,
+        status: 101,
+        headers: {},
+      }),
+    );
+    const res = await pending;
+    const browserSlot = state.accepted.at(-1) as FakeWebSocketStub;
+    return { res, upgradeFrame, browserSlot };
+  }
+
+  it('在线：101 协商 → 双向数据帧（文本/二进制）→ 通道表登记 + attachment 可重建', async () => {
+    seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+    const moduleSocket = await dialIn();
+
+    const { res, upgradeFrame, browserSlot } = await negotiate(moduleSocket);
+    expect(res.status).toBe(101);
+    expect(browserSlot).not.toBe(moduleSocket);
+    // 头隔离同 HTTP 面：登录态不透传，模块 token 保留；query 原样。
+    const headers = upgradeFrame.headers as Record<string, string>;
+    expect(headers.authorization).toBe('Bearer module-token');
+    expect(headers.cookie).toBeUndefined();
+    expect(upgradeFrame).toMatchObject({
+      v: TUNNEL_PROTOCOL_VERSION,
+      type: 'upgrade-request',
+      path: '/api/inbox/ws',
+      query: 'token=t1',
+    });
+    // attachment 带 tunnelChannel 标记（hibernation 重建通道用），不进 dial-in 连接表。
+    const attach = browserSlot.deserializeAttachment() as {
+      tunnelChannel: true;
+      requestId: string;
+      moduleId: string;
+      keyHash: string;
+    };
+    expect(attach).toMatchObject({ tunnelChannel: true, moduleId: 'hello' });
+    expect(attach.requestId).toBe(upgradeFrame.requestId);
+
+    // 模块 → 浏览器：ws-message 帧解码回 server 槽（文本直出、二进制转 ArrayBuffer）。
+    await room.webSocketMessage(
+      moduleSocket as unknown as WebSocket,
+      JSON.stringify({
+        v: TUNNEL_PROTOCOL_VERSION,
+        type: 'ws-message',
+        requestId: attach.requestId,
+        body: Buffer.from('ready').toString('base64'),
+        binary: false,
+      }),
+    );
+    expect(browserSlot.sent).toContain('ready');
+    await room.webSocketMessage(
+      moduleSocket as unknown as WebSocket,
+      JSON.stringify({
+        v: TUNNEL_PROTOCOL_VERSION,
+        type: 'ws-message',
+        requestId: attach.requestId,
+        body: Buffer.from([1, 2, 3]).toString('base64'),
+        binary: true,
+      }),
+    );
+    const binarySent = browserSlot.sent.at(-1) as unknown as ArrayBuffer;
+    expect(new Uint8Array(binarySent)).toEqual(new Uint8Array([1, 2, 3]));
+
+    // 浏览器 → 模块：原始 WS 数据转 ws-message 帧（文本/二进制各一）。
+    await room.webSocketMessage(browserSlot as unknown as WebSocket, 'hello module');
+    const textFrame = sentFrames(moduleSocket)
+      .filter((f) => f.type === 'ws-message' && f.requestId === attach.requestId)
+      .at(-1)!;
+    expect(textFrame.binary).toBe(false);
+    expect(Buffer.from(textFrame.body as string, 'base64').toString('utf8')).toBe('hello module');
+    await room.webSocketMessage(browserSlot as unknown as WebSocket, new Uint8Array([9, 9]).buffer as ArrayBuffer);
+    const binaryFrame = sentFrames(moduleSocket)
+      .filter((f) => f.type === 'ws-message' && f.requestId === attach.requestId)
+      .at(-1)!;
+    expect(binaryFrame.binary).toBe(true);
+    expect(Buffer.from(binaryFrame.body as string, 'base64')).toEqual(Buffer.from([9, 9]));
+  });
+
+  it('通道槽 attachment 惰性重挂（hibernation 唤醒语义）：内存表清空后按 moduleId 重找活连接', async () => {
+    seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+    const moduleSocket = await dialIn();
+    const { browserSlot } = await negotiate(moduleSocket);
+    const attach = browserSlot.deserializeAttachment() as { requestId: string };
+
+    // 模拟 hibernation：只留 attachment，内存通道表失忆；下一条消息按标记重挂并转发。
+    const revived = new TunnelRoom(state as unknown as DurableObjectState, { CORE_DB: db.d1 });
+    await revived.webSocketMessage(browserSlot as unknown as WebSocket, 'after wake');
+    const relayed = sentFrames(moduleSocket)
+      .filter((f) => f.type === 'ws-message' && f.requestId === attach.requestId)
+      .at(-1)!;
+    expect(Buffer.from(relayed.body as string, 'base64').toString('utf8')).toBe('after wake');
+  });
+
+  it('浏览器槽断开 → 模块收 ws-close 帧；模块槽断开 → 浏览器槽关 1011', async () => {
+    seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+    const moduleSocket = await dialIn();
+    const { upgradeFrame, browserSlot } = await negotiate(moduleSocket);
+
+    room.webSocketClose(browserSlot as unknown as WebSocket);
+    const closeFrame = sentFrames(moduleSocket).find((f) => f.type === 'ws-close')!;
+    expect(closeFrame.requestId).toBe(upgradeFrame.requestId);
+
+    // 再开一条通道，验模块方向断开的收摊。
+    const second = await negotiate(moduleSocket, '/api/inbox/ws?token=t2');
+    room.webSocketClose(moduleSocket as unknown as WebSocket);
+    expect(lastClose(second.browserSlot)).toMatchObject({ code: 1011, reason: 'module tunnel closed' });
+  });
+
+  it('模块主动收摊：ws-close 帧 → 浏览器槽关（code/reason 透传）', async () => {
+    seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+    const moduleSocket = await dialIn();
+    const { upgradeFrame, browserSlot } = await negotiate(moduleSocket);
+
+    await room.webSocketMessage(
+      moduleSocket as unknown as WebSocket,
+      JSON.stringify({
+        v: TUNNEL_PROTOCOL_VERSION,
+        type: 'ws-close',
+        requestId: upgradeFrame.requestId,
+        code: 1000,
+        reason: 'bye',
+      }),
+    );
+    expect(lastClose(browserSlot)).toMatchObject({ code: 1000, reason: 'bye' });
+  });
+
+  it('poll-only（无 WS 连接）：503 人话，不进 poll 队列', async () => {
+    seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+    const res = await wsForward('/api/inbox/ws');
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: string; message: string };
+    expect(body.error).toBe('tunnel_unavailable');
+    expect(body.message).toContain('WebSocket');
+    // 没有投递任何帧（poll 队列也空）。
+    expect(room.pendingSize()).toBe(0);
+  });
+
+  it('模块拒接（DO 返回非 101）：response 帧按 HTTP 语义回浏览器', async () => {
+    seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+    const moduleSocket = await dialIn();
+
+    const pending = wsForward('/api/inbox/ws');
+    await vi.waitFor(() => {
+      expect(sentFrames(moduleSocket).some((f) => f.type === 'upgrade-request')).toBe(true);
+    });
+    const upgradeFrame = sentFrames(moduleSocket).find((f) => f.type === 'upgrade-request')!;
+    await room.webSocketMessage(
+      moduleSocket as unknown as WebSocket,
+      JSON.stringify({
+        v: TUNNEL_PROTOCOL_VERSION,
+        type: 'response',
+        requestId: upgradeFrame.requestId,
+        status: 401,
+        headers: { 'content-type': 'text/plain' },
+        body: Buffer.from('Unauthorized').toString('base64'),
+      }),
+    );
+    const res = await pending;
+    expect(res.status).toBe(401);
+    expect(await res.text()).toBe('Unauthorized');
+  });
+
+  it('模块无应答：超时 504（fake timers，不真等 15s）', async () => {
+    vi.useFakeTimers();
+    try {
+      seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+      const moduleSocket = await dialIn();
+      const pending = wsForward('/api/inbox/ws');
+      await vi.advanceTimersByTimeAsync(15_000);
+      const res = await pending;
+      expect(res.status).toBe(504);
+      expect(sentFrames(moduleSocket).some((f) => f.type === 'upgrade-request')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ws=1 但非 upgrade 请求：400，不触模块', async () => {
+    seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+    const moduleSocket = await dialIn();
+    const res = await room.fetch(
+      new Request(`https://tunnel.internal/forward?target=${encodeURIComponent('/x')}&ws=1`),
+    );
+    expect(res.status).toBe(400);
+    // dial-in 的 ready 帧之外零新增（升级请求没投给模块）。
+    expect(sentFrames(moduleSocket).some((f) => f.type === 'upgrade-request')).toBe(false);
+  });
+
+  it('通道数据帧按纪律重验：升级后吊销凭据 → 通道关 1008 + 模块连接关 1008', async () => {
+    seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+    const moduleSocket = await dialIn();
+    const { browserSlot } = await negotiate(moduleSocket);
+
+    db.run('UPDATE module_registry SET credential_hash = NULL WHERE id = ?', 'hello');
+
+    // 浏览器方向的数据帧：relay 前重验失败 → 通道关（模块连接由 closeSocket 一并关）。
+    await room.webSocketMessage(browserSlot as unknown as WebSocket, 'still here?');
+    expect(lastClose(browserSlot)).toMatchObject({ code: 1008, reason: 'credential revoked' });
+    expect(lastClose(moduleSocket)).toMatchObject({ code: 1008, reason: 'credential revoked' });
+  });
+});

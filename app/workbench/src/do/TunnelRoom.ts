@@ -56,7 +56,50 @@ export interface TunnelResponseFrame {
   body: string | null;
 }
 
-export type TunnelFrame = TunnelRequestFrame | TunnelResponseFrame;
+/** 隧道升级请求帧（壳 → 模块，#433 WS 直通）：无体，101 后数据走 ws-message 帧。 */
+export interface TunnelUpgradeRequestFrame {
+  v: 1;
+  type: 'upgrade-request';
+  requestId: string;
+  path: string;
+  query: string;
+  headers: Record<string, string>;
+}
+
+/** 隧道升级结果帧（模块 → 壳）：status 101 = 握手成立；非 101 = 模块拒接。 */
+export interface TunnelUpgradeResponseFrame {
+  v: 1;
+  type: 'upgrade-response';
+  requestId: string;
+  status: number;
+  headers: Record<string, string>;
+}
+
+/** WS 双向数据帧（#433）：body 一律 base64；binary=false 时为 utf8 文本。 */
+export interface TunnelWsMessageFrame {
+  v: 1;
+  type: 'ws-message';
+  requestId: string;
+  body: string;
+  binary: boolean;
+}
+
+/** 通道关闭帧（#433）：任一侧断开时通知对端跟随收摊。 */
+export interface TunnelWsCloseFrame {
+  v: 1;
+  type: 'ws-close';
+  requestId: string;
+  code?: number;
+  reason?: string;
+}
+
+export type TunnelFrame =
+  | TunnelRequestFrame
+  | TunnelResponseFrame
+  | TunnelUpgradeRequestFrame
+  | TunnelUpgradeResponseFrame
+  | TunnelWsMessageFrame
+  | TunnelWsCloseFrame;
 
 /** DO 环境绑定（只读；核验走 CORE_DB 定向读，隧道面不写库）。 */
 export interface TunnelEnv {
@@ -113,13 +156,33 @@ const MAX_POLL_WAIT_MS = 25_000;
 const MAX_FRAME_BODY_BYTES = 1_500_000;
 /** 一房最大并发转发（连接池语义未定的过渡上限，防单房打爆）。 */
 const MAX_PENDING = 32;
+/** 一房最大并发升级通道（#433）：通道不占 pending（常驻），单独设限防打爆。 */
+const MAX_CHANNELS = 256;
 /** 单次 poll 摘取的帧数上限（模块侧按批处理，多帧再来一轮）。 */
 const MAX_POLL_BATCH = 16;
 
+/** 升级通道的 attachment 形状（#433）：serializeAttachment 可序列化；tunnelChannel 标记
+ * 把它与 dial-in 连接的 attachment 区分开（构造函数重挂时判这个标记）。 */
+export interface TunnelChannelAttachment {
+  tunnelChannel: true;
+  requestId: string;
+  moduleId: string;
+  keyHash: string;
+}
+
+/** 升级通道在内存表的登记项：server 槽（浏览器侧 pair 槽）→ 绑定的模块连接。 */
+interface TunnelChannel {
+  requestId: string;
+  moduleId: string;
+  keyHash: string;
+  /** 模块 dial-home 连接（升级帧发到哪条、后续数据帧就归哪条）。 */
+  socket: WebSocket;
+}
+
 /** 附着在挂起转发上的状态：resolve + 超时计时器 + 轮询投递标记。 */
 interface PendingEntry {
-  frame: TunnelRequestFrame;
-  resolve: (frame: TunnelResponseFrame) => void;
+  frame: TunnelRequestFrame | TunnelUpgradeRequestFrame;
+  resolve: (frame: TunnelResponseFrame | TunnelUpgradeResponseFrame, socket?: WebSocket) => void;
   reject: (reason: unknown) => void;
   timer: ReturnType<typeof setTimeout>;
   /** false = 还在等投递（WS/poll）；true = 已交到模块手里，只等 response/respond。 */
@@ -139,6 +202,10 @@ export class TunnelRoom {
   private settled: Set<string>;
   /** 长轮询等待者（有帧可摘时唤醒）。 */
   private pollWaiters: Array<{ resolve: () => void; timer: ReturnType<typeof setTimeout> }>;
+  /** 升级通道（#433）：浏览器侧 server 槽 → 通道事实（含绑定的模块连接）。 */
+  private channels: Map<WebSocket, TunnelChannel>;
+  /** requestId → 浏览器侧 server 槽（模块方向的 ws-message/ws-close 帧反查用）。 */
+  private channelsByRequestId: Map<string, WebSocket>;
 
   constructor(state: DurableObjectState, env: TunnelEnv) {
     this.state = state;
@@ -147,11 +214,15 @@ export class TunnelRoom {
     this.pending = new Map();
     this.settled = new Set();
     this.pollWaiters = [];
+    this.channels = new Map();
+    this.channelsByRequestId = new Map();
 
     // hibernation 唤醒：accept 过的 socket 重新挂回内存表（attachment 是建连时的核验事实）。
+    // 升级通道槽的 attachment 带 tunnelChannel 标记，不进 connections（通道表按需惰性重挂，
+    // 见 channelFor：模块连接可能已重连成新 socket，不能拿旧引用）。
     for (const socket of this.state.getWebSockets()) {
-      const meta = socket.deserializeAttachment() as TunnelAttachment | null;
-      if (meta?.moduleId && meta.keyHash) {
+      const meta = socket.deserializeAttachment() as TunnelAttachment | TunnelChannelAttachment | null;
+      if (meta && !('tunnelChannel' in meta) && meta.moduleId && meta.keyHash) {
         this.connections.set(socket, meta);
       }
     }
@@ -208,6 +279,11 @@ export class TunnelRoom {
     const target = url.searchParams.get('target') ?? '';
     const targetUrl = new URL(target, TUNNEL_INTERNAL_ORIGIN);
 
+    // WS 直通（#433）：upgrade 请求走升级帧协商，不进 HTTP 帧队列（poll 队列不承载 upgrade）。
+    if (url.searchParams.get('ws') === '1') {
+      return this.handleForwardUpgrade(request, url, targetUrl);
+    }
+
     // 每次转发前重验已建连凭据（#349 定案）：吊销立刻生效，不等模块自己回 response。
     // 失败连接先关 1008 并移出本次投递名单，用户请求（含任何剩余头）不发给它。
     const live = await this.revalidatedConnections();
@@ -233,13 +309,7 @@ export class TunnelRoom {
       body = raw.byteLength > 0 ? arrayBufferToBase64(raw) : null;
     }
 
-    const headers: Record<string, string> = {};
-    request.headers.forEach((value, key) => {
-      // 壳内代理面逐跳头不透传（RFC 7230；host/content-length 由模块侧按帧重建）。
-      const lower = key.toLowerCase();
-      if (HOP_BY_HOP.has(lower) || TUNNEL_STRIPPED_REQUEST_HEADERS.has(lower)) return;
-      headers[key] = value;
-    });
+    const headers = this.forwardHeaders(request);
 
     const frame: TunnelRequestFrame = {
       v: TUNNEL_PROTOCOL_VERSION,
@@ -258,7 +328,146 @@ export class TunnelRoom {
         ? tunnelDown(targetUrl, 503, 'connect 模块未在时限内应答（poll 兜底窗口内无模块来取）')
         : tunnelDown(targetUrl, 504, 'connect 模块未在时限内响应（隧道可能已断开）');
     }
+    if (responseFrame.type !== 'response') {
+      // 模块只会对 request 帧回 response；防御未知帧型（升级帧不会配到 HTTP 转发上）。
+      return tunnelDown(targetUrl, 502, 'connect 模块回了不支持的隧道帧');
+    }
     return this.responseFromFrame(responseFrame);
+  }
+
+  /** 转发头收集（handleForward 与升级分支共用）：逐跳头与同域隔离头都不进帧。 */
+  private forwardHeaders(request: Request): Record<string, string> {
+    const headers: Record<string, string> = {};
+    request.headers.forEach((value, key) => {
+      // 壳内代理面逐跳头不透传（RFC 7230；host/content-length 由模块侧按帧重建）。
+      const lower = key.toLowerCase();
+      if (HOP_BY_HOP.has(lower) || TUNNEL_STRIPPED_REQUEST_HEADERS.has(lower)) return;
+      headers[key] = value;
+    });
+    return headers;
+  }
+
+  /**
+   * WS 直通升级分支（#433）：升级帧广播给活连接取最先应答的模块，101 后建 pair 把
+   * server 槽登记成通道（node 形态由 tunnel-runtime handleUpgrade 接上真 socket，
+   * CF 形态由平台绑）。浏览器侧数据经通道转 ws-message 帧，模块侧回帧送回 server 槽。
+   * 无 WS 连接（poll-only）即 503：poll 队列不承载 upgrade，不存在「降级轮询」。
+   */
+  private async handleForwardUpgrade(request: Request, url: URL, targetUrl: URL): Promise<Response> {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return Response.json({ error: 'expected websocket upgrade' }, { status: 400 });
+    }
+    const live = await this.revalidatedConnections();
+    if (live.length === 0) {
+      return tunnelDown(
+        targetUrl,
+        503,
+        'connect 模块实时通道不可用：WS 隧道未建立（poll-only 模块不支持 WebSocket 直通）',
+      );
+    }
+    if (this.channels.size >= MAX_CHANNELS) {
+      return tunnelDown(targetUrl, 503, '隧道实时通道已达上限，请稍后重试');
+    }
+
+    const frame: TunnelUpgradeRequestFrame = {
+      v: TUNNEL_PROTOCOL_VERSION,
+      type: 'upgrade-request',
+      requestId: newTunnelRequestId(),
+      path: targetUrl.pathname,
+      query: targetUrl.search.replace(/^\?/, ''),
+      headers: this.forwardHeaders(request),
+    };
+
+    const answer = await this.dispatchUpgrade(frame, live);
+    if (!answer) {
+      return tunnelDown(targetUrl, 504, 'connect 模块未在时限内完成 WebSocket 升级（隧道可能已断开）');
+    }
+    if (answer.frame.type === 'response') {
+      // 模块明确拒接（DO 返回非 101，如 401/426）：按 HTTP 语义回给浏览器。
+      return this.responseFromFrame(answer.frame);
+    }
+    if (answer.frame.status !== 101) {
+      return tunnelDown(targetUrl, 502, 'connect 模块拒绝 WebSocket 升级');
+    }
+
+    // 101：pair 同 handleConnect（[0]=client 回给壳外层 upgrade，[1]=server 登记通道）。
+    // node 形态：NodeWebSocketPair 从 upgrade 上下文取槽，tunnel-runtime 拿 pending.socket
+    // 接上真浏览器连接——与 dial-in 同一条接线；CF 形态：平台原生 pair + 绑定。
+    const pair = new WebSocketPair() as unknown as { 0: WebSocket; 1: WebSocket };
+    const client = pair[0];
+    const server = pair[1];
+    this.state.acceptWebSocket(server);
+    const channel: TunnelChannel = {
+      requestId: frame.requestId,
+      moduleId: answer.meta.moduleId,
+      keyHash: answer.meta.keyHash,
+      socket: answer.socket,
+    };
+    server.serializeAttachment({
+      tunnelChannel: true,
+      requestId: channel.requestId,
+      moduleId: channel.moduleId,
+      keyHash: channel.keyHash,
+    } satisfies TunnelChannelAttachment);
+    this.channels.set(server, channel);
+    this.channelsByRequestId.set(channel.requestId, server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /**
+   * 升级帧广播：同 deliverToSockets 的广播取首答语义，但把应答的 socket 一并交回
+   * （通道数据帧必须归到应答那条连接，不能广播给别的重连竞态连接）。
+   */
+  private dispatchUpgrade(
+    frame: TunnelUpgradeRequestFrame,
+    live: Array<[WebSocket, TunnelAttachment]>,
+  ): Promise<{ frame: TunnelUpgradeResponseFrame | TunnelResponseFrame; socket: WebSocket; meta: TunnelAttachment } | null> {
+    const timeoutToken = Symbol('upgrade-timeout');
+    return new Promise<{
+      frame: TunnelUpgradeResponseFrame | TunnelResponseFrame;
+      socket: WebSocket;
+      meta: TunnelAttachment;
+    }>((resolve, reject) => {
+      const sockets = new Set<WebSocket>();
+      const timer = setTimeout(() => {
+        this.clearPending(frame.requestId);
+        reject(timeoutToken);
+      }, FORWARD_TIMEOUT_MS);
+      this.pending.set(frame.requestId, {
+        frame,
+        resolve: (answerFrame, answerSocket) => {
+          // 应答的连接就是通道归属；不在 live 名单（重连竞态窗口）时按第一条活连接兜底。
+          const bound = live.find(([socket]) => socket === answerSocket);
+          if (bound) {
+            resolve({ frame: answerFrame, socket: bound[0], meta: bound[1] });
+            return;
+          }
+          const fallback = live[0];
+          if (!fallback) {
+            reject(new Error('no live connection'));
+            return;
+          }
+          resolve({ frame: answerFrame, socket: fallback[0], meta: fallback[1] });
+        },
+        reject,
+        timer,
+        delivered: true,
+        sockets,
+      });
+      for (const [socket, meta] of live) {
+        if (!this.connections.has(socket)) continue;
+        try {
+          socket.send(JSON.stringify({ ...frame, moduleId: meta.moduleId }));
+          sockets.add(socket);
+        } catch {
+          // 单条发不出去就跳过，还有别的连接可以答。
+        }
+      }
+      if (sockets.size === 0) {
+        this.clearPending(frame.requestId);
+        reject(new Error('send failed'));
+      }
+    }).catch(() => null);
   }
 
   /**
@@ -293,7 +502,7 @@ export class TunnelRoom {
   private dispatch(
     frame: TunnelRequestFrame,
     live: Array<[WebSocket, TunnelAttachment]>,
-  ): Promise<TunnelResponseFrame | null> {
+  ): Promise<TunnelResponseFrame | TunnelUpgradeResponseFrame | null> {
     const timeoutToken = Symbol('forward-timeout');
     const attempt =
       live.length > 0
@@ -311,8 +520,8 @@ export class TunnelRoom {
     live: Array<[WebSocket, TunnelAttachment]>,
     frame: TunnelRequestFrame,
     timeoutToken: symbol,
-  ): Promise<TunnelResponseFrame> {
-    return new Promise<TunnelResponseFrame>((resolve, reject) => {
+  ): Promise<TunnelResponseFrame | TunnelUpgradeResponseFrame> {
+    return new Promise<TunnelResponseFrame | TunnelUpgradeResponseFrame>((resolve, reject) => {
       const sockets = new Set<WebSocket>();
       const timer = setTimeout(() => {
         this.clearPending(frame.requestId);
@@ -336,8 +545,11 @@ export class TunnelRoom {
   }
 
   /** 队列投递（模块走 HTTP 兜底）：帧进队列等 poll 摘取，respond 回答后 resolve。 */
-  private deliverOverQueue(frame: TunnelRequestFrame, timeoutToken: symbol): Promise<TunnelResponseFrame> {
-    return new Promise<TunnelResponseFrame>((resolve, reject) => {
+  private deliverOverQueue(
+    frame: TunnelRequestFrame,
+    timeoutToken: symbol,
+  ): Promise<TunnelResponseFrame | TunnelUpgradeResponseFrame> {
+    return new Promise<TunnelResponseFrame | TunnelUpgradeResponseFrame>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(frame.requestId);
         reject(timeoutToken);
@@ -427,6 +639,8 @@ export class TunnelRoom {
     const out: Array<TunnelRequestFrame & { moduleId: string }> = [];
     for (const entry of this.pending.values()) {
       if (entry.delivered) continue;
+      // 升级帧不进队列（handleForwardUpgrade 无 WS 连接直接 503，不投递）。
+      if (entry.frame.type !== 'request') continue;
       entry.delivered = true;
       // 帧内带 moduleId（模块侧自校验），队列按房（DO 一房一模块）天然隔离，双保险。
       out.push({ ...entry.frame, moduleId });
@@ -459,6 +673,12 @@ export class TunnelRoom {
 
   /** 模块 → 壳方向：响应帧配对 resolve；请求帧本期不用（壳→模块单程数据面）。 */
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer | Uint8Array): Promise<void> {
+    // 升级通道槽（#433）：message 是浏览器原始 WS 数据，不是隧道协议帧，直接转帧下行。
+    const channel = this.channelFor(ws);
+    if (channel) {
+      await this.relayToModule(ws, channel, message);
+      return;
+    }
     const meta = this.connections.get(ws);
     if (!meta) {
       // 无绑定的 socket（构造函数重挂失败/外来 socket）：立即按策略违规关（1008）。
@@ -485,14 +705,67 @@ export class TunnelRoom {
     }
     if (frame.type === 'pong') return;
 
-    if (frame.type === 'response') {
+    if (frame.type === 'ws-message') {
+      // 模块 → 浏览器方向的通道数据帧（#433）：按 requestId 反查 server 槽送回。
+      const requestId = typeof frame.requestId === 'string' ? frame.requestId : '';
+      const body = typeof frame.body === 'string' ? frame.body : '';
+      if (!requestId || body.length > MAX_FRAME_BODY_BYTES) {
+        // 未知 requestId 走通道反查为准；超限/缺 id 按坏帧关（防伪造帧打爆内存）。
+        this.closeSocket(ws, 1008, 'malformed ws-message frame');
+        return;
+      }
+      const server = this.channelsByRequestId.get(requestId);
+      if (!server) return; // 通道已收摊：迟到帧丢弃（不关连接，模块可能只是慢半拍）。
+      // #51 按帧重验：数据帧也按纪律重验凭据，吊销立即断通道。
+      const gate = await verifyConnectCredential(this.env.CORE_DB, meta.moduleId, meta.keyHash);
+      if (!gate.ok) {
+        this.closeChannel(server, 1008, 'credential revoked');
+        this.closeSocket(ws, 1008, 'credential revoked');
+        return;
+      }
+      try {
+        server.send(
+          frame.binary === true
+            ? base64ToArrayBuffer(body)
+            : new TextDecoder().decode(base64ToArrayBuffer(body)),
+        );
+      } catch {
+        // server 槽已死：通道收摊（webSocketClose 会再通知模块一次，幂等）。
+        this.closeChannel(server, 1011, 'channel relay failed');
+      }
+      return;
+    }
+
+    if (frame.type === 'ws-close') {
+      // 模块侧主动收摊通道（#433）：关浏览器侧 server 槽，通道表清理。
+      const requestId = typeof frame.requestId === 'string' ? frame.requestId : '';
+      if (!requestId) {
+        this.closeSocket(ws, 1008, 'malformed ws-close frame');
+        return;
+      }
+      const server = this.channelsByRequestId.get(requestId);
+      if (!server) return;
+      const code = typeof frame.code === 'number' ? frame.code : 1000;
+      const reason = typeof frame.reason === 'string' ? frame.reason : '';
+      this.closeChannel(server, code, reason);
+      return;
+    }
+
+    if (frame.type === 'response' || frame.type === 'upgrade-response') {
       // 响应帧形状校验：requestId 必须是字符串、status 必须是合法 HTTP 状态码段
       // （Response 构造器拒绝超段状态码，不校验会被伪造帧炸掉 DO）。
       const requestId = typeof frame.requestId === 'string' ? frame.requestId : '';
       const rawStatus = frame.status;
       const statusOk =
         typeof rawStatus === 'number' && Number.isInteger(rawStatus) && rawStatus >= 200 && rawStatus <= 599;
-      if (!requestId || !statusOk) {
+      if (frame.type === 'upgrade-response') {
+        // 升级结果帧的合法段是 101（成功）或模块 handler 异常的 500（见 sdk host）；
+        // 其余状态不出现（拒接走普通 response 帧）。
+        if (!requestId || rawStatus !== 101) {
+          this.closeSocket(ws, 1008, 'malformed upgrade-response frame');
+          return;
+        }
+      } else if (!requestId || !statusOk) {
         this.closeSocket(ws, 1008, 'malformed response frame');
         return;
       }
@@ -517,14 +790,30 @@ export class TunnelRoom {
         return;
       }
       this.clearPending(requestId);
-      entry.resolve({
-        v: TUNNEL_PROTOCOL_VERSION,
-        type: 'response',
-        requestId,
-        status: rawStatus as number,
-        headers: isHeaderMap(frame.headers),
-        body: typeof frame.body === 'string' ? frame.body : null,
-      });
+      if (frame.type === 'upgrade-response') {
+        entry.resolve(
+          {
+            v: TUNNEL_PROTOCOL_VERSION,
+            type: 'upgrade-response',
+            requestId,
+            status: 101,
+            headers: isHeaderMap(frame.headers),
+          },
+          ws,
+        );
+        return;
+      }
+      entry.resolve(
+        {
+          v: TUNNEL_PROTOCOL_VERSION,
+          type: 'response',
+          requestId,
+          status: rawStatus as number,
+          headers: isHeaderMap(frame.headers),
+          body: typeof frame.body === 'string' ? frame.body : null,
+        },
+        ws,
+      );
       return;
     }
 
@@ -538,19 +827,146 @@ export class TunnelRoom {
    * （1018/1008 语义由 routes/connect.ts 拒绝码承载，测试锁定）。
    */
   webSocketClose(ws: WebSocket): void {
+    // 浏览器侧通道槽断开（#433）：通知模块收摊，通道表清掉，不走 dial-in 逻辑。
+    const channel = this.channels.get(ws);
+    if (channel) {
+      this.channels.delete(ws);
+      this.channelsByRequestId.delete(channel.requestId);
+      try {
+        channel.socket.send(
+          JSON.stringify({
+            v: TUNNEL_PROTOCOL_VERSION,
+            type: 'ws-close',
+            requestId: channel.requestId,
+            code: 1000,
+            reason: 'browser closed',
+          } satisfies TunnelWsCloseFrame),
+        );
+      } catch {
+        // 模块连接已死：模块侧 close 钩子会自行收摊。
+      }
+      return;
+    }
     this.connections.delete(ws);
+    // 模块 dial-home 断了：绑这条连接的通道全部收摊（server 槽关 1011，浏览器侧自然断）。
+    this.closeChannelsOnSocket(ws);
     this.rejectInFlight(ws, new Error('tunnel socket closed'));
   }
 
   /** 平台异常断开（error handler 必须有，否则 DO 抛未捕获）；语义同 close。 */
   webSocketError(ws: WebSocket): void {
+    const channel = this.channels.get(ws);
+    if (channel) {
+      this.channels.delete(ws);
+      this.channelsByRequestId.delete(channel.requestId);
+      return;
+    }
     this.connections.delete(ws);
+    this.closeChannelsOnSocket(ws);
     this.rejectInFlight(ws, new Error('tunnel socket error'));
+  }
+
+  /**
+   * 通道表反查（#433）：常驻路径；不在表时从 attachment 惰性重挂（hibernation 唤醒后
+   * 模块连接可能已重连成新 socket，不能拿旧引用——按 moduleId 找一条活连接）。
+   * 模块整体离线时返回 null（通道暂时哑，模块回来后重挂）。
+   */
+  private channelFor(ws: WebSocket): TunnelChannel | null {
+    const existing = this.channels.get(ws);
+    if (existing) return existing;
+    const meta = ws.deserializeAttachment() as TunnelChannelAttachment | TunnelAttachment | null;
+    if (!meta || !('tunnelChannel' in meta)) return null;
+    let socket: WebSocket | null = null;
+    for (const [candidate, connMeta] of this.connections) {
+      if (connMeta.moduleId === meta.moduleId) {
+        socket = candidate;
+        break;
+      }
+    }
+    if (!socket) return null;
+    const channel: TunnelChannel = {
+      requestId: meta.requestId,
+      moduleId: meta.moduleId,
+      keyHash: meta.keyHash,
+      socket,
+    };
+    this.channels.set(ws, channel);
+    this.channelsByRequestId.set(channel.requestId, ws);
+    return channel;
+  }
+
+  /** 浏览器 → 模块方向的数据帧转发（#433）：按帧重验凭据，吊销立即断通道。 */
+  private async relayToModule(
+    ws: WebSocket,
+    channel: TunnelChannel,
+    message: string | ArrayBuffer | Uint8Array,
+  ): Promise<void> {
+    const gate = await verifyConnectCredential(this.env.CORE_DB, channel.moduleId, channel.keyHash);
+    if (!gate.ok) {
+      // 吊销收摊：先关通道（浏览器侧 1008 人话），再关模块连接（同 dial-in 纪律：
+      // 重连必经 upgrade 重核哈希，closeSocket 会顺带收掉绑这条连接的其余通道）。
+      this.closeChannel(ws, 1008, 'credential revoked');
+      this.closeSocket(channel.socket, 1008, 'credential revoked');
+      return;
+    }
+    const payload =
+      typeof message === 'string'
+        ? { body: arrayBufferToBase64(new TextEncoder().encode(message).buffer as ArrayBuffer), binary: false }
+        : { body: arrayBufferToBase64(message instanceof Uint8Array ? (message.buffer as ArrayBuffer) : message), binary: true };
+    if (payload.body.length > MAX_FRAME_BODY_BYTES) {
+      this.closeChannel(ws, 1009, 'message too big');
+      return;
+    }
+    try {
+      channel.socket.send(
+        JSON.stringify({
+          v: TUNNEL_PROTOCOL_VERSION,
+          type: 'ws-message',
+          requestId: channel.requestId,
+          ...payload,
+        } satisfies TunnelWsMessageFrame),
+      );
+    } catch {
+      // 模块连接已死：通道收摊（模块侧 close 钩子也会扫一遍，幂等）。
+      this.closeChannel(ws, 1011, 'tunnel relay failed');
+    }
+  }
+
+  /** 关单个通道：清表 + 关 server 槽（幂等；已死 socket 忽略）。 */
+  private closeChannel(ws: WebSocket, code: number, reason: string): void {
+    const channel = this.channels.get(ws);
+    if (!channel) return;
+    this.channels.delete(ws);
+    this.channelsByRequestId.delete(channel.requestId);
+    try {
+      ws.close(code, reason);
+    } catch {
+      // 已死的 socket 关不上，忽略。
+    }
+  }
+
+  /** 某条模块连接断开时收摊绑它的全部通道（#433）。 */
+  private closeChannelsOnSocket(moduleSocket: WebSocket): void {
+    for (const [server, channel] of [...this.channels]) {
+      if (channel.socket !== moduleSocket) continue;
+      this.channels.delete(server);
+      this.channelsByRequestId.delete(channel.requestId);
+      try {
+        server.close(1011, 'module tunnel closed');
+      } catch {
+        // 同上。
+      }
+    }
   }
 
   /** 在线表读数（测试连接消费；在线 = 存活 WS 会话 > 0）。 */
   connectionsSize(): number {
     return this.connections.size;
+  }
+
+  /** 在途转发读数（测试消费：验证升级请求不落 poll 队列）。 */
+  pendingSize(): number {
+    return this.pending.size;
   }
 
   /**
@@ -586,6 +1002,8 @@ export class TunnelRoom {
   /** 按策略违规关（1008 policy violation）：清内存表 + 关 socket（已死则忽略）。 */
   private closeSocket(socket: WebSocket, code: number, reason: string): void {
     this.connections.delete(socket);
+    // 若这是模块 dial-home 连接，绑它的通道一并收摊（#433）；浏览器槽无通道表项则空转。
+    this.closeChannelsOnSocket(socket);
     try {
       socket.close(code, reason);
     } catch {
@@ -607,7 +1025,7 @@ export class TunnelRoom {
 }
 
 /** 隧道不可用/上游异常的统一 JSON 错误面（人话，§6.5 API JSON 口径）。 */
-function tunnelDown(url: URL, status: 503 | 504 | 413, message: string): Response {
+function tunnelDown(url: URL, status: 502 | 503 | 504 | 413, message: string): Response {
   return Response.json(
     { error: 'tunnel_unavailable', status, message, path: url.pathname },
     { status },

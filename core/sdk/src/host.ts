@@ -47,6 +47,7 @@ import {
   type AlarmStore,
   type DurableObjectBindings,
   type DurableObjectRuntime,
+  type VirtualChannelHandle,
 } from './do-runtime.js';
 
 // DO 替身的公开面（模块作者在 node 入口声明 durableObjects 时需要这些类型；
@@ -118,6 +119,43 @@ export interface TunnelResponseFrame {
   status: number;
   headers: Record<string, string>;
   body: string | null;
+}
+
+/** 入站升级请求帧（core → 模块，#433 WS 直通）：无体，101 协商后的数据走 ws-message 帧。 */
+export interface TunnelUpgradeRequestFrame {
+  v: 1;
+  type: 'upgrade-request';
+  requestId: string;
+  path: string;
+  query: string;
+  headers: Record<string, string>;
+}
+
+/** 出站升级结果帧（模块 → core）：status 101 = 握手成立，其余 = 模块拒接（转普通响应语义）。 */
+export interface TunnelUpgradeResponseFrame {
+  v: 1;
+  type: 'upgrade-response';
+  requestId: string;
+  status: number;
+  headers: Record<string, string>;
+}
+
+/** WS 双向数据帧：body 一律 base64；binary=false 时模块侧解码为 utf8 文本。 */
+export interface TunnelWsMessageFrame {
+  v: 1;
+  type: 'ws-message';
+  requestId: string;
+  body: string;
+  binary: boolean;
+}
+
+/** 通道关闭帧：模块或浏览器任一侧断开时对端跟随。 */
+export interface TunnelWsCloseFrame {
+  v: 1;
+  type: 'ws-close';
+  requestId: string;
+  code?: number;
+  reason?: string;
 }
 
 /** 反连客户端对底层 WS 的最小要求（node 原生 WebSocket 即满足；测试可注入替身）。 */
@@ -496,14 +534,138 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
     });
   }
 
-  async function handleFrame(socketLike: WebSocketLike, raw: string): Promise<void> {
-    let frame: TunnelRequestFrame;
+  /** 升级通道表（#433）：requestId → 虚拟桥把手；隧道断开时逐个收摊。 */
+  const channels = new Map<string, VirtualChannelHandle>();
+
+  /** 隧道断开收摊：所有虚拟通道按对端关闭语义通知 DO，不留悬挂通道。 */
+  function closeAllChannels(): void {
+    for (const [requestId, channel] of channels) {
+      channels.delete(requestId);
+      try {
+        channel.deliverClose(1001, 'tunnel closed', false);
+      } catch {
+        // DO 侧收摊失败不阻塞其余通道
+      }
+    }
+  }
+
+  /** 升级请求帧 → 虚拟桥：DO 内部照常 pair + accept + 101，数据面由帧搬运。 */
+  async function handleUpgradeFrame(socketLike: WebSocketLike, frame: TunnelUpgradeRequestFrame): Promise<void> {
+    // DO 侧用 Upgrade 头识别 WS 请求（同 CF 语义），帧里不携带时补上；
+    // undici 构造 Request 不会剥这个头（壳侧 dial-in 同样构造可用）。
+    const headers = new Headers(frame.headers ?? {});
+    if (!headers.has('upgrade')) headers.set('upgrade', 'websocket');
+    if (!headers.has('connection')) headers.set('connection', 'Upgrade');
+    const query = frame.query ? `?${frame.query}` : '';
+    const request = new Request(`https://module.internal${frame.path || '/'}${query}`, {
+      method: 'GET',
+      headers,
+    });
+    let result: { response: Response; channel?: VirtualChannelHandle };
     try {
-      frame = JSON.parse(raw) as TunnelRequestFrame;
+      result = await doRuntime.handleVirtualUpgrade(request, callHandler);
+    } catch {
+      try {
+        socketLike.send(
+          JSON.stringify({
+            v: 1,
+            type: 'upgrade-response',
+            requestId: frame.requestId,
+            status: 500,
+            headers: { 'content-type': 'application/json' },
+          } satisfies TunnelUpgradeResponseFrame),
+        );
+      } catch {
+        // 连接已死，close 钩子接手重连
+      }
+      return;
+    }
+    if (result.channel) {
+      // 101：server 槽的出站数据全部转 ws-message 帧（base64）回 core。
+      channels.set(frame.requestId, result.channel);
+      result.channel.server.attachVirtualSink((data) => {
+        const binary = typeof data !== 'string';
+        const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+        try {
+          socketLike.send(
+            JSON.stringify({
+              v: 1,
+              type: 'ws-message',
+              requestId: frame.requestId,
+              body: bytesToBase64(bytes),
+              binary,
+            } satisfies TunnelWsMessageFrame),
+          );
+        } catch {
+          // 发送失败 = 隧道已死，close 钩子会收摊
+        }
+      });
+      try {
+        socketLike.send(
+          JSON.stringify({
+            v: 1,
+            type: 'upgrade-response',
+            requestId: frame.requestId,
+            status: 101,
+            headers: {},
+          } satisfies TunnelUpgradeResponseFrame),
+        );
+      } catch {
+        // 同上
+      }
+      return;
+    }
+    // 模块拒接：非 101 响应转普通响应帧，壳侧按 HTTP 语义回给浏览器。
+    try {
+      const buffer = await result.response.arrayBuffer();
+      socketLike.send(
+        JSON.stringify({
+          v: 1,
+          type: 'response',
+          requestId: frame.requestId,
+          status: result.response.status,
+          headers: Object.fromEntries(result.response.headers.entries()),
+          body: buffer.byteLength > 0 ? bytesToBase64(new Uint8Array(buffer)) : null,
+        } satisfies TunnelResponseFrame),
+      );
+    } catch {
+      // 同上
+    }
+  }
+
+  async function handleFrame(socketLike: WebSocketLike, raw: string): Promise<void> {
+    let frame: TunnelRequestFrame | TunnelUpgradeRequestFrame | TunnelWsMessageFrame | TunnelWsCloseFrame;
+    try {
+      frame = JSON.parse(raw) as typeof frame;
     } catch {
       return; // 坏帧丢弃：不让一条垃圾消息打断隧道
     }
-    if (frame?.v !== 1 || frame.type !== 'request' || !frame.requestId) return;
+    if (frame?.v !== 1 || !frame.requestId) return;
+    // ws 双向帧（#433）：upgrade-request 建桥，ws-message/ws-close 走既有桥
+    if (frame.type === 'upgrade-request') {
+      void handleUpgradeFrame(socketLike, frame);
+      return;
+    }
+    if (frame.type === 'ws-message') {
+      const channel = channels.get(frame.requestId);
+      if (!channel) return; // 通道已收摊：迟到帧丢弃
+      const bytes = base64ToBytes(frame.body);
+      channel.deliverMessage(
+        frame.binary === true
+          ? new Uint8Array(bytes).buffer
+          : new TextDecoder().decode(bytes),
+      );
+      return;
+    }
+    if (frame.type === 'ws-close') {
+      const channel = channels.get(frame.requestId);
+      if (channel) {
+        channels.delete(frame.requestId);
+        channel.deliverClose(frame.code ?? 1000, frame.reason ?? '', true);
+      }
+      return;
+    }
+    if (frame.type !== 'request') return; // 未知帧类型：丢弃（fail-closed，不猜语义）
     let response: TunnelResponseFrame;
     try {
       // SDK 资产先于模块业务（与本地 HTTP 同优先级；core 已剥前缀，帧路径即根路径）
@@ -554,6 +716,8 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
         if (settled) return;
         settled = true;
         online = false;
+        // 隧道断开：虚拟通道全部收摊（#433），避免 DO 端挂死连接。
+        closeAllChannels();
         fn();
       };
       ws.addEventListener('message', (event) => {
@@ -602,6 +766,7 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
     stop() {
       stopped = true;
       online = false;
+      closeAllChannels();
       try {
         socket?.close();
       } catch {
