@@ -8,6 +8,7 @@ import {
 } from '../data/uploaded-files.js';
 import { decryptAttachment, encryptAttachment } from '../encryption.js';
 import { normalizeContentType, sanitizeFilename } from '../attachment-metadata.js';
+import { isUniqueViolation } from '../sql-compat.js';
 // #217 认证适配：/files/:key 的 token 校验从本地会话换成模块 JWT 验签 + JIT（对外行为不变：
 // 无效/缺 token 按未认证走 canAccessFile 公开件判定；有效 token 解出内部 userId 后同规）。
 import { verifyAccessToken } from '../core-auth.js';
@@ -206,7 +207,7 @@ export async function saveUploadedFile(env, session, file, { clientUploadId = nu
     } catch (deleteError) {
       console.warn('Failed to delete orphaned upload after metadata error', deleteError);
     }
-    if (clientUploadId && String(error?.message || error).includes('UNIQUE')) {
+    if (clientUploadId && isUniqueViolation(error)) {
       const existing = await getUploadedFileByClientId(env.DB, session.userId, clientUploadId);
       if (existing) return { file: existing, created: false };
     }

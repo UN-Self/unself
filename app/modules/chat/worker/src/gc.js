@@ -2,6 +2,7 @@
 // Source: aozorae/Edgechat@29978c221ee3ae641ce0b9b97851656c00714a5d worker/src/gc.js（GPL-3.0-only，裁剪版）
 import { hardDeleteChannels } from "./data/channel-deletion.ts";
 import { classifyStoredSiteIcon } from "./site-icon.js";
+import { sqlNow, sqlNowShift } from "./sql-compat.js";
 
 const DEFAULT_MESSAGE_RETENTION_DAYS = 7;
 const DEFAULT_SOFT_DELETE_RETENTION_DAYS = 60;
@@ -15,10 +16,19 @@ const DEFAULT_R2_OPERATION_BUDGET = 300;
 const MAX_BOUND_PARAMETERS = 100;
 const MAX_IN_PARAMETERS = 90;
 const MAX_ERROR_LENGTH = 500;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 保留期截止时间（#422 双跑）：替代 `datetime('now', '-N day')`——SQLite 的修饰符语法 PG 没有，
+ * 截止点在应用侧算好后直接绑定；两边都是 UTC 文本列，字符串比较 = 时间比较。
+ */
+function cutoffDaysAgo(days) {
+	return sqlNow(Date.now() - Number(days) * DAY_MS);
+}
 
 export const ORPHAN_UPLOAD_QUERY = `SELECT object_key, created_at
 	FROM uploaded_files
-	WHERE created_at < datetime('now', ?)
+	WHERE created_at < ?
 	  AND object_key != ?
 	  AND NOT EXISTS (
 		SELECT 1 FROM pending_r2_delete
@@ -183,10 +193,10 @@ async function runDeletionAuditCleanupStep(env, config, summary, budget) {
 		`DELETE FROM message_deletion_audit
 		 WHERE id IN (
 		   SELECT id FROM message_deletion_audit
-		   WHERE created_at < datetime('now', ?)
+		   WHERE created_at < ?
 		   ORDER BY id ASC LIMIT ?
 		 )`,
-	).bind('-90 day', config.batchSize).run();
+	).bind(cutoffDaysAgo(90), config.batchSize).run();
 	const deleted = resultChanges(result);
 	summary.deletionAuditDeleted += deleted;
 	return { progress: deleted > 0, more: deleted >= config.batchSize };
@@ -271,8 +281,9 @@ async function reserveR2DeleteKeys(db, keys, budget) {
 	if (!budget.spend({ d1ApiCalls: 1, d1Statements: 1 })) return null;
 	const result = await db
 		.prepare(
-			`INSERT OR IGNORE INTO pending_r2_delete (object_key)
-			 VALUES ${valueRows(unique.length)}`,
+			`INSERT INTO pending_r2_delete (object_key)
+			 VALUES ${valueRows(unique.length)}
+			 ON CONFLICT DO NOTHING`,
 		)
 		.bind(...unique)
 		.run();
@@ -313,12 +324,12 @@ async function markR2RetryFailure(db, key, retryCount, delayMinutes, errorMessag
 		.prepare(
 			`UPDATE pending_r2_delete
 			 SET retry_count = ?,
-			     next_retry_at = datetime('now', ?),
+			     next_retry_at = ?,
 			     last_error = ?,
-			     updated_at = CURRENT_TIMESTAMP
+			     updated_at = ?
 			 WHERE object_key = ?`,
 		)
-		.bind(retryCount, `+${delayMinutes} minutes`, errorMessage, key)
+		.bind(retryCount, sqlNowShift(Number(delayMinutes) * 60 * 1000), errorMessage, sqlNow(), key)
 		.run();
 	return true;
 }
@@ -398,11 +409,11 @@ async function runRetryQueueStep(env, config, summary, siteIconKey, budget) {
 	const { results } = await env.DB.prepare(
 		`SELECT object_key, retry_count
 		 FROM pending_r2_delete
-		 WHERE next_retry_at <= CURRENT_TIMESTAMP
+		 WHERE next_retry_at <= ?
 		 ORDER BY next_retry_at ASC, object_key ASC
 		 LIMIT ?`,
 	)
-		.bind(capacity)
+		.bind(sqlNow(), capacity)
 		.all();
 	summary.retryQueueFetched += results.length;
 	return processR2Rows(env, config, summary, results, siteIconKey, budget);
@@ -414,34 +425,38 @@ async function runMobileProtocolCleanupStep(env, config, summary, budget) {
 		`DELETE FROM realtime_tickets
 		 WHERE token_hash IN (
 		   SELECT token_hash FROM realtime_tickets
-		   WHERE expires_at <= CURRENT_TIMESTAMP OR consumed_at IS NOT NULL
+		   WHERE expires_at <= ? OR consumed_at IS NOT NULL
 		   ORDER BY expires_at ASC LIMIT ?
 		 )`,
 	)
-		.bind(config.batchSize)
+		.bind(sqlNow(), config.batchSize)
 		.run();
 
-	const eventCutoff = `-${config.messageRetentionDays} day`;
+	const eventCutoff = cutoffDaysAgo(config.messageRetentionDays);
 	const [, eventResult] = await env.DB.batch([
 		env.DB.prepare(
 			`INSERT INTO message_event_compaction (channel_id, compacted_through, updated_at)
-			 SELECT channel_id, MAX(sequence), CURRENT_TIMESTAMP
+			 SELECT channel_id, MAX(sequence), ?
 			 FROM (
 			   SELECT sequence, channel_id FROM message_events
-			   WHERE created_at < datetime('now', ?)
+			   WHERE created_at < ?
 			   ORDER BY sequence ASC LIMIT ?
 			 ) AS expired_events
 			 WHERE true
 			 GROUP BY channel_id
 			 ON CONFLICT(channel_id) DO UPDATE SET
-			   compacted_through = MAX(message_event_compaction.compacted_through, excluded.compacted_through),
-			   updated_at = CURRENT_TIMESTAMP`,
-		).bind(eventCutoff, config.batchSize),
+			   compacted_through = CASE
+			     WHEN message_event_compaction.compacted_through > excluded.compacted_through
+			       THEN message_event_compaction.compacted_through
+			     ELSE excluded.compacted_through
+			   END,
+			   updated_at = excluded.updated_at`,
+		).bind(sqlNow(), eventCutoff, config.batchSize),
 		env.DB.prepare(
 			`DELETE FROM message_events
 			 WHERE sequence IN (
 			   SELECT sequence FROM message_events
-			   WHERE created_at < datetime('now', ?)
+			   WHERE created_at < ?
 			   ORDER BY sequence ASC LIMIT ?
 			 )`,
 		).bind(eventCutoff, config.batchSize),
@@ -450,14 +465,14 @@ async function runMobileProtocolCleanupStep(env, config, summary, budget) {
 		`DELETE FROM device_sessions
 		 WHERE id IN (
 		   SELECT id FROM device_sessions
-		   WHERE expires_at < datetime('now', ?)
-		      OR (revoked_at IS NOT NULL AND revoked_at < datetime('now', ?))
+		   WHERE expires_at < ?
+		      OR (revoked_at IS NOT NULL AND revoked_at < ?)
 		   ORDER BY expires_at ASC LIMIT ?
 		 )`,
 	)
 		.bind(
-			`-${config.softDeleteRetentionDays} day`,
-			`-${config.softDeleteRetentionDays} day`,
+			cutoffDaysAgo(config.softDeleteRetentionDays),
+			cutoffDaysAgo(config.softDeleteRetentionDays),
 			config.batchSize,
 		)
 		.run();
@@ -476,22 +491,23 @@ async function runExpiredMessagesStep(env, config, summary, budget) {
 	if (!budget.spend({ d1ApiCalls: 1, d1Statements: 2 })) {
 		return { progress: false, more: true };
 	}
-	const cutoff = `-${config.messageRetentionDays} day`;
+	const cutoff = cutoffDaysAgo(config.messageRetentionDays);
 	const [queued, deleted] = await env.DB.batch([
 		env.DB.prepare(
-			`INSERT OR IGNORE INTO pending_r2_delete (object_key)
+			`INSERT INTO pending_r2_delete (object_key)
 			 SELECT attachment_key FROM messages
 			 WHERE id IN (
 			   SELECT id FROM messages
-			   WHERE created_at < datetime('now', ?)
+			   WHERE created_at < ?
 			   ORDER BY id ASC LIMIT ?
-			 ) AND attachment_key IS NOT NULL AND attachment_key != ''`,
+			 ) AND attachment_key IS NOT NULL AND attachment_key != ''
+			 ON CONFLICT DO NOTHING`,
 		).bind(cutoff, config.batchSize),
 		env.DB.prepare(
 			`DELETE FROM messages
 			 WHERE id IN (
 			   SELECT id FROM messages
-			   WHERE created_at < datetime('now', ?)
+			   WHERE created_at < ?
 			   ORDER BY id ASC LIMIT ?
 			 )`,
 		).bind(cutoff, config.batchSize),
@@ -507,13 +523,13 @@ async function runHardDeleteInvitesStep(env, config, summary, budget) {
 	if (!budget.spend({ d1ApiCalls: 1, d1Statements: 1 })) {
 		return { progress: false, more: true };
 	}
-	const cutoff = `-${config.softDeleteRetentionDays} day`;
+	const cutoff = cutoffDaysAgo(config.softDeleteRetentionDays);
 	const result = await env.DB.prepare(
 		`DELETE FROM registration_invites
 		 WHERE id IN (
 		   SELECT id FROM registration_invites
-		   WHERE (deleted_at IS NOT NULL AND deleted_at < datetime('now', ?))
-		      OR (deleted_at IS NULL AND consumed_at IS NOT NULL AND consumed_at < datetime('now', ?))
+		   WHERE (deleted_at IS NOT NULL AND deleted_at < ?)
+		      OR (deleted_at IS NULL AND consumed_at IS NOT NULL AND consumed_at < ?)
 		   ORDER BY id ASC LIMIT ?
 		 )`,
 	)
@@ -530,12 +546,12 @@ async function runHardDeleteChannelsStep(env, config, summary, budget) {
 		return { progress: false, more: true };
 	}
 	budget.spend({ d1ApiCalls: 1, d1Statements: 1 });
-	const cutoff = `-${config.softDeleteRetentionDays} day`;
+	const cutoff = cutoffDaysAgo(config.softDeleteRetentionDays);
 	const channelBatchSize = Math.min(config.batchSize, Math.floor(MAX_IN_PARAMETERS / 2));
 	const { results } = await env.DB.prepare(
 		`SELECT id FROM channels
 		 WHERE deleted_at IS NOT NULL
-		   AND deleted_at < datetime('now', ?)
+		   AND deleted_at < ?
 		   AND kind IN ('public', 'private')
 		   AND name != 'general'
 		 ORDER BY id ASC LIMIT ?`,
@@ -562,10 +578,10 @@ async function runHardDeleteUsersStep(env, config, summary, budget) {
 	}
 	const userBatchSize = Math.min(config.batchSize, Math.floor(MAX_IN_PARAMETERS / 3));
 	budget.spend({ d1ApiCalls: 1, d1Statements: 1 });
-	const cutoff = `-${config.softDeleteRetentionDays} day`;
+	const cutoff = cutoffDaysAgo(config.softDeleteRetentionDays);
 	const { results } = await env.DB.prepare(
 		`SELECT id FROM users
-		 WHERE deleted_at IS NOT NULL AND deleted_at < datetime('now', ?)
+		 WHERE deleted_at IS NOT NULL AND deleted_at < ?
 		 ORDER BY id ASC LIMIT ?`,
 	)
 		.bind(cutoff, userBatchSize)
@@ -576,7 +592,7 @@ async function runHardDeleteUsersStep(env, config, summary, budget) {
 	const idsSql = placeholders(userIds.length);
 	budget.spend({ d1ApiCalls: 1, d1Statements: 1 });
 	const queued = await env.DB.prepare(
-		`INSERT OR IGNORE INTO pending_r2_delete (object_key)
+		`INSERT INTO pending_r2_delete (object_key)
 		 SELECT attachment_key FROM messages
 		 WHERE sender_id IN (${idsSql}) AND attachment_key IS NOT NULL AND attachment_key != ''
 		 UNION
@@ -584,7 +600,8 @@ async function runHardDeleteUsersStep(env, config, summary, budget) {
 		 WHERE id IN (${idsSql}) AND avatar_key IS NOT NULL AND avatar_key != ''
 		 UNION
 		 SELECT object_key FROM uploaded_files
-		 WHERE owner_user_id IN (${idsSql})`,
+		 WHERE owner_user_id IN (${idsSql})
+		 ON CONFLICT DO NOTHING`,
 	)
 		.bind(...userIds, ...userIds, ...userIds)
 		.run();
@@ -615,7 +632,7 @@ async function runOrphanedUploadsStep(env, config, summary, siteIconKey, budget)
 	budget.spend({ d1ApiCalls: 1, d1Statements: 1 });
 	const { results } = await env.DB.prepare(ORPHAN_UPLOAD_QUERY)
 		.bind(
-			`-${config.orphanUploadRetentionDays} day`,
+			cutoffDaysAgo(config.orphanUploadRetentionDays),
 			siteIconKey || "",
 			config.batchSize,
 		)
@@ -704,10 +721,10 @@ export async function cleanupR2Keys(env, keys) {
 		const { results } = await env.DB.prepare(
 			`SELECT object_key, retry_count FROM pending_r2_delete
 			 WHERE object_key IN (${placeholders(candidates.length)})
-			   AND next_retry_at <= CURRENT_TIMESTAMP
+			   AND next_retry_at <= ?
 			 ORDER BY next_retry_at ASC, object_key ASC`,
 		)
-			.bind(...candidates)
+			.bind(...candidates, sqlNow())
 			.all();
 		await processR2Rows(env, config, summary, results, siteIconKey, budget);
 	}

@@ -5,7 +5,8 @@ import { blockText, normalizeMessageBlocks } from "../message-blocks.js";
 import { userAvatarUrl } from "../profile-avatar.js";
 import { decryptMessageContent, encryptMessageContent } from "../encryption.js";
 import { pickAttachment, publicFileUrl } from "../utils.js";
-import { normalizeMentionUserIds, replaceMentionTokens } from "./mentions.js";
+import { listMentionUsers, normalizeMentionUserIds, parseMentionUserIds, replaceMentionTokens } from "./mentions.js";
+import { isUniqueViolation, jsonIntArrayContains, sqlNow } from "../sql-compat.js";
 import { fileBelongsToUser, isR2ObjectUnavailableError } from "./uploaded-files.js";
 import { projectLoginName } from "./users.js";
 
@@ -179,6 +180,42 @@ async function mapDecryptedMessage(env, row) {
 	return message;
 }
 
+/**
+ * 提及名字映射（#422 双跑）：`mentions_json` / `reply_mentions_json` 原由 SQL 内联
+ * `json_group_array(json_object(...))` 产出，PG 没有这套 JSON 函数——改成一条 IN 查询取展示信息，
+ * 应用侧按 `mention_user_ids` 的原顺序组装同形 JSON（缺失用户跳过，对齐原 `JOIN users`）。
+ * 每张消息页一次查询，不按行 N+1。
+ */
+async function attachMentionPayloads(db, rows) {
+	if (!rows.length) return rows;
+	const ids = [];
+	const parsedByRow = new Map();
+	for (const row of rows) {
+		const mentions = parseMentionUserIds(row.mention_user_ids);
+		const replyMentions = parseMentionUserIds(row.reply_mention_user_ids);
+		parsedByRow.set(row, { mentions, replyMentions });
+		ids.push(...mentions, ...replyMentions);
+	}
+	const users = await listMentionUsers(db, ids);
+	const payload = (mentionIds) =>
+		JSON.stringify(
+			mentionIds
+				.map((id) => users.get(id))
+				.filter(Boolean)
+				.map((user) => ({
+					userId: user.userId,
+					username: user.username,
+					displayName: user.displayName,
+				})),
+		);
+	for (const row of rows) {
+		const { mentions, replyMentions } = parsedByRow.get(row);
+		row.mentions_json = payload(mentions);
+		row.reply_mentions_json = payload(replyMentions);
+	}
+	return rows;
+}
+
 const MESSAGE_SELECT = `SELECT
 		  m.id, m.channel_id, da.actor_user_id AS deletion_actor_id, du.display_name AS deletion_actor_name, m.content, bp.content_blocks, m.attachment_key, m.attachment_name, m.attachment_type,
 		  m.attachment_size, m.attachment_kind, m.attachment_duration_ms, m.attachment_waveform,
@@ -207,24 +244,7 @@ const MESSAGE_SELECT = `SELECT
 		  reply_user.username AS reply_sender_username,
 		  reply_user.display_name AS reply_sender_display_name,
 		  reply_user.avatar_key AS reply_sender_avatar_key, reply_user.core_avatar_url AS reply_core_avatar_url,
-  COALESCE((
-    SELECT json_group_array(json_object(
-      'userId', mentioned.id,
-      'username', mentioned.username,
-      'displayName', mentioned.display_name
-    ))
-    FROM json_each(COALESCE(m.mention_user_ids, '[]')) mention_ids
-    JOIN users mentioned ON mentioned.id = CAST(mention_ids.value AS INTEGER)
-	 ), '[]') AS mentions_json,
-  COALESCE((
-    SELECT json_group_array(json_object(
-      'userId', reply_mentioned.id,
-      'username', reply_mentioned.username,
-      'displayName', reply_mentioned.display_name
-    ))
-    FROM json_each(COALESCE(reply.mention_user_ids, '[]')) reply_mention_ids
-    JOIN users reply_mentioned ON reply_mentioned.id = CAST(reply_mention_ids.value AS INTEGER)
-	 ), '[]') AS reply_mentions_json
+  reply.mention_user_ids AS reply_mention_user_ids
  FROM messages m
    LEFT JOIN message_block_payloads bp ON bp.message_id = m.id
    LEFT JOIN message_deletion_audit da ON da.id = (SELECT id FROM message_deletion_audit WHERE message_id = m.id AND m.deleted_at IS NOT NULL ORDER BY id LIMIT 1)
@@ -260,6 +280,7 @@ export async function listMessages(env, roomId, before = null, limit = 30) {
 		.prepare(`${MESSAGE_SELECT} WHERE ${filters.join(" AND ")} ORDER BY m.id DESC LIMIT ?`)
 		.bind(...binds, Number(limit))
 		.all();
+	await attachMentionPayloads(env.DB, results);
 	return (await Promise.all(results.map((row) => mapDecryptedMessage(env, row)))).reverse();
 }
 
@@ -268,6 +289,7 @@ export async function getMessageById(env, messageId) {
 		.prepare(`${MESSAGE_SELECT} WHERE m.id = ? AND m.deleted_at IS NULL LIMIT 1`)
 		.bind(Number(messageId))
 		.all();
+	await attachMentionPayloads(env.DB, results);
 	return results[0] ? mapDecryptedMessage(env, results[0]) : null;
 }
 
@@ -280,6 +302,7 @@ export async function getMessageBySource(env, source, sourceMessageId) {
 		)
 		.bind(String(source), String(sourceMessageId))
 		.all();
+	await attachMentionPayloads(env.DB, results);
 	return results[0] ? mapDecryptedMessage(env, results[0]) : null;
 }
 
@@ -295,6 +318,7 @@ export async function getMessageByClientId(env, channelId, senderId, clientMessa
 		)
 		.bind(Number(channelId), Number(senderId), String(clientMessageId))
 		.all();
+	await attachMentionPayloads(env.DB, results);
 	return results[0] ? mapDecryptedMessage(env, results[0]) : null;
 }
 
@@ -308,6 +332,7 @@ export async function getMessagesByIds(env, ids) {
 		.prepare(`${MESSAGE_SELECT} WHERE m.id IN (${placeholders}) AND m.deleted_at IS NULL`)
 		.bind(...normalized)
 		.all();
+	await attachMentionPayloads(env.DB, results);
 	const byId = new Map();
 	for (const row of results) byId.set(Number(row.id), await mapDecryptedMessage(env, row));
 	return normalized.map((id) => byId.get(id) ?? null);
@@ -331,6 +356,7 @@ async function getMessagesByClientIds(env, channelId, senderId, clientIds) {
 		)
 		.bind(Number(channelId), Number(senderId), ...unique)
 		.all();
+	await attachMentionPayloads(env.DB, results);
 	const byClientId = new Map();
 	for (const row of results) byClientId.set(String(row.client_message_id), await mapDecryptedMessage(env, row));
 	return byClientId;
@@ -435,18 +461,23 @@ export async function listRoomMessageEvents(env, channelId, afterSequence = 0, l
 }
 
 export async function softDeleteMessage(db, { channelId, messageId, actorId, allowAny = false, action = 'recalled', source = 'chat' }) {
+	// #422 双跑：`CURRENT_TIMESTAMP` / `datetime('now', ?)` 换成应用侧时间戳绑定——
+	// 两边都是文本列，同格式（UTC、秒精度）下字符串比较 = 时间比较，语义与原来一致。
+	const now = sqlNow();
+	const recallWindowStart = sqlNow(Date.now() - 24 * 60 * 60 * 1000);
 	const [updated, audited] = await db.batch([
 		db.prepare(
 			`UPDATE messages
-			 SET deleted_at = CURRENT_TIMESTAMP
+			 SET deleted_at = ?
 			 WHERE id = ? AND channel_id = ? AND deleted_at IS NULL
-			   AND (? = 1 OR (sender_id = ? AND created_at >= datetime('now', '-24 hours')))` ,
-		).bind(Number(messageId), Number(channelId), allowAny ? 1 : 0, Number(actorId)),
+			   AND (? = 1 OR (sender_id = ? AND created_at >= ?))` ,
+		).bind(now, Number(messageId), Number(channelId), allowAny ? 1 : 0, Number(actorId), recallWindowStart),
 		db.prepare(
-			`INSERT OR IGNORE INTO message_deletion_audit
+			`INSERT INTO message_deletion_audit
 			 (message_id, channel_id, actor_user_id, action, source)
 			 SELECT ?, ?, ?, ?, ?
-			 WHERE EXISTS (SELECT 1 FROM messages WHERE id = ? AND channel_id = ? AND deleted_at IS NOT NULL)`,
+			 WHERE EXISTS (SELECT 1 FROM messages WHERE id = ? AND channel_id = ? AND deleted_at IS NOT NULL)
+			 ON CONFLICT DO NOTHING`,
 		).bind(Number(messageId), Number(channelId), Number(actorId), String(action), String(source), Number(messageId), Number(channelId)),
 	]);
 	return Number(updated.meta?.changes || 0) > 0;
@@ -459,7 +490,8 @@ const MESSAGE_INSERT_SQL = `INSERT INTO messages (
   external_sender_name, external_sender_avatar_url, source, source_message_id,
   source_attachment_id, source_attachment_unique_id, client_message_id,
   mention_user_ids, mention_all, reply_to_message_id, reply_to_sender_id
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id`;
 
 /** 附件四列 + 波形两列的公共绑定段（persistMessage 与转发落地共用）。 */
 function attachmentColumnsOf(cleanAttachment, isVoiceLike) {
@@ -613,23 +645,26 @@ async function persistMessage(env, {
 		normalizedReplyToSenderId,
 	];
 	try {
-		const result = await env.DB.prepare(MESSAGE_INSERT_SQL).bind(...values).run();
+		// #422 双跑：自增主键回读改用 RETURNING（D1/SQLite 3.35+ 与 PG 同形），
+		// 不再依赖 D1 独有的 `meta.last_row_id`。
+		const inserted = await env.DB.prepare(MESSAGE_INSERT_SQL).bind(...values).all();
+		const insertedId = Number(inserted.results?.[0]?.id);
 		if (row.storedBlocks) {
 			await env.DB.prepare('INSERT INTO message_block_payloads(message_id,content_blocks,attachment_keys) VALUES(?,?,?)')
-				.bind(Number(result.meta.last_row_id), row.storedBlocks, row.attachmentKeys).run();
+				.bind(insertedId, row.storedBlocks, row.attachmentKeys).run();
 		}
-		return { message: await getMessageById(env, result.meta.last_row_id), created: true };
+		return { message: await getMessageById(env, insertedId), created: true };
 	} catch (error) {
 		if (isR2ObjectUnavailableError(error)) {
 			throw new Error("Attachment is not available");
 		}
-		if (sourceMessageId && String(error?.message || error).includes("UNIQUE")) {
+		if (sourceMessageId && isUniqueViolation(error)) {
 			const existing = await getMessageBySource(env, source, sourceMessageId);
 			if (existing) {
 				return { message: existing, created: false };
 			}
 		}
-		if (row.normalizedClientMessageId && String(error?.message || error).includes("UNIQUE")) {
+		if (row.normalizedClientMessageId && isUniqueViolation(error)) {
 			const existing = await getMessageByClientId(
 				env,
 				channelId,
@@ -692,10 +727,10 @@ export function insertExternalMessage(env, payload) {
 const MESSAGE_PAYLOAD_BY_CLIENT_SQL = `INSERT INTO message_block_payloads(message_id,content_blocks,attachment_keys)
   SELECT id, ?, ? FROM messages WHERE channel_id = ? AND sender_id = ? AND client_message_id = ?`;
 
-/** D1 唯一约束冲突且命中 client_message_id（#347 H1 的竞态兜底判定）。 */
+/** 唯一约束冲突且命中 client_message_id（#347 H1 的竞态兜底判定；SQLite / PG 两种报错都认）。 */
 function isClientMessageIdConflict(error) {
-	const message = String(error?.message || "");
-	return /UNIQUE constraint failed/i.test(message) && /client_message_id/i.test(message);
+	const message = String(error?.message || "") + String(error?.constraint || "");
+	return isUniqueViolation(error) && /client_message_id/i.test(message);
 }
 
 /**

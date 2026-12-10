@@ -19,10 +19,11 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 
 import { ModuleManifestSchema } from '@unself/contracts';
+import type { ModuleDbProvisioner } from '@unself/control-plane';
 
 import { TUNNEL_INTERNAL_ORIGIN } from '../do/TunnelRoom';
 import { getSigningRuntime } from '../keys';
-import { updateModuleManifest } from '../registry';
+import { readModuleDbDsn, saveModuleDbDsn, updateModuleManifest } from '../registry';
 import { lookupConnectModule } from '../services/connect-registry';
 
 /** Bindings + 隧道 DO 绑定（生产 wrangler durable_objects；单测/Node 运行体注入 stub）。 */
@@ -32,6 +33,11 @@ export interface ConnectBindings {
   JWT_PRIVATE_KEY?: string;
   /** 隧道 DO（TunnelRoom）；未绑定 = 隧道运行时不可用（Node 运行体注入同名面 stub）。 */
   CONNECT_TUNNEL?: DurableObjectNamespace;
+  /**
+   * 模块专属库开通（#422，docs/modules.md §4.2 自托管形态）：只有 Node 运行体 + PG 后端注入。
+   * 未注入 = 不下发连接串（dbDsn null：sqlite 后端模块回退自带 sqlite，CF 形态模块拿绑定的 D1）。
+   */
+  MODULE_DB_PROVISIONER?: ModuleDbProvisioner;
 }
 
 
@@ -159,7 +165,27 @@ export function registerConnectRoutes(app: Hono<{ Bindings: ConnectBindings }>):
     // 公钥随本响应下发（契约 modules.md §8 身份·反连通道，与 { id } 同一次往返）。
     // 未配签名钥 → jwks null：manifest 记账不受阻，模块侧拿不到公钥验签接口 503（fail-closed），重连再取。
     const runtime = await getSigningRuntime(c.env?.JWT_PRIVATE_KEY);
-    return c.json({ id: gate.moduleId, version: parsed.data.version, jwks: runtime?.jwks ?? null }, 200);
+    // 专属库连接串（#422 下发契约定案）：自托管 PG 后端现场幂等开通并重下发存量 DSN；
+    // sqlite 后端 / CF 形态无 provisioner → dbDsn null（模块回退自带 sqlite，语义与「混搭不承诺」一致）。
+    // 开通失败 → 503 带原因（密码已由 provisioner 从错误文案里剥掉），模块侧下次重连再试。
+    let dbDsn: string | null = null;
+    const provisioner = c.env.MODULE_DB_PROVISIONER;
+    if (provisioner) {
+      try {
+        const existing = await readModuleDbDsn(c.env.CORE_DB, gate.moduleId);
+        dbDsn = await provisioner.provision(gate.moduleId, existing);
+        await saveModuleDbDsn(c.env.CORE_DB, gate.moduleId, dbDsn);
+      } catch (error) {
+        return c.json(
+          { error: 'module database provisioning failed', detail: error instanceof Error ? error.message : String(error) },
+          503,
+        );
+      }
+    }
+    return c.json(
+      { id: gate.moduleId, version: parsed.data.version, jwks: runtime?.jwks ?? null, dbDsn },
+      200,
+    );
   });
 
   /**

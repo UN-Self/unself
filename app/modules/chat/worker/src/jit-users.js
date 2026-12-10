@@ -4,6 +4,7 @@
 // core_identities 是决策 #12「issuer+sub → 内部数字 id 唯一映射」的显式落库（schema-baseline.sql #217 增补）。
 
 import { userAvatarUrl } from './profile-avatar.js';
+import { sqlNow } from './sql-compat.js';
 
 /** core 身份在 chat 侧的确定性用户名（UNIQUE 冲突即幂等锚点）。 */
 export function coreUsername(claims) {
@@ -12,7 +13,7 @@ export function coreUsername(claims) {
 
 /**
  * 确保 core 身份已有内部建档，返回 {ok:true, user}（users 行）或 {ok:false, status, message}。
- * - 首见 sub：INSERT OR IGNORE 建档（display_name 回填 claims.name）+ core_identities 映射行；
+ * - 首见 sub：INSERT ... ON CONFLICT DO NOTHING 建档（display_name 回填 claims.name）+ core_identities 映射行；
  *   general 频道入席由 schema 的 add_new_user_to_general 触发器兜底，此处不重复写。
  * - display_name 只在为空时回填 claims.name（不在每次请求 UPDATE，减少写放大）。
  * - 登录名/邮箱/身份来源（#透传）同 display_name 口径：新建档写入，存量空值回填，不覆盖已有值。
@@ -31,15 +32,17 @@ export async function jitEnsureUser(db, claims) {
     : null;
 
   await db.prepare(
-    `INSERT OR IGNORE INTO users (username, display_name, password_hash, password_salt, core_login_name, core_email, core_identity_source)
-     VALUES (?, coalesce(?, 'member-' || ?), '', '', ?, ?, ?)`
+    `INSERT INTO users (username, display_name, password_hash, password_salt, core_login_name, core_email, core_identity_source)
+     VALUES (?, coalesce(?, 'member-' || ?), '', '', ?, ?, ?)
+     ON CONFLICT DO NOTHING`
   )
     .bind(username, displayName, claims.sub, loginName, workEmail, identitySource)
     .run();
 
   await db.prepare(
-    `INSERT OR IGNORE INTO core_identities (issuer, sub, user_id)
-     SELECT ?, ?, id FROM users WHERE username = ?`
+    `INSERT INTO core_identities (issuer, sub, user_id)
+     SELECT ?, ?, id FROM users WHERE username = ?
+     ON CONFLICT DO NOTHING`
   )
     .bind(claims.iss, claims.sub, username)
     .run();
@@ -70,8 +73,8 @@ export async function jitEnsureUser(db, claims) {
   const revision = claims.profile_revision;
   if (displayName && Number.isSafeInteger(revision) && revision >= 0 && revision > Number(user.core_profile_revision)) {
     const updated = await db.prepare(
-      'UPDATE users SET display_name = ?, core_avatar_url = COALESCE(?, core_avatar_url), core_profile_revision = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND core_profile_revision < ?'
-    ).bind(displayName, typeof claims.avatar_url === 'string' ? claims.avatar_url : null, revision, user.id, revision).run();
+      'UPDATE users SET display_name = ?, core_avatar_url = COALESCE(?, core_avatar_url), core_profile_revision = ?, updated_at = ? WHERE id = ? AND core_profile_revision < ?'
+    ).bind(displayName, typeof claims.avatar_url === 'string' ? claims.avatar_url : null, revision, sqlNow(), user.id, revision).run();
     if (updated.meta.changes) {
       user.display_name = displayName;
       if (typeof claims.avatar_url === 'string') user.core_avatar_url = claims.avatar_url;
@@ -102,8 +105,8 @@ export async function jitEnsureUser(db, claims) {
     await db.prepare(
       `UPDATE users SET core_login_name = COALESCE(core_login_name, ?), core_email = COALESCE(core_email, ?),
          core_identity_source = CASE WHEN ? = 'builtin' THEN 'builtin' ELSE COALESCE(core_identity_source, ?) END,
-         updated_at = CURRENT_TIMESTAMP WHERE id = ?`
-    ).bind(loginName, workEmail, identitySource, identitySource, user.id).run();
+         updated_at = ? WHERE id = ?`
+    ).bind(loginName, workEmail, identitySource, identitySource, sqlNow(), user.id).run();
     if (loginName) user.core_login_name = loginName;
     if (workEmail) user.core_email = workEmail;
     if (needsIdentityHeal || !user.core_identity_source) user.core_identity_source = identitySource;

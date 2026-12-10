@@ -10,6 +10,8 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import type { ModuleDbProvisioner } from '@unself/control-plane';
+
 import { createApp } from '../src/index';
 import { generateInstanceKeyPair } from '../src/keys';
 import { createCoreDb, type CoreTestDb } from './test-factory';
@@ -164,7 +166,7 @@ describe('POST /api/modules/connect-manifest（U8 ①模块自报）', () => {
       noKeyEnv,
     );
     expect(noKey.status).toBe(200);
-    await expect(noKey.json()).resolves.toEqual({ id: 'bridge', version: '1.4.2', jwks: null });
+    await expect(noKey.json()).resolves.toEqual({ id: 'bridge', version: '1.4.2', jwks: null, dbDsn: null });
 
     // 有签名钥：jwks = /.well-known/jwks.json 同一对象
     const withKey = await app.request(
@@ -229,6 +231,104 @@ describe('POST /api/modules/connect-manifest（U8 ①模块自报）', () => {
     expect(badRoute.status).toBe(400);
     // 校验失败不落库：占位仍是 0.0.0
     expect(db.first<{ version: string }>('SELECT version FROM module_registry WHERE id = ?', 'bridge')!.version).toBe('0.0.0');
+  });
+
+  //
+  // ---- #422：自托管专属库连接串下发（dbDsn）----
+  //
+
+  /** fake 专属库开通面：只记调用与回固定 DSN，不连真 PG（协议面见 control-plane/test/provision.test.ts）。 */
+  function fakeProvisioner(options: { fail?: string; dsn?: string } = {}) {
+    const provisioned: Array<{ moduleId: string; existingDsn: string | null }> = [];
+    const provisioner: ModuleDbProvisioner = {
+      async provision(moduleId, existingDsn) {
+        provisioned.push({ moduleId, existingDsn });
+        if (options.fail) throw new Error(options.fail);
+        return existingDsn ?? options.dsn ?? `postgres://unself_${moduleId}:pw-${moduleId}@db.internal:5432/unself`;
+      },
+      async deprovision() {
+        throw new Error('connect-manifest 不应触发回收');
+      },
+    };
+    return { provisioner, provisioned };
+  }
+
+  const handshake = (
+    env: { JWT_PRIVATE_KEY: string; CORE_DB: D1Database; MODULE_DB_PROVISIONER?: ModuleDbProvisioner },
+    keyHash: string,
+  ) =>
+    app.request(
+      `https://t.example/api/modules/connect-manifest?keyHash=${keyHash}`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(realManifest) },
+      env,
+    );
+
+  describe('connect-manifest dbDsn（#422 自托管形态）', () => {
+    it('sqlite 后端（无 provisioner）：dbDsn = null，db_dsn 列不写——模块回退自带 sqlite', async () => {
+      const { env, db } = await envFor();
+      const keyHash = 'a'.repeat(64);
+      await registerPending(db, 'bridge', keyHash);
+
+      const res = await handshake(env, keyHash);
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toMatchObject({ id: 'bridge', dbDsn: null });
+      expect(db.first<{ db_dsn: string | null }>('SELECT db_dsn FROM module_registry WHERE id = ?', 'bridge')!.db_dsn).toBeNull();
+    });
+
+    it('PG 后端（注入 provisioner）：下发专属 DSN 并落 db_dsn；第二次握手拿回同一条（不重复建角色）', async () => {
+      const { env, db } = await envFor();
+      const keyHash = 'a'.repeat(64);
+      await registerPending(db, 'bridge', keyHash);
+      const fake = fakeProvisioner();
+      const pgEnv = { ...env, MODULE_DB_PROVISIONER: fake.provisioner };
+
+      const first = await handshake(pgEnv, keyHash);
+      expect(first.status).toBe(200);
+      const firstBody = (await first.json()) as { dbDsn: string };
+      expect(firstBody.dbDsn).toBe('postgres://unself_bridge:pw-bridge@db.internal:5432/unself');
+      // 首次开通：库里的 db_dsn 是空的（拿不到存量）
+      expect(fake.provisioned).toEqual([{ moduleId: 'bridge', existingDsn: null }]);
+      expect(db.first<{ db_dsn: string | null }>('SELECT db_dsn FROM module_registry WHERE id = ?', 'bridge')!.db_dsn)
+        .toBe(firstBody.dbDsn);
+
+      const second = await handshake(pgEnv, keyHash);
+      const secondBody = (await second.json()) as { dbDsn: string };
+      // 重下发存量 DSN：第二次握手把库里那条交回 provisioner，响应不变
+      expect(fake.provisioned[1]).toEqual({ moduleId: 'bridge', existingDsn: firstBody.dbDsn });
+      expect(secondBody.dbDsn).toBe(firstBody.dbDsn);
+    });
+
+    it('开通失败：503 带原因，db_dsn 不落库（重连再试），响应/审计里没有密码', async () => {
+      const { env, db } = await envFor();
+      const keyHash = 'a'.repeat(64);
+      await registerPending(db, 'bridge', keyHash);
+      const fake = fakeProvisioner({ fail: 'permission denied for database unself（module=bridge）' });
+
+      const res = await handshake({ ...env, MODULE_DB_PROVISIONER: fake.provisioner }, keyHash);
+      expect(res.status).toBe(503);
+      const body = (await res.json()) as { error: string; detail: string };
+      expect(body.error).toBe('module database provisioning failed');
+      expect(body.detail).toContain('permission denied');
+      expect(JSON.stringify(body)).not.toContain('pw-bridge');
+
+      expect(db.first<{ db_dsn: string | null }>('SELECT db_dsn FROM module_registry WHERE id = ?', 'bridge')!.db_dsn).toBeNull();
+      const audited = db.query<{ action: string }>('SELECT action FROM audit_log');
+      expect(JSON.stringify(audited)).not.toContain('postgres://');
+    });
+
+    it('下发不落审计：成功握手后 audit_log 里没有任何 DSN/密码痕迹', async () => {
+      const { env, db } = await envFor();
+      const keyHash = 'a'.repeat(64);
+      await registerPending(db, 'bridge', keyHash);
+      const fake = fakeProvisioner();
+
+      await handshake({ ...env, MODULE_DB_PROVISIONER: fake.provisioner }, keyHash);
+
+      const rows = db.query<Record<string, unknown>>('SELECT * FROM audit_log');
+      const dumped = JSON.stringify(rows);
+      expect(dumped).not.toContain('pw-bridge');
+      expect(dumped).not.toContain('postgres://');
+    });
   });
 
 

@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- unself-core：module_registry 增 db_dsn 列（issue #422，docs/modules.md §4.2 自托管形态）
+--
+-- 背景：自托管形态下 core 在自己那个 PostgreSQL 库里为每个模块开专属 schema
+-- （`<module_id>`）+ 专属角色（`unself_<module_id>`），模块握手时把连接串下发（模块代码
+-- 仍按 D1 形状写，`env.DB` 由适配层承担）。DSN 要跨握手复用——角色不重建、密码不改、
+-- 每次重连拿回同一条，所以它必须有个落点，就是本列。
+--
+-- 值域：core 是 PG 后端 = 完整 DSN（`postgres://unself_<id>:<pw>@<host>:<port>/<db>`，
+-- search_path 由角色级设定指向专属 schema）；sqlite 后端与 CF 形态 = NULL（sqlite 后端
+-- 模块回退自带 sqlite，CF 形态模块拿绑定好的专属 D1，两者都不下发连接串）。
+--
+-- 明文纪律（#422 下发契约定案）：DSN 里含角色密码，只存本列与模块进程内存。
+-- 不进日志、不进审计、不进任何接口响应——`REGISTRY_*` 查询的列清单没有本列，读 DSN
+-- 只走 connect-manifest / 卸载两条内部路径。
+--
+-- 迁移安全性（#61 增量安全语句 + 按文件名记账）：ADD COLUMN 可空、无回填、单条 DDL，
+-- 重放风险由按文件名记账兜住（已应用文件跳过）；本文件只增不改。
+--
+-- 实测版本：SQLite 3.54.1（node:sqlite；ADD COLUMN 后 PRAGMA table_info 见 db_dsn TEXT，
+-- 存量行该列为 NULL）。
+
+ALTER TABLE module_registry ADD COLUMN db_dsn TEXT;

@@ -27,9 +27,10 @@ if (!existsSync(join(HERE, '..', '..', '..', 'core', 'sdk', 'dist', 'host.js')))
 }
 
 // ① node bin：发布形态的宿主入口（Docker/npm 全走它）。
-// worker 业务代码（含三个 DO 类）随入口一起 bundle；ws 保持 external：sdk/host 的反连
-// 服务端真依赖它，bundle 进 ESM 产物会把 CJS 内建模块 require（events/zlib/…）一起裹进来，
-// 纯 ESM 运行时直接炸；external 后由安装方的 node_modules 解析（dependencies 已声明）。
+// worker 业务代码（含三个 DO 类）随入口一起 bundle；ws 与 pg 保持 external：sdk/host 的两条
+// 运行时依赖（反连服务端 / 平台库适配器）真依赖它们，bundle 进 ESM 产物会把 CJS 内建模块
+// require（events/zlib/net/tls/…）一起裹进来，纯 ESM 运行时直接炸；external 后由安装方的
+// node_modules 解析（dependencies 已声明）。
 await build({
   entryPoints: ['src/main.ts'],
   bundle: true,
@@ -38,7 +39,7 @@ await build({
   format: 'esm',
   platform: 'node',
   target: 'es2022',
-  external: ['ws'],
+  external: ['ws', 'pg'],
   legalComments: 'none',
   banner: { js: '#!/usr/bin/env node\n' + SPDX_BANNER },
   logLevel: 'warning',
@@ -61,7 +62,7 @@ await build({
   logLevel: 'warning',
 });
 
-// ③ 许可证随包：hono（bundled）、ws（external 依赖）的许可文本拷进 dist 随包分发。
+// ③ 许可证随包：hono（bundled）、ws / pg（external 依赖）的许可文本拷进 dist 随包分发。
 mkdirSync(join(HERE, 'dist', 'licenses'), { recursive: true });
 cpSync(join(HERE, 'licenses'), join(HERE, 'dist', 'licenses'), { recursive: true });
 

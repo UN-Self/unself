@@ -11,6 +11,12 @@
  * - UNSELF_MODULE_KEY  浏览器生成的模块凭据明文（只在模块 env；core 只存哈希）
  * - UNSELF_MODULE_ADDR 可选，本地 HTTP 监听地址（默认 127.0.0.1:8790）
  *
+ * 平台下发（#382 / #422，随 connect-manifest 响应写进 moduleEnv，与 CF 装配态 vars 同名同义）：
+ * - MODULE_ID      实例 id（锁 aud / 分存储子域）
+ * - MODULE_DB_DSN  专属库连接串：非空 = 自托管 PG 专属 schema（`createPostgresD1`），
+ *                  缺失 = sqlite 落点（`createSqliteD1` / 自带库）。二选一靠
+ *                  `handle.provisioned()` 等一次（见 DialHomeHandle）。
+ *
  * 契约纪律：本模块**只认进程 env，不读任何 .env 文件**——文件加载是调用方（`tsx
  * --env-file`、docker env_file、systemd EnvironmentFile）的事，kit 保持干净边界。
  *
@@ -46,11 +52,12 @@ import {
 // DO 替身的公开面（模块作者在 node 入口声明 durableObjects 时需要这些类型；
 // `createDurableObjectRuntime` 供不走 dial-home 的宿主直接复用）。
 export { createDurableObjectRuntime, createMemoryAlarmStore } from './do-runtime.js';
-// sqlite → D1 形状的绑定与模块迁移（#382）：模块的 env.DB 在自部署形态下坐这份实现。
-export { createSqliteD1, readModuleMigrations, applyModuleMigrations } from './sqlite-d1.js';
+// 模块存储绑定：sqlite（#382）与 PostgreSQL（#422）两个落点，同一个 D1 形状。
+// 迁移执行面（按文件名记账）两种方言共用一份：db 自带 dialect 标记，模块不区分。
+export { createSqliteD1 } from './sqlite-d1.js';
+export { createPostgresD1 } from './pg-d1.js';
+export { applyModuleMigrations, readModuleMigrations } from './d1-migrations.js';
 export type {
-  ModuleMigrationFile,
-  ModuleMigrationReport,
   SqliteD1,
   SqliteD1Database,
   SqliteD1Meta,
@@ -59,6 +66,25 @@ export type {
   SqliteD1Result,
   SqliteD1RunResult,
 } from './sqlite-d1.js';
+export type {
+  PgClientLike,
+  PgPoolLike,
+  PgQueryableLike,
+  PgQueryResultLike,
+  PostgresD1,
+  PostgresD1Database,
+  PostgresD1Meta,
+  PostgresD1Options,
+  PostgresD1PreparedStatement,
+  PostgresD1Result,
+  PostgresD1RunResult,
+} from './pg-d1.js';
+export type {
+  ModuleMigrationDialect,
+  ModuleMigrationFile,
+  ModuleMigrationReport,
+  ModuleMigrationTarget,
+} from './d1-migrations.js';
 export type {
   AlarmStore,
   DurableObjectBindings,
@@ -165,6 +191,11 @@ export interface StartDialHomeOptions {
   backoffMaxMs?: number;
 }
 
+/** 平台库的开通结果（#422）：`dbDsn` 非空 = 走 PG 专属 schema，null = 用自带 sqlite。 */
+export interface ProvisionedResources {
+  dbDsn: string | null;
+}
+
 export interface DialHomeHandle {
   /** 停止重连并关掉本地 HTTP 服务；幂等。 */
   stop: () => void;
@@ -183,6 +214,16 @@ export interface DialHomeHandle {
    * null = 尚未取到（未拨号 / 建连未成 / core 未配签名钥）——需要验签的接口应 503（fail-closed）。
    */
   coreJwks: () => unknown | null;
+  /**
+   * 平台库开通信号（#422，与 `MODULE_DB_DSN` 同一次 connect-manifest 往返）：
+   * - core 下发非空 `dbDsn` → 兑现 `{ dbDsn }`，同时写进 `env.MODULE_DB_DSN`；
+   * - 「确定不会有下发」的三种情形立即兑现 `{ dbDsn: null }`：没有 core 配置（不拨号）、
+   *   没传 manifest（不上报）、core 明确回 null（sqlite 后端）；
+   * - 上报失败不算兑现：与 jwks 同理等下次重连再报——不猜平台后端，否则模块会锁死
+   *   在错的那一侧（真 DSN 来晚一步就只有 sqlite 库了）。
+   * 模块入口据此二选一：有 DSN 用 `createPostgresD1`，没有就 `createSqliteD1`。
+   */
+  provisioned: () => Promise<ProvisionedResources>;
   /**
    * 组装好的模块 env（含注入的 DO namespace 替身）。给入口在启动后做一次性动作用——
    * 例如把 Scheduler 的 GC 闹钟挂上：CF 上由健康检查/安装器触发，Node 上没人触发。
@@ -275,13 +316,31 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
   let jwks: unknown | null = envJwks ? JSON.parse(envJwks) : null;
   /** 实例 id：core 侧注册时定死，随 connect-manifest 响应下发（无显式 env 覆盖语义）。 */
   let instanceId: string | null = null;
+  /** 专属库连接串（#422）：core 下发才非空；只在进程内存，不落日志。 */
+  let dbDsn: string | null = null;
+  /**
+   * 开通信号的兑现器（#422）：第一个成功的 connect-manifest 响应、或「确定不会有下发」时
+   * 兑现一次，之后就置 null（后续重连的响应只更新 env，不再重复兑现）。
+   */
+  let settleProvisioned: ((value: ProvisionedResources) => void) | null = null;
+  const provisioned = new Promise<ProvisionedResources>((resolve) => {
+    settleProvisioned = resolve;
+  });
+  const settleProvisionedOnce = (): void => {
+    const settle = settleProvisioned;
+    if (!settle) return;
+    settleProvisioned = null;
+    settle({ dbDsn });
+  };
 
   /**
    * manifest 自报（#349 U8）：ready 后把模块配置清单 POST 给 core（keyHash 定位模块）。
-   * 响应体带 `jwks` 与实例 `id`（T0：同一次往返，契约 modules.md §8 身份·反连通道）：
+   * 响应体带 `jwks`、实例 `id`（T0：同一次往返，契约 modules.md §8 身份·反连通道）与
+   * 专属库连接串 `dbDsn`（#422，自托管形态，见 docs/modules.md §4.2）：
    * 解析成功则更新句柄，模块经 `coreJwks()` 读公钥、`moduleId()` 读实例 id；
    * 实例 id 同时写进共享 moduleEnv 的 `MODULE_ID`（与 CF 装配态 installer 注入的 vars 同名同义，
-   * 模块源码两形态同一份：锁 aud / 分存储子域用）；失败 / 字段缺失不覆盖已有值，
+   * 模块源码两形态同一份：锁 aud / 分存储子域用）；`dbDsn` 写进 `MODULE_DB_DSN`（#422，
+   * 同一往返同一规则）；失败 / 字段缺失不覆盖已有值，
    * 由模块侧 fail-closed（id 缺失不锁 aud，验签接口 503），下次重连再取。本调用只在带 manifest 时发生；
    * 无 manifest 模块不走这条路（下发的 jwks / id 拿不到，回 env / 后续通道）。
    * 尽力而为：失败 warn 不阻塞隧道、不重试（下次重连再报）；缺省 manifest = 不发任何 HTTP。
@@ -297,7 +356,11 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
         console.warn(`module-sdk: manifest 上报未成功（HTTP ${res.status}），将在下次重连时再报`);
         return;
       }
-      const body = (await res.json().catch(() => null)) as { id?: unknown; jwks?: unknown } | null;
+      const body = (await res.json().catch(() => null)) as {
+        id?: unknown;
+        jwks?: unknown;
+        dbDsn?: unknown;
+      } | null;
       // env 显式值优先（契约）：下发值不覆盖；只在拿到新对象且无 env 值时才更新。
       // null / 畸形不清空已有值（换钥看 kid，不设空窗）。
       if (!envJwks && body && typeof body === 'object' && body.jwks && typeof body.jwks === 'object') {
@@ -308,6 +371,14 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
         instanceId = body.id;
         moduleEnv.MODULE_ID = body.id;
       }
+      // 专属库连接串（#422）：与 MODULE_ID 同一往返、同一规则——非空字符串才收，null 不清空
+      // （sqlite 后端的 core 回 null，模块回退自带 sqlite，见 docs/modules.md §4.2）。
+      if (body && typeof body.dbDsn === 'string' && body.dbDsn.length > 0) {
+        dbDsn = body.dbDsn;
+        moduleEnv.MODULE_DB_DSN = body.dbDsn;
+      }
+      // 一次成功的往返就够兑现开通信号：dbDsn 缺失 / null 都代表「平台没给」（含 sqlite 后端）。
+      settleProvisionedOnce();
     } catch (error) {
       console.warn(`module-sdk: manifest 上报失败，将在下次重连时再报：${error instanceof Error ? error.message : String(error)}`);
     }
@@ -386,6 +457,8 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
 
   // ---- 反连客户端：coreUrl+key 齐才拨号 ----
   if (!(coreUrl && moduleKey && WebSocketCtor)) {
+    // 不拨号 = 永远拿不到下发：开通信号直接兑现 null，模块入口不会卡在等信号上。
+    settleProvisionedOnce();
     return {
       stop: () => {
         server?.close();
@@ -395,9 +468,13 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
       addr: () => addrNow,
       moduleId: () => instanceId,
       coreJwks: () => jwks,
+      provisioned: () => provisioned,
       env: moduleEnv,
     };
   }
+
+  // 没有 manifest 就不上报，也就没有下发连接串的往返：同样立即兑现 null（sqlite 落点）。
+  if (options.manifest === undefined) settleProvisionedOnce();
 
   let stopped = false;
   let socket: WebSocketLike | null = null;
@@ -538,6 +615,7 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
     addr: () => addrNow,
     moduleId: () => instanceId,
     coreJwks: () => jwks,
+    provisioned: () => provisioned,
     env: moduleEnv,
   };
 }

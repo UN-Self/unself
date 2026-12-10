@@ -45,5 +45,11 @@ test('管理员用户投影不会继续展示已经到期的临时封禁', () =>
 test('封禁截止时间按分钟计算且活跃用户 SQL 使用数据库当前时间', () => {
   assert.equal(banExpiryFromMinutes(65, NOW), '2026-08-20T11:05:00.000Z');
   assert.match(activeUserSql('u'), /u\.is_disabled = 0/);
-  assert.match(activeUserSql('u'), /datetime\(u\.disabled_until\) <= CURRENT_TIMESTAMP/);
+  // #422 双跑：`datetime()` / `CURRENT_TIMESTAMP` 只有 SQLite 有，改成把两种存量格式
+  // （应用侧 ISO 与 SQLite 文本）归一到同一个秒精度键再比，见 sql-compat.js。
+  assert.match(activeUserSql('u'), /u\.disabled_until IS NULL/);
+  assert.match(
+    activeUserSql('u'),
+    /substr\(replace\(u\.disabled_until, ' ', 'T'\), 1, 19\) <= '\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'/
+  );
 });

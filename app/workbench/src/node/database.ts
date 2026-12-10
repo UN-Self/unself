@@ -11,7 +11,14 @@
  * 因此可接受（契约见 core/control-plane/src/placeholder.ts）。
  */
 import type { ApplyReport, ControlPlane, ControlPlaneExecutor } from '@unself/control-plane';
-import { PgControlPlane, PgExecutor, SqliteControlPlane, SqliteExecutor, openCoreDb } from '@unself/control-plane';
+import {
+  PgControlPlane,
+  PgExecutor,
+  PgModuleDbProvisioner,
+  SqliteControlPlane,
+  SqliteExecutor,
+  openCoreDb,
+} from '@unself/control-plane';
 import type { SyncTransactionRunner, TransactionOp, TransactionRunner } from './d1-executor';
 import { Pool } from 'pg';
 import type { DatabaseSync } from 'node:sqlite';
@@ -35,6 +42,11 @@ export interface NodeDatabase {
    * 会让微任务插进事务中间（见 d1-executor.ts 的 SyncTransactionRunner 注释）。
    */
   transactionSync?: SyncTransactionRunner;
+  /**
+   * 模块专属库开通/回收（#422）：只有 PG 后端有——同一个池、同一条连接串，不另开连接。
+   * sqlite 后端没有这一面（模块回退自带 sqlite，不下发连接串）。
+   */
+  moduleDbProvisioner?: PgModuleDbProvisioner;
   close(): Promise<void>;
 }
 
@@ -105,6 +117,8 @@ export async function openNodeDatabase(
       dialect: 'postgres',
       controlPlane: cp,
       executor: new PgExecutor(cp.pool),
+      // 专属 schema/角色开通（#422）：模块连接地址由 core 自己的连接串推出（同网见 §4.2）。
+      moduleDbProvisioner: new PgModuleDbProvisioner(pool, { connectionString: config.url }),
       transaction: (fn) => runPgTransaction(pool, fn),
       close: () => cp.close(),
       migrationReport: report,

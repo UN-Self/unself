@@ -42,6 +42,7 @@ describe.skipIf(!PG_URL)('PgControlPlane（真 PostgreSQL）', () => {
     expect(files.map((f) => f.name)).toContain('0001_init.pg.sql');
     expect(files.map((f) => f.name)).toContain('0017_registry_mode_two_values.pg.sql');
     expect(files.map((f) => f.name)).toContain('0018_drop_storage_level.pg.sql');
+    expect(files.map((f) => f.name)).toContain('0019_registry_db_dsn.pg.sql');
   });
 
   afterAll(async () => {
@@ -52,10 +53,11 @@ describe.skipIf(!PG_URL)('PgControlPlane（真 PostgreSQL）', () => {
 
   it('全部迁移按文件名记账：`.pg` 归一后与 SQLite 记账键一致', async () => {
     const names = await cp.appliedMigrations('core');
-    expect(names).toHaveLength(18);
+    expect(names).toHaveLength(19);
     expect(names).toContain('0001_init.sql');
     expect(names).toContain('0017_registry_mode_two_values.sql');
     expect(names).toContain('0018_drop_storage_level.sql');
+    expect(names).toContain('0019_registry_db_dsn.sql');
     expect(names).not.toContain('0017_registry_mode_two_values.pg.sql');
   });
 

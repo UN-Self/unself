@@ -483,3 +483,107 @@ describe('manifest 自报（#349 U8：模块可配置选项）', () => {
     }
   });
 });
+
+describe('专属库下发（#422：握手同一往返写 MODULE_DB_DSN）', () => {
+  const manifest = { id: 'chat', version: '0.1.0' };
+  const dsn = 'postgres://unself_chat:pw@db.internal:5432/unself';
+
+  it('响应带 dbDsn：写进 env 的 MODULE_DB_DSN，provisioned() 兑现该值', async () => {
+    const { handle } = setup({
+      manifest,
+      fetchImpl: async () => okJson({ id: 'chat', version: '0.1.0', jwks: { keys: [] }, dbDsn: dsn }),
+    });
+    await settle();
+
+    FakeSocket.instances[0]!.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await settle();
+
+    expect(handle.env.MODULE_DB_DSN).toBe(dsn);
+    expect(handle.moduleId()).toBe('chat'); // 同一往返
+    await expect(handle.provisioned()).resolves.toEqual({ dbDsn: dsn });
+    handle.stop();
+  });
+
+  it('响应 dbDsn 为 null（sqlite 后端的 core）：provisioned() 兑现 null，env 不出现 MODULE_DB_DSN', async () => {
+    const { handle } = setup({
+      manifest,
+      fetchImpl: async () => okJson({ id: 'chat', version: '0.1.0', dbDsn: null }),
+    });
+    await settle();
+    FakeSocket.instances[0]!.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await settle();
+
+    await expect(handle.provisioned()).resolves.toEqual({ dbDsn: null });
+    expect(handle.env.MODULE_DB_DSN).toBeUndefined();
+    handle.stop();
+  });
+
+  it('先下发 DSN、重连回 null：env 保持原值（null 不清空），已兑现的信号不重发', async () => {
+    let respondWith: unknown = { id: 'chat', version: '0.1.0', dbDsn: dsn };
+    const { handle } = setup({ manifest, fetchImpl: async () => okJson(respondWith) });
+    await settle();
+    FakeSocket.instances[0]!.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await settle();
+    expect(handle.env.MODULE_DB_DSN).toBe(dsn);
+
+    respondWith = { id: 'chat', version: '0.1.0', dbDsn: null };
+    FakeSocket.instances[0]!.close();
+    await settle(40);
+    const reconnected = FakeSocket.instances[FakeSocket.instances.length - 1]!;
+    reconnected.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await settle();
+
+    expect(handle.env.MODULE_DB_DSN).toBe(dsn);
+    await expect(handle.provisioned()).resolves.toEqual({ dbDsn: dsn });
+    handle.stop();
+  });
+
+  it('上报失败不兑现（不猜平台后端）：隧道照常，重连成功后才兑现', async () => {
+    let fail = true;
+    const { handle } = setup({
+      manifest,
+      fetchImpl: async () =>
+        fail ? new Response('boom', { status: 500 }) : okJson({ id: 'chat', version: '0.1.0', dbDsn: dsn }),
+    });
+    await settle();
+    FakeSocket.instances[0]!.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await settle();
+
+    // 还没拿到任何下发：信号保持 pending（模块入口继续等，不自作主张回退 sqlite）
+    const raced = await Promise.race([handle.provisioned(), Promise.resolve('pending' as const)]);
+    expect(raced).toBe('pending');
+
+    fail = false;
+    FakeSocket.instances[0]!.close();
+    await settle(40);
+    const reconnected = FakeSocket.instances[FakeSocket.instances.length - 1]!;
+    reconnected.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await settle();
+
+    await expect(handle.provisioned()).resolves.toEqual({ dbDsn: dsn });
+    handle.stop();
+  });
+
+  it('没有 core 配置（不拨号）：provisioned() 立即 null', async () => {
+    const handle = startDialHome({
+      handler: echoHandler,
+      moduleAddr: '127.0.0.1:0',
+      coreUrl: '',
+      moduleKey: '',
+      manifest,
+    });
+    try {
+      await expect(handle.provisioned()).resolves.toEqual({ dbDsn: null });
+      expect(handle.env.MODULE_DB_DSN).toBeUndefined();
+    } finally {
+      handle.stop();
+    }
+  });
+
+  it('不传 manifest（不上报）：provisioned() 立即 null，fetch 零调用', async () => {
+    const { handle, fetchCalls } = setup();
+    await expect(handle.provisioned()).resolves.toEqual({ dbDsn: null });
+    expect(fetchCalls).toHaveLength(0);
+    handle.stop();
+  });
+});

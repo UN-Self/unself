@@ -339,6 +339,29 @@ export async function updateModuleManifest(db: D1Database, moduleId: string, man
   return result.meta.changes > 0;
 }
 
+/**
+ * 读模块专属连接串（0019 db_dsn 列，#422）。
+ * 值域：自托管 PG 后端 = 完整 DSN；sqlite 后端与 CF 形态 = null。
+ * 明文纪律：DSN 含角色密码，只在这一条内部路径读（connect-manifest 重下发 / 卸载），
+ * 不进管理接口响应、不进日志、不进审计。
+ */
+export async function readModuleDbDsn(db: D1Database, moduleId: string): Promise<string | null> {
+  const row = await db
+    .prepare('SELECT db_dsn FROM module_registry WHERE id = ?1')
+    .bind(moduleId)
+    .first<{ db_dsn: string | null }>();
+  return row?.db_dsn ?? null;
+}
+
+/** 落库本次下发成功的 DSN（#422）；模块行已不存在 → false（不凭空建行）。 */
+export async function saveModuleDbDsn(db: D1Database, moduleId: string, dsn: string): Promise<boolean> {
+  const result = await db
+    .prepare('UPDATE module_registry SET db_dsn = ?1 WHERE id = ?2')
+    .bind(dsn, moduleId)
+    .run();
+  return result.meta.changes > 0;
+}
+
 /** 翻转启停（运行时秒级生效：边栏隐藏 + token 门禁拒发，§5.5）。 */
 export async function toggleModule(db: D1Database, id: string, enabled: boolean): Promise<ToggleResult | null> {
   const lifecycle: ModuleLifecycle = enabled ? 'active' : 'disabled';

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 
+import type { ModuleDbProvisioner } from '@unself/control-plane';
+
 import { createApp } from '../src/index';
 
 const app = createApp();
@@ -64,7 +66,7 @@ function register(
 }
 
 function remove(
-  env: { JWT_PRIVATE_KEY: string; CORE_DB: D1Database },
+  env: { JWT_PRIVATE_KEY: string; CORE_DB: D1Database; MODULE_DB_PROVISIONER?: ModuleDbProvisioner },
   cookie: string,
   id: string,
 ) {
@@ -121,5 +123,72 @@ describe('DELETE /api/admin/modules/:id（#270 T6：注册表移除 = token 失�
     );
     expect(issue.status).toBe(404);
     expect(await issue.json()).toEqual({ error: 'module not found' });
+  });
+});
+
+/**
+ * #422 自托管卸载：core 拥有模块专属 schema 与角色，卸载就是 core 自己的清理动作
+ * （docs/modules.md §4.2 / §8）。只有注入了 MODULE_DB_PROVISIONER（Node 运行体 + PG 后端）
+ * 才回收；CF 形态路径不变（专属 D1 由安装器删）。
+ */
+describe('DELETE /api/admin/modules/:id 的平台库回收（#422）', () => {
+  /** fake 开通面：只记回收调用，不连真 PG。 */
+  function fakeProvisioner(options: { fail?: string } = {}) {
+    const deprovisioned: string[] = [];
+    const provisioner: ModuleDbProvisioner = {
+      async provision(moduleId) {
+        return `postgres://unself_${moduleId}:{{PASSWORD_qv7ppw2p}}@db.internal:5432/unself`;
+      },
+      async deprovision(moduleId) {
+        deprovisioned.push(moduleId);
+        if (options.fail) throw new Error(options.fail);
+      },
+    };
+    return { provisioner, deprovisioned };
+  }
+
+  it('PG 后端：先回收专属 schema/角色，再删注册表行（行删除 = token 失效）', async () => {
+    const { env, db, cookie } = await envFor();
+    await register(env, cookie, { id: 'hello', enabled: true, manifest: helloManifest });
+    const fake = fakeProvisioner();
+
+    const res = await remove({ ...env, MODULE_DB_PROVISIONER: fake.provisioner }, cookie, 'hello');
+    expect(res.status).toBe(200);
+    expect(fake.deprovisioned).toEqual(['hello']);
+    expect(db.first('SELECT id FROM module_registry WHERE id = ?', 'hello')).toBeNull();
+  });
+
+  it('CF 形态 / sqlite 后端（无 provisioner）：不动库，行为与既有路径一致', async () => {
+    const { env, db, cookie } = await envFor();
+    await register(env, cookie, { id: 'hello', enabled: true, manifest: helloManifest });
+
+    const res = await remove(env, cookie, 'hello');
+    expect(res.status).toBe(200);
+    expect(db.first('SELECT id FROM module_registry WHERE id = ?', 'hello')).toBeNull();
+  });
+
+  it('回收失败：503 带原因，注册表行保留（管理员可重试），不写 module_removed', async () => {
+    const { env, db, cookie } = await envFor();
+    await register(env, cookie, { id: 'hello', enabled: true, manifest: helloManifest });
+    const fake = fakeProvisioner({ fail: 'must be owner of schema hello' });
+
+    const res = await remove({ ...env, MODULE_DB_PROVISIONER: fake.provisioner }, cookie, 'hello');
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: string; detail: string };
+    expect(body.error).toBe('module database teardown failed');
+    expect(body.detail).toContain('must be owner of schema hello');
+    expect(db.first('SELECT id FROM module_registry WHERE id = ?', 'hello')).not.toBeNull();
+    expect(
+      db.query('SELECT id FROM audit_log WHERE action = ?', 'module_removed'),
+    ).toEqual([]);
+  });
+
+  it('未注册模块：404 且不触发回收（幂等语义不变）', async () => {
+    const { env, cookie } = await envFor();
+    const fake = fakeProvisioner();
+
+    const res = await remove({ ...env, MODULE_DB_PROVISIONER: fake.provisioner }, cookie, 'ghost');
+    expect(res.status).toBe(404);
+    expect(fake.deprovisioned).toEqual([]);
   });
 });

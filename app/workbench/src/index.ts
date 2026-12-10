@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Hono } from 'hono';
 
+import type { ModuleDbProvisioner } from '@unself/control-plane';
+
 import { requireAdmin } from './middleware/admin';
 import { requireActiveMember, type SessionGuardVariables } from './middleware/session-guard';
 import type { ModuleAuthVariables } from './token';
@@ -37,6 +39,12 @@ export interface Bindings {
   OIDC_CLIENT_ID?: string;
   OIDC_CLIENT_SECRET?: string;
   OIDC_SCOPE?: string;
+  /**
+   * 模块专属库开通/回收（#422，docs/modules.md §4.2 自托管形态）。
+   * 只有 Node 运行体 + PG 后端注入（`openNodeDatabase` 造 PgModuleDbProvisioner）；
+   * CF D1 形态与 sqlite 后端不注入 = 不下发 DSN（dbDsn null）、卸载不回收库。
+   */
+  MODULE_DB_PROVISIONER?: ModuleDbProvisioner;
 }
 
 export interface CoreApiDependencies {

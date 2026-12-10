@@ -65,6 +65,7 @@ async function main() {
   // （node:http 内建只在 platform=node 下外部化）。与 index.js 同为发布产物。
   // `ws` 保持 external（#382 模块侧 DO 替身的 upgrade 桥接）：它是真运行期依赖，
   // 内联会把它的可选原生依赖（bufferutil / utf-8-validate）拖进产物。
+  // `pg` 同理 external（#422 PG→D1 适配器）：CJS 包 + 可选的原生 pg-native 分支，内联即坏。
   await build({
     ...common,
     entryPoints: ['src/host.ts'],
@@ -72,7 +73,7 @@ async function main() {
     format: 'esm',
     platform: 'node',
     target: 'es2022',
-    external: ['ws'],
+    external: ['ws', 'pg'],
   });
 
   // 2. 浏览器侧资产：完全自包含（含 jose）——平台注入时不依赖 npm 运行期。

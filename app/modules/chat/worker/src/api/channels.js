@@ -24,6 +24,7 @@ import {
 import { errorResponse, parseJsonRequest, publicFileUrl } from '../utils.js';
 import { activeUserSql } from '../user-status.js';
 import { hardDeleteChannel } from '../data/channel-deletion.ts';
+import { isUniqueViolation } from '../sql-compat.js';
 
 function normalizeMemberIds(payload) {
   const source = Array.isArray(payload.memberUserIds)
@@ -88,25 +89,29 @@ export function registerChannelRoutes(app) {
 
     const inviteUserIds = normalizeMemberIds(payload).filter((userId) => userId !== session.userId);
     const validInvitees = await ensureValidInvitees(c.env.DB, inviteUserIds);
+    // #422 双跑：自增主键回读改用 RETURNING id（D1/SQLite 3.35+ 与 PG 同形），
+    // 不再依赖 D1 独有的 `meta.last_row_id`。
     const result = await c.env.DB.prepare(
       `INSERT INTO channels (name, description, kind, created_by)
-       VALUES (?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?)
+       RETURNING id`
     )
       .bind(name, description, kind, session.userId)
-      .run()
+      .all()
       .catch((error) => {
-        if (String(error.message).includes('UNIQUE')) {
+        if (isUniqueViolation(error)) {
           throw new ApiError('群组名称已存在');
         }
         throw error;
       });
 
-    const channelId = Number(result.meta.last_row_id);
+    const channelId = Number(result.results[0]?.id);
     const statements = [
       c.env.DB
         .prepare(
-          `INSERT OR IGNORE INTO channel_members (channel_id, user_id, role, invited_by)
-           VALUES (?, ?, 'owner', ?)`
+          `INSERT INTO channel_members (channel_id, user_id, role, invited_by)
+           VALUES (?, ?, 'owner', ?)
+           ON CONFLICT DO NOTHING`
         )
         .bind(channelId, session.userId, session.userId)
     ];
@@ -115,8 +120,9 @@ export function registerChannelRoutes(app) {
       statements.push(
         c.env.DB
           .prepare(
-            `INSERT OR IGNORE INTO channel_members (channel_id, user_id, role, invited_by)
-             VALUES (?, ?, 'member', ?)`
+            `INSERT INTO channel_members (channel_id, user_id, role, invited_by)
+             VALUES (?, ?, 'member', ?)
+             ON CONFLICT DO NOTHING`
           )
           .bind(channelId, userId, session.userId)
       );
@@ -153,8 +159,9 @@ export function registerChannelRoutes(app) {
     }
 
     await c.env.DB.prepare(
-      `INSERT OR IGNORE INTO channel_members (channel_id, user_id, role, invited_by)
-       VALUES (?, ?, 'member', ?)`
+      `INSERT INTO channel_members (channel_id, user_id, role, invited_by)
+       VALUES (?, ?, 'member', ?)
+       ON CONFLICT DO NOTHING`
     )
       .bind(channelId, session.userId, session.userId)
       .run();
@@ -252,7 +259,7 @@ export function registerChannelRoutes(app) {
       if (isR2ObjectUnavailableError(error)) {
         return errorResponse('头像文件不存在或正在清理，请重新上传');
       }
-      if (String(error.message).includes('UNIQUE')) {
+      if (isUniqueViolation(error)) {
         return errorResponse('群组名称已存在');
       }
       throw error;
@@ -287,8 +294,9 @@ export function registerChannelRoutes(app) {
     const statements = validInvitees.map((userId) =>
       c.env.DB
         .prepare(
-          `INSERT OR IGNORE INTO channel_members (channel_id, user_id, role, invited_by)
-           VALUES (?, ?, 'member', ?)`
+          `INSERT INTO channel_members (channel_id, user_id, role, invited_by)
+           VALUES (?, ?, 'member', ?)
+           ON CONFLICT DO NOTHING`
         )
         .bind(channelId, userId, session.userId)
     );

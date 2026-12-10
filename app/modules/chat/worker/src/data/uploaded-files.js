@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Source: aozorae/Edgechat@29978c221ee3ae641ce0b9b97851656c00714a5d worker/src/data/uploaded-files.js（GPL-3.0-only，裁剪版）
+import { sqlNow } from "../sql-compat.js";
 export function isR2ObjectUnavailableError(error) {
 	const message = String(error?.message || error);
 	return (
@@ -16,7 +17,7 @@ export async function recordUploadedFile(
 		.prepare(
 			`INSERT INTO uploaded_files (
 				   object_key, owner_user_id, filename, content_type, size, client_upload_id, created_at
-				 ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+				 ) VALUES (?, ?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(object_key) DO UPDATE SET
 				   owner_user_id = excluded.owner_user_id,
 				   filename = excluded.filename,
@@ -31,6 +32,7 @@ export async function recordUploadedFile(
 			String(contentType || ""),
 				Number(size || 0),
 				clientUploadId ? String(clientUploadId) : null,
+				sqlNow(),
 			)
 		.run();
 }

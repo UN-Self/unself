@@ -2,6 +2,10 @@
 // #220 增补（unself 集成层）：逐条已读回执数据面（flows.md 链路 2 落地）。
 // 与 message_reads（上游频道级未读游标）并存不互改；幂等锚点=PRIMARY KEY(message_id, user_id)。
 import { activeUserSql } from "../user-status.js";
+import { sqlNow } from "../sql-compat.js";
+
+/** 单条语句的消息 id 上限：留出 user/时间/频道等固定参数，整句仍低于 D1 的 100 参数上限。 */
+const MAX_RECEIPT_IDS_PER_STATEMENT = 90;
 
 /**
  * 批量落已读回执（幂等）：INSERT OR IGNORE + 批内去重（同批重复 messageId 只算一次）。
@@ -18,18 +22,26 @@ export async function recordReadReceipts(db, { channelId, userId, messageIds }) 
 		return [];
 	}
 
-	// json_each 只占一个绑定参数，200 条批次仍低于 D1 的 100 参数限制。
-	// 主键定位请求中的消息；一条原子语句过滤权限范围、自读和重复回执，
-	// RETURNING 只返回新插入行，重放不广播，也不逐条往返 D1。
-	const { results } = await db.prepare(
-		`INSERT OR IGNORE INTO read_receipts (message_id, user_id)
-		 SELECT id, ? FROM messages
-		 WHERE id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
-		   AND channel_id = ? AND deleted_at IS NULL
-		   AND (sender_id IS NULL OR sender_id != ?)
-		 RETURNING message_id, read_at`,
-	).bind(Number(userId), JSON.stringify(uniqueIds), Number(channelId), Number(userId)).all();
-	return results.map((row) => ({ messageId: Number(row.message_id), readAt: String(row.read_at || '') }));
+	// 主键定位请求中的消息；每条语句原子过滤权限范围、自读和重复回执，
+	// RETURNING 只返回新插入行，重放不广播。
+	// #422 双跑：`json_each` 只有 SQLite 有，改成显式 IN 占位符（按上限分批，绑定参数总数不超限）。
+	const newlyRead = [];
+	const readAt = sqlNow();
+	for (let start = 0; start < uniqueIds.length; start += MAX_RECEIPT_IDS_PER_STATEMENT) {
+		const batch = uniqueIds.slice(start, start + MAX_RECEIPT_IDS_PER_STATEMENT);
+		const placeholders = batch.map(() => '?').join(', ');
+		const { results } = await db.prepare(
+			`INSERT INTO read_receipts (message_id, user_id, read_at)
+			 SELECT id, ?, ? FROM messages
+			 WHERE id IN (${placeholders})
+			   AND channel_id = ? AND deleted_at IS NULL
+			   AND (sender_id IS NULL OR sender_id != ?)
+			 ON CONFLICT DO NOTHING
+			 RETURNING message_id, read_at`,
+		).bind(Number(userId), readAt, ...batch, Number(channelId), Number(userId)).all();
+		newlyRead.push(...results);
+	}
+	return newlyRead.map((row) => ({ messageId: Number(row.message_id), readAt: String(row.read_at || '') }));
 }
 
 /**

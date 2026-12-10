@@ -104,6 +104,8 @@ export async function bootstrapNode(
     ASSETS: assets as unknown as Fetcher,
     CONNECT_TUNNEL: tunnel.namespace,
     JWT_PRIVATE_KEY: signingKey.pem,
+    // #422 自托管形态：PG 后端才挂专属库开通面（sqlite 后端 = undefined，dbDsn 下发 null）。
+    MODULE_DB_PROVISIONER: database.moduleDbProvisioner,
   } satisfies Bindings & ProdEnv;
 
   return {
