@@ -141,6 +141,7 @@ async function waitProvisionedDsn(
 /** 显式注入的连接串优先（`MODULE_DB_DSN` 直接写在 env 里时不必等握手）。 */
 const explicitDsn = (process.env.MODULE_DB_DSN ?? '').trim();
 const sqliteStore = explicitDsn ? null : await openSqliteStore();
+let sqliteClosed = false;
 const postgresStore = explicitDsn ? await openPostgresStore(explicitDsn) : null;
 
 const db = createSwitchableDb((postgresStore ?? sqliteStore)!.db as DbBinding);
@@ -196,6 +197,7 @@ if (!explicitDsn) {
       activePostgres = await openPostgresStore(provisionedDsn);
       db.use(activePostgres.db as DbBinding);
       sqliteStore?.close();
+      sqliteClosed = true;
       console.log('chat 已切到 core 下发的专属 PG schema（自带 sqlite 库已关闭，文件保留）');
     } catch (error) {
       console.warn(
@@ -238,7 +240,8 @@ if (process.env.UNSELF_CORE_URL && process.env.UNSELF_MODULE_KEY) {
 
 const shutdown = () => {
   handle.stop();
-  sqliteStore?.close();
+  // 切 PG 后 sqlite 已关过（见上面平台库切换）：再 close 会 ERR_INVALID_STATE，滚动更新旧任务直接崩。
+  if (!sqliteClosed) sqliteStore?.close();
   void activePostgres?.close();
   process.exit(0);
 };
