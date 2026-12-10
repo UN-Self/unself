@@ -12,6 +12,9 @@
  *   契约 modules.md §8：实例 id 由握手下发，模块不硬编码）；进程 env 的 MODULE_ID 只是预置覆盖，
  *   没有也不拦启动——业务侧从 moduleEnv 读注入值（无 id 不锁 aud，验签接口 503，SDK 契约）。
  *   本地裸跑试玩想锁 id 时显式 `MODULE_ID=calendar node dist/main.js`。
+ *
+ * 页面：包内 assets/（frontend 的 vite 产物，index.html 直下）由 static.ts 服务，
+ * 挂在业务路由之前——自托管的 iframe 打根路径要拿到页面，不是 404。
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
@@ -28,6 +31,7 @@ import {
 
 import app from './index.js';
 import type { Bindings } from './auth.js';
+import { serveAssetsFrom } from './static.js';
 
 // 包根（src/main.ts 与 dist/main.js 都是一级文件，一层 .. 即包根）。
 // 不用 new URL：workers-types 与 node:url 的 URL 声明不同源，只能走 dirname + join。
@@ -66,11 +70,25 @@ console.log(
   `calendar 迁移就绪：应用 ${migrationReport.applied.length} / 跳过 ${migrationReport.skipped.length}（${dbPath}）`,
 );
 
+// 页面：assets/ 下的静态文件 + 单页回退。目录缺失不拦启动——接口照常，只是没有页面。
+const assetsDir = join(ROOT, 'assets');
+if (!existsSync(join(assetsDir, 'index.html'))) {
+  console.warn(
+    `未找到前端页面（${assetsDir}）：接口照常，但打开页面会落回占位页。` +
+      '先构建前端：pnpm --filter @unself/calendar-frontend run build',
+  );
+}
+const serveAssets = serveAssetsFrom(assetsDir);
+
 // 反连态：CORE_JWKS_JSON 缺失时每个请求用建连下发的公钥补上（SDK 浏览器资产在自部署形态由
 // host 自供，CF 形态由装配资产拦截——模块不自带副本）。
 let handle: ReturnType<typeof startDialHome> | undefined;
 handle = startDialHome({
-  handler: (request, env, ctx) => {
+  // 页面请求先于业务路由；/api/*、/life/* 不被认领，落回下面的 Hono app
+  handler: async (request, env, ctx) => {
+    const page = await serveAssets(request);
+    if (page) return page;
+
     const jwks = handle?.coreJwks();
     const requestEnv = {
       ...env,

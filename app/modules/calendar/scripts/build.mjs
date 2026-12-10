@@ -29,10 +29,10 @@ await build({
   format: 'esm',
   platform: 'node',
   target: 'es2022',
-  // ws 保持 external：sdk/host 的反连服务端真依赖它，bundle 进 ESM 产物会把 CJS
-  // 内建模块 require（events/zlib/…）一起裹进来，纯 ESM 运行时直接炸；
+  // ws / pg 保持 external：sdk/host 的反连服务端与专属库连接池是真依赖，bundle 进 ESM 产物会把
+  // CJS 内建模块 require（events/zlib/…）一起裹进来，纯 ESM 运行时直接炸；
   // external 后由安装方的 node_modules 解析（package.json dependencies 已声明）。
-  external: ['ws'],
+  external: ['ws', 'pg'],
   legalComments: 'none',
   banner: { js: '#!/usr/bin/env node\n' + SPDX_BANNER },
   logLevel: 'warning',

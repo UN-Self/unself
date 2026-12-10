@@ -1,6 +1,6 @@
 {
   "name": "@unself/calendar",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/UN-Self/unself.git",
@@ -27,6 +27,7 @@
   "dependencies": {
     "hono": "^4.10.0",
     "ical.js": "2.2.1",
+    "pg": "^8.23.1",
     "rrule": "^2.8.1",
     "timezones-ical-library": "3.0.0",
     "ws": "^8.23.0"
@@ -48,6 +49,7 @@
   },
   "files": [
     "dist",
+    "assets",
     "worker.js",
     "migrations",
     ".env.example"
