@@ -13,6 +13,8 @@
  *
  * 平台下发（#382 / #422，随 connect-manifest 响应写进 moduleEnv，与 CF 装配态 vars 同名同义）：
  * - MODULE_ID      实例 id（锁 aud / 分存储子域）
+ * - CORE_JWKS_JSON  验签公钥 JWKS（DO 与 handler 共享同一份 env：模块 DO 内的验签面
+ *                  （如 chat 的 core-auth）也读它，不写进 moduleEnv 就会在 DO 侧 503）
  * - MODULE_DB_DSN  专属库连接串：非空 = 自托管 PG 专属 schema（`createPostgresD1`），
  *                  缺失 = sqlite 落点（`createSqliteD1` / 自带库）。二选一靠
  *                  `handle.provisioned()` 等一次（见 DialHomeHandle）。
@@ -403,6 +405,9 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
       // null / 畸形不清空已有值（换钥看 kid，不设空窗）。
       if (!envJwks && body && typeof body === 'object' && body.jwks && typeof body.jwks === 'object') {
         jwks = body.jwks;
+        // 与 MODULE_ID 同点同步写共享 env：CF 装配态 vars 对 handler 和 DO 都可见，
+        // 自托管形态若只留在闭包里，DO 内验签面读不到 CORE_JWKS_JSON（chat 实测：inbox 401 / 房间 503）。
+        moduleEnv.CORE_JWKS_JSON = JSON.stringify(body.jwks);
       }
       // 实例 id：非空字符串才收（core 定死的注册 id，无 env 覆盖语义）；写共享 env 供业务直读。
       if (body && typeof body.id === 'string' && body.id.length > 0) {

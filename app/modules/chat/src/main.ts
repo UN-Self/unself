@@ -172,7 +172,8 @@ const serveAssets = serveAssetsFrom(assetsDir);
 const handle = startDialHome({
   // Hono 的 fetch(request, env, executionCtx) 与 CF 形状一致；env/ctx 由 host 注入。
   // 静态层先认领页面请求，未认领（含 /api/*）才进 Hono；验签面用的 CORE_JWKS_JSON
-  // 只存在建连闭包里（host 不写 env）——每个请求用 coreJwks() 补上（calendar 先例同款）。
+  // 由 host 随建连写进共享 env（与 CF 装配态 vars 同义，DO 侧验签面也读它）。
+  // 入口处再以 coreJwks() 实时值补齐，避免换钥后 env 里的旧串滞后。
   handler: async (request, env, ctx) => {
     const page = await serveAssets(request);
     if (page) return page;
