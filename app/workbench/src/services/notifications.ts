@@ -281,8 +281,9 @@ interface NotificationListRow {
 }
 
 /**
- * 当前用户最近 100 条站内通知（新→旧，同秒按 rowid 兜底）。
+ * 当前用户最近 100 条站内通知（新→旧，同秒按 id 兜底）。
  * typeLabel 取类型表 template（中文别名）；类型表无行时退回 type 原文。
+ * 排序兜底列用显式主键 id：rowid 是 SQLite 隐式列（PG 无此列，#428 真机 500 实证）。
  */
 export async function listNotifications(
   db: D1Database,
@@ -290,7 +291,7 @@ export async function listNotifications(
 ): Promise<NotificationListItem[]> {
   const rows = await db
     .prepare(
-      'SELECT n.id, n.type, t.template AS type_label, n.payload, n.is_read, n.created_at FROM notifications n LEFT JOIN notification_types t ON t.type = n.type WHERE n.user_id = ? ORDER BY n.created_at DESC, n.rowid DESC LIMIT 100',
+      'SELECT n.id, n.type, t.template AS type_label, n.payload, n.is_read, n.created_at FROM notifications n LEFT JOIN notification_types t ON t.type = n.type WHERE n.user_id = ? ORDER BY n.created_at DESC, n.id DESC LIMIT 100',
     )
     .bind(userId)
     .all<NotificationListRow>();

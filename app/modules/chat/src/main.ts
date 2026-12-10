@@ -171,8 +171,20 @@ const serveAssets = serveAssetsFrom(assetsDir);
 
 const handle = startDialHome({
   // Hono 的 fetch(request, env, executionCtx) 与 CF 形状一致；env/ctx 由 host 注入。
-  // 静态层先认领页面请求，未认领（含 /api/*）才进 Hono。
-  handler: async (request, env, ctx) => (await serveAssets(request)) ?? app.fetch(request, env, ctx),
+  // 静态层先认领页面请求，未认领（含 /api/*）才进 Hono；验签面用的 CORE_JWKS_JSON
+  // 只存在建连闭包里（host 不写 env）——每个请求用 coreJwks() 补上（calendar 先例同款）。
+  handler: async (request, env, ctx) => {
+    const page = await serveAssets(request);
+    if (page) return page;
+    const jwks = handle.coreJwks();
+    const requestEnv = {
+      ...env,
+      ...((env as Record<string, unknown>).CORE_JWKS_JSON || !jwks
+        ? {}
+        : { CORE_JWKS_JSON: JSON.stringify(jwks) }),
+    };
+    return app.fetch(request, requestEnv, ctx);
+  },
   // 带上清单：connect-manifest 响应除了 id / jwks 还会下发平台库 DSN（#422 契约）。
   manifest,
   moduleEnv: {
