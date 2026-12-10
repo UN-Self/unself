@@ -6,7 +6,7 @@ import {
   getUploadedFileMetadata,
   recordUploadedFile
 } from '../data/uploaded-files.js';
-import { decryptAttachment, encryptAttachment } from '../encryption.js';
+
 import { normalizeContentType, sanitizeFilename } from '../attachment-metadata.js';
 import { isUniqueViolation } from '../sql-compat.js';
 // #217 认证适配：/files/:key 的 token 校验从本地会话换成模块 JWT 验签 + JIT（对外行为不变：
@@ -136,13 +136,8 @@ export function registerUploadRoutes(app) {
       return new Response('Not Found', { status: 404 });
     }
 
-    let decrypted;
-    try {
-      decrypted = await decryptAttachment(c.env, await object.arrayBuffer(), key);
-    } catch (error) {
-      console.error('Failed to decrypt attachment', { key, error });
-      throw error;
-    }
+    // 附件原样存取（上游的附件加密已按 owner 决策移除：存明文、取明文）。
+    const bytes = await object.arrayBuffer();
 
     const headers = new Headers();
     object.writeHttpMetadata(headers);
@@ -170,7 +165,7 @@ export function registerUploadRoutes(app) {
       fileMetadata?.filename || object.customMetadata?.filename || key.split('/').pop() || 'file';
     headers.set('content-disposition', contentDispositionValue(dispositionKind, filename));
 
-    return new Response(decrypted.bytes, { headers });
+    return new Response(bytes, { headers });
   });
 }
 
@@ -185,10 +180,9 @@ export async function saveUploadedFile(env, session, file, { clientUploadId = nu
   const key = `${session.userId}/${Date.now()}-${crypto.randomUUID()}${extension}`;
   const filename = sanitizeFilename(file.name);
   const contentType = normalizeContentType(file.type) || 'application/octet-stream';
-  const encryptedFile = await encryptAttachment(env, await file.arrayBuffer(), key);
-  await env.FILES.put(key, encryptedFile, {
+  await env.FILES.put(key, await file.arrayBuffer(), {
     httpMetadata: { contentType, cacheControl: FILE_RESPONSE_CACHE_CONTROL },
-    customMetadata: { filename, edgechatEncryption: 'v1' }
+    customMetadata: { filename }
   });
 
   try {

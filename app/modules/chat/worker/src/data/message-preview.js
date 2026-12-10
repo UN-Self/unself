@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { decryptMessageContent } from '../encryption.js';
 import { replaceMentionTokens } from './mentions.js';
 
 export async function messagePreview(env, row) {
   if (!row.last_message_id) return null;
-  const content = await decryptMessageContent(env, row.last_message_content, {
-    channelId: row.id,
-    senderId: row.last_message_sender_id ?? 0,
-    senderContext: row.last_message_sender_kind === 'external'
-      ? `${row.last_message_source}:${row.last_message_external_sender_id}` : '',
-  });
+  const content = row.last_message_content;
   const text = content.trim();
   if (text) {
     // 预览里的 `@username` token 换成 `@displayName`（只换显示；先替换后截断，displayName 可能比 token 长）。

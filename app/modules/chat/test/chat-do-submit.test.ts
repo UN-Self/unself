@@ -88,10 +88,10 @@ describe('ChannelRoom 提交面（真库 + 真 DO 类）', () => {
     expect(body.message?.content).toBe('通过DO提交');
     expect(body.message?.sender?.username).toBe('admin');
 
-    // 落库真值：密文存储 + mention 列默认
+    // 落库真值：明文存储（owner 决策移除落库加密）+ mention 列默认
     const row = db.first<{ content: string; channel_id: number }>('SELECT content, channel_id FROM messages WHERE id = ?', body.message?.id);
     expect(row!.channel_id).toBe(1);
-    expect(row!.content).not.toBe('通过DO提交');
+    expect(row!.content).toBe('通过DO提交');
   });
 
   it('/client-action send：非成员 private 频道 → 403 forbidden', async () => {

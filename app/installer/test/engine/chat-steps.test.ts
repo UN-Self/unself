@@ -3,7 +3,7 @@
  * chat 全链路装配行为测试（#219 → #244 REST 化）：账户态替身（helpers/cf-rest-fake）+ 真实九步：
  * - 专属 D1/KV/R2 查漏补建（chat 选中时）；chat 不进记账迁移链（基线 schema 灌入）；
  * - 上传 metadata 带 DO 绑定 + 首部署 DO migrations；注册表三态（启用/停用）；
- * - 幂等：二跑零 create/put，密钥环已有不覆盖；
+ * - 幂等：二跑零 create/put；
  * - 模块面断言参数化：期望集合由 discoverModules 现场派生（不硬编码模块名）。
  */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -170,8 +170,8 @@ describe('#219 chat 全链路（干净装配「仅启用 chat」）', () => {
   });
 });
 
-describe('#219 幂等与密钥环（二跑收敛）', () => {
-  it('二跑零 create/put：D1/KV/R2 全收敛，密钥环已有不覆盖', { timeout: 240_000 }, async () => {
+describe('#219 幂等（二跑收敛）', () => {
+  it('二跑零 create/put：D1/KV/R2 全收敛', { timeout: 240_000 }, async () => {
     const first = makeCfRestFake();
     const summary1 = await runNineSteps({
       rootDir: ROOT,
@@ -182,13 +182,12 @@ describe('#219 幂等与密钥环（二跑收敛）', () => {
       workbenchDir: WB,
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),
     });
-    expect(summary1.chat).toEqual({ db: chatDbName(), kv: chatKvName(), r2: chatR2Name(), keyringAction: 'created' });
+    expect(summary1.chat).toEqual({ db: chatDbName(), kv: chatKvName(), r2: chatR2Name() });
     expect(first.state.secretPuts).toEqual([
       { worker: 'unself-workbench', name: 'JWT_PRIVATE_KEY' },
-      { worker: 'unself-module-chat', name: 'EDGECHAT_ENCRYPTION_KEYRING' },
     ]);
 
-    // 二跑：同一账户状态延续（资源已在、密钥环已在）
+    // 二跑：同一账户状态延续（资源已在）
     const second = makeCfRestFake({
       existingD1: [...first.state.d1.keys()],
       existingBuckets: [...first.state.buckets],
@@ -209,10 +208,10 @@ describe('#219 幂等与密钥环（二跑收敛）', () => {
     });
     expect(second.state.d1.size).toBe(first.state.d1.size);
     expect(second.state.secretPuts).toEqual([]);
-    expect(summary2.chat).toEqual({ db: chatDbName(), kv: chatKvName(), r2: chatR2Name(), keyringAction: 'existing' });
+    expect(summary2.chat).toEqual({ db: chatDbName(), kv: chatKvName(), r2: chatR2Name() });
   });
 
-  it('首部署密钥环注入后补 deploy（secret 生效）；已有密钥环零补部署', { timeout: 240_000 }, async () => {
+  it('chat 部署不再注入密钥环（加密已移除）：单次部署、无 secret 写入', { timeout: 240_000 }, async () => {
     const fresh = makeCfRestFake();
     await runNineSteps({
       rootDir: ROOT,
@@ -224,7 +223,8 @@ describe('#219 幂等与密钥环（二跑收敛）', () => {
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),
     });
     const chatUploads = fresh.state.uploads.filter((u) => u.worker === 'unself-module-chat');
-    expect(chatUploads.length).toBe(2); // 首部署 + secret put 后重部署
+    expect(chatUploads.length).toBe(1); // 仅首部署：无 secret 触发的补部署
+    expect(fresh.state.secretPuts.filter((s) => s.worker === 'unself-module-chat')).toEqual([]);
   });
 });
 
@@ -332,9 +332,8 @@ describe('#255 DO 迁移判定 = 记账事实（不再靠 isWorkerNew / 脚本�
     expect(migrations.steps.flatMap((s) => s.new_sqlite_classes)).toEqual(['ChannelRoom', 'Scheduler', 'UserInbox']);
     // 同一套记账（#248）：tag 记在模块账表里，不是第二张表
     expect([...(fake.state.ledgerRows.get('unself_migrations_chat') ?? [])]).toContain('do-migration:v1');
-    // 同一次运行内的重传（密钥环 secret 生效补 deploy）不再带迁移（重复 tag 会被 CF 拒，10079）
-    const last = chatUploads[chatUploads.length - 1]!;
-    expect((last.metadata as { migrations?: unknown }).migrations).toBeUndefined();
+    // 密钥环补部署已随加密移除：单次上传本身就是带 migrations 的那次
+    expect(chatUploads.length).toBe(1);
   });
 
   it('DO 类已存在（上次真部署已记账）→ 幂等重跑不带 migrations、不报错', { timeout: 240_000 }, async () => {
@@ -360,7 +359,7 @@ describe('#255 DO 迁移判定 = 记账事实（不再靠 isWorkerNew / 脚本�
       buildChatFrontend: async (i) => fakeChatFrontend(i.outDir),
       fetchJwks: async () => FIXED_JWKS,
     });
-    expect(summary.chat).toEqual({ db: chatDbName(), kv: chatKvName(), r2: chatR2Name(), keyringAction: 'existing' });
+    expect(summary.chat).toEqual({ db: chatDbName(), kv: chatKvName(), r2: chatR2Name() });
     const chatUploads = second.state.uploads.filter((u) => u.worker === 'unself-module-chat');
     expect(chatUploads.length).toBeGreaterThanOrEqual(1);
     for (const u of chatUploads) {
