@@ -192,8 +192,8 @@ export async function upsertModule(db: D1Database, reg: ModuleRegistration): Pro
     .prepare(
       `INSERT INTO module_registry (id, enabled, lifecycle, version, manifest_json, mode, entry, credential_hash) VALUES (?1, ?2, ?8, ?3, ?4, coalesce(?5, 'direct'), ?6, ?7)
        ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, lifecycle = excluded.lifecycle, version = excluded.version, manifest_json = excluded.manifest_json,
-       mode = coalesce(?5, mode), entry = coalesce(?6, CASE WHEN coalesce(?5, mode) = 'connect' THEN entry END),
-       credential_hash = coalesce(?7, credential_hash)
+       mode = coalesce(?5, module_registry.mode), entry = coalesce(?6, CASE WHEN coalesce(?5, module_registry.mode) = 'connect' THEN module_registry.entry END),
+       credential_hash = coalesce(?7, module_registry.credential_hash)
        RETURNING id, enabled, lifecycle, version, manifest_json, mode, entry, credential_hash`,
     )
     .bind(
