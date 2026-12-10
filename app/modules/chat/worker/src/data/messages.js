@@ -3,7 +3,6 @@
 import { mapDeletionNotice, getDeletionNotice } from "./deletion-notice.js";
 import { blockText, normalizeMessageBlocks } from "../message-blocks.js";
 import { userAvatarUrl } from "../profile-avatar.js";
-import { decryptMessageContent, encryptMessageContent } from "../encryption.js";
 import { pickAttachment, publicFileUrl } from "../utils.js";
 import { listMentionUsers, normalizeMentionUserIds, parseMentionUserIds, replaceMentionTokens } from "./mentions.js";
 import { isUniqueViolation, jsonIntArrayContains, sqlNow } from "../sql-compat.js";
@@ -139,26 +138,15 @@ async function mapDecryptedMessage(env, row) {
 			replyToMessageId: undefined,
 		};
 	}
-	const content = await decryptMessageContent(env, row.content, {
-		channelId: row.channel_id,
-		senderId: row.sender_id ?? 0,
-		senderContext:
-			row.sender_kind === "external" ? `${row.source}:${row.external_sender_id}` : "",
-	});
+	// 正文/引用/块列存明文（上游的落库加密已按 owner 决策移除，读侧不再解密）。
+	const content = row.content;
 	let replyTo = null;
 	if (row.reply_to_message_id) {
 		const replyId = Number(row.reply_to_message_id);
 		if (!row.reply_message_id || row.reply_deleted_at) {
 			replyTo = { id: replyId, deleted: true };
 		} else {
-			const replyContent = await decryptMessageContent(env, row.reply_content, {
-				channelId: row.channel_id,
-				senderId: row.reply_sender_id ?? 0,
-				senderContext:
-					row.reply_sender_kind === "external"
-						? `${row.reply_source}:${row.reply_external_sender_id}`
-						: "",
-			});
+			const replyContent = row.reply_content;
 			replyTo = {
 				id: replyId,
 				deleted: false,
@@ -173,9 +161,7 @@ async function mapDecryptedMessage(env, row) {
 	}
 	const message = mapMessage(row, content, replyTo);
 	if (row.content_blocks) {
-		message.blocks = JSON.parse(await decryptMessageContent(env, row.content_blocks, {
-			channelId: row.channel_id, senderId: row.sender_id ?? 0,
-		}));
+		message.blocks = JSON.parse(row.content_blocks);
 	}
 	return message;
 }
@@ -565,14 +551,10 @@ async function buildMessageRow(env, {
 		throw new Error("External sender is incomplete");
 	}
 
-	const storedContent = await encryptMessageContent(env, cleanContent, {
-		channelId,
-		senderId: normalizedSenderId ?? 0,
-		senderContext: isExternal ? `${source}:${externalId}` : "",
-	});
-	const storedBlocks = cleanBlocks ? await encryptMessageContent(env, JSON.stringify(cleanBlocks), {
-		channelId, senderId: normalizedSenderId ?? 0,
-	}) : null;
+	// 落库明文（上游的落库加密已按 owner 决策移除）。storedContent/storedBlocks 命名保留，
+	// 减少 diff 噪音：存取两侧都是原文。
+	const storedContent = cleanContent;
+	const storedBlocks = cleanBlocks ? JSON.stringify(cleanBlocks) : null;
 	const attachmentKeys = cleanBlocks ? JSON.stringify(cleanBlocks.filter(block => block.type === 'attachment').map(block => block.attachment.key)) : null;
 	const normalizedClientMessageId = isExternal
 		? null

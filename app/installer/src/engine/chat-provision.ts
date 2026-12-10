@@ -8,12 +8,10 @@
  *   上游 23 个 migration 不搬，无「已应用迁移文件」记账问题）；
  * - KV/R2/DO/Secret：会话、附件、实时 —— 由 chat 包配置声明，装配器按声明供给。
  * - KV `unself-chat-sessions`：会话/实时票券（worker 绑定名 SESSIONS）；
- * - R2 `unself-chat-files`：附件（worker 绑定名 FILES；可选增强，缺绑定时代码判空降级）；
- * - Secret `EDGECHAT_ENCRYPTION_KEYRING`：AES-256-GCM 消息加密密钥环，缺失时本地生成注入
- *   （已有绝不覆盖——与 core JWT_PRIVATE_KEY 同款幂等纪律）。
+ * - R2 `unself-chat-files`：附件（worker 绑定名 FILES；可选增强，缺绑定时代码判空降级）。
+ *   上游的消息/附件加密已按 owner 决策移除，不再供给 `EDGECHAT_ENCRYPTION_KEYRING` secret。
  * #244：供给全部走 CF REST（#65），部署配置仅作生成物核对（不再是 wrangler 的输入）。
  */
-import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -45,9 +43,6 @@ export function chatKvName(): string {
 export function chatR2Name(): string {
   return resourceName('chat-files');
 }
-/** chat worker 的加密密钥环 secret 名（上游 Bindings 契约，EDGECHAT_ 前缀）。 */
-export const CHAT_KEYRING_SECRET = 'EDGECHAT_ENCRYPTION_KEYRING';
-
 /** worker 侧 KV 绑定名（app/modules/chat/wrangler.jsonc）。
  * #231：worker 已无 SESSIONS 消费方（见 CHAT_KV_NAME 注释），生成配置暂时代持至 M3 清退。 */
 const KV_BINDING = 'SESSIONS';
@@ -76,17 +71,6 @@ export async function ensureChatR2Bucket(
   log: (msg: string) => void,
 ): Promise<'exists' | 'created'> {
   return ensureR2Bucket(client, accountId, chatR2Name(), log);
-}
-
-/**
- * 生成新 chat 加密密钥环（AES-256-GCM，32B 随机 → base64（标准带 padding））：
- * `{ activeKeyId:'v1', keys:{ v1:<base64> } }`——与 worker encryption.js 的 keyring 解析
- * 及 app/modules/chat/test/chat-test-factory.ts 的 TEST_KEYRING 同形状。
- * 仅缺失时调用；明文不落盘不打印（喂 secret put 管道后即弃）。
- */
-export function generateChatKeyring(): string {
-  const key = randomBytes(32).toString('base64');
-  return JSON.stringify({ activeKeyId: 'v1', keys: { v1: key } });
 }
 
 /** chat 包 wrangler.jsonc 中与部署面相关的绑定描述（解析结果形状）。 */

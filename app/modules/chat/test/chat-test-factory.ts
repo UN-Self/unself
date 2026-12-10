@@ -24,12 +24,6 @@ import { fileURLToPath } from 'node:url';
 
 import { hashPassword } from '../worker/src/auth.js';
 
-/** 测试固定密钥环（32 字节 base64，v1 单键）——env 形状与 .dev.vars 种子一致。 */
-export const TEST_KEYRING = JSON.stringify({
-  activeKeyId: 'v1',
-  keys: { v1: 'WkRhyAiq6hu6J7wHEIvM+8fmRoL6rvhezCfM3Fga7M8=' },
-});
-
 /** node:sqlite 的 null 原型行 → 普通对象（与真 D1 返回形状一致）。 */
 function plainRow<T>(row: Record<string, unknown>): T {
   return { ...row } as T;
@@ -224,7 +218,6 @@ export interface ChatTestEnv {
   MODULE_ID?: string;
   /** #217 可选 iss 校验（默认不设，以 aud 锁定为主）。 */
   CORE_ISSUER?: string;
-  EDGECHAT_ENCRYPTION_KEYRING: string;
   ADMIN_USERNAMES: string;
   MESSAGE_RETENTION_DAYS: string;
   SOFT_DELETE_RETENTION_DAYS: string;
@@ -246,7 +239,6 @@ export interface ChatTestEnv {
 /** 默认 vars（与 wrangler.jsonc/.dev.vars 对齐）。 */
 export const TEST_VARS: Omit<ChatTestEnv, 'DB' | 'SESSIONS'> = {
   MODULE_ID: 'chat',
-  EDGECHAT_ENCRYPTION_KEYRING: TEST_KEYRING,
   ADMIN_USERNAMES: 'admin',
   MESSAGE_RETENTION_DAYS: '7',
   SOFT_DELETE_RETENTION_DAYS: '60',

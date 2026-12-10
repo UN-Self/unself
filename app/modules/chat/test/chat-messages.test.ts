@@ -183,13 +183,12 @@ describe('chat 消息收发主链路（真库集成）', () => {
     expect(message.sender.username).toBe('core:u_admin');
     expect(message.sender.displayName).toBe('管理员');
 
-    // 落库的是密文（直查真库）：明文与密文不同、明文不出现在存储层
+    // 落库的是明文（owner 决策移除落库加密）：存储层与返回值一致
     const row = db.first<{ content: string }>('SELECT content FROM messages WHERE id = ?', message.id);
     expect(row).not.toBeNull();
-    expect(row!.content).not.toBe('第一条消息');
-    expect(row!.content.includes('第一条消息')).toBe(false);
+    expect(row!.content).toBe('第一条消息');
 
-    // 读回：内容/发送者真值一致（解密链路走通）
+    // 读回：内容/发送者真值一致
     const list = await listMessages(token, '');
     expect(list.status).toBe(200);
     const mine = list.messages.find((item) => item.id === message.id);
@@ -261,7 +260,7 @@ describe('chat 消息收发主链路（真库集成）', () => {
 });
 
 
-describe('有序图文消息（真实路由/SQLite/加密）', () => {
+describe('有序图文消息（真实路由/SQLite）', () => {
   it('一次发送保留多图顺序，元数据由服务端恢复；重试幂等、全部附件鉴权与撤回清理', async () => {
     const mint = await mintSetup();
     const token = await mint();
@@ -292,7 +291,7 @@ describe('有序图文消息（真实路由/SQLite/加密）', () => {
     expect((replay.json.message as Message).id).toBe(message.id);
     expect(db.first<{ n: number }>('SELECT COUNT(*) AS n FROM message_attachments')?.n).toBe(2);
     const stored = db.first<{ content_blocks: string }>('SELECT content_blocks FROM message_block_payloads WHERE message_id=?', message.id)!;
-    expect(stored.content_blocks).not.toContain('中间说明');
+    expect(stored.content_blocks).toContain('中间说明'); // 落库明文（owner 决策移除落库加密）
     expect((await listMessages(peer, '')).messages.find(m => m.id === message.id)).toMatchObject({ blocks: message.blocks });
     for (const key of keys) {
       expect(await canAccessFile(db.d1, key, peerId)).toBe(true);

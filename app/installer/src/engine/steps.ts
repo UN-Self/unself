@@ -49,7 +49,6 @@ import {
 import { buildAssetManifest, startAssetSession, uploadMissingAssets } from './rest/assets';
 import type { WorkerBinding } from './rest/workers';
 import {
-  CHAT_KEYRING_SECRET,
   CHAT_MODULE_ID,
   chatDbName,
   chatKvName,
@@ -57,7 +56,6 @@ import {
   chatWranglerConfig,
   ensureChatResources,
   ensureChatR2Bucket,
-  generateChatKeyring,
   readChatPackageConfig,
 } from './chat-provision';
 import {
@@ -208,7 +206,7 @@ export interface RunNineStepsOptions {
   ensureTotalTls?: () => Promise<void>;
   /** 测试注入口：覆盖 unself.config.jsonc（默认 loadUnselfConfig(rootDir)）。 */
   configOverride?: UnselfConfig;
-  /** 测试注入口：拦截 secret put（secretName 区分 core JWT 与 chat 密钥环）。 */
+  /** 测试注入口：拦截 secret put（core JWT 私钥 / 模块 S3 凭据等写入面）。 */
   putSecret?: (workerName: string, value: string, secretName: string) => Promise<void>;
   /** 自备 S3 凭据（#310）；缺省从环境变量读（resolveS3Credentials），测试可注入。 */
   s3Credentials?: { accessKeyId: string; secretAccessKey: string };
@@ -279,8 +277,7 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
   const modules = await discoverModules(rootDir, moduleIds(entries), entries);
   const selected = modules.filter((m) => m.selected);
   validateS3Storage(config);
-  /** chat 密钥环动作（选中 chat 时在步骤④赋值；未选中 undefined）。 */
-  let chatKeyringAction: 'created' | 'existing' | undefined;
+  // chat 密钥环已随上游加密移除（owner 决策）而退役；步骤④不再写入。
 
   // unself.lock 提前读取（#272）：撞车守卫要用它的资源台账判定「同名资源是否属于本实例」；
   // 来源解析（②½）也要用它做 reuse/drift 决策。
@@ -850,22 +847,6 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
       rep.log(`模块 ${mod.id} 子域就绪（${moduleBaseUrlOf(mod.id)}，workers.dev）`);
     }
     if (isChat) {
-      const hasKeyring = await hasWorkerSecret(client, accountId, moduleWorkerName(mod.id), CHAT_KEYRING_SECRET);
-      if (!hasKeyring) {
-        const keyring = generateChatKeyring();
-        if (input.putSecret) {
-          await input.putSecret(moduleWorkerName(mod.id), keyring, CHAT_KEYRING_SECRET);
-          rep.log(`写入 secret ${CHAT_KEYRING_SECRET}（测试注入口）`);
-        } else {
-          await putWorkerSecret(client, accountId, moduleWorkerName(mod.id), CHAT_KEYRING_SECRET, keyring);
-        }
-        // secret 生效需重部署（重传同产物；不带 DO migrations——已建类）
-        await moduleUpload();
-        chatKeyringAction = 'created';
-      } else {
-        rep.log(`${CHAT_KEYRING_SECRET} 已配置：沿用现有加密密钥环`);
-        chatKeyringAction = 'existing';
-      }
       if (chatFiles?.kind === 's3') {
         // 自备 S3 凭据（#310）：部署进程环境变量 → worker secret（不落 config/unself.lock）。
         const creds: S3Credentials = input.s3Credentials ?? resolveS3Credentials();
@@ -1058,7 +1039,6 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
           db: chatDbName(),
           kv: chatKvName(),
           r2: chatR2Name(),
-          keyringAction: chatKeyringAction!,
         }
       : undefined,
     setup: setup.status === 'sealed' ? { sealed: true as const } : { setupUrl: `/setup?token=${setup.token}` },
@@ -1172,8 +1152,6 @@ export interface Summary {
     db: string;
     kv: string;
     r2: string;
-    /** 密钥环 Secret 动作：首部署生成注入 / 沿用既有（幂等）。 */
-    keyringAction: 'created' | 'existing';
   };
   /** 部署期主题体检结果（§6.5.8）；测试注入无 themeCheck 时为 []。 */
   themeChecks: ThemeCheckResult[];

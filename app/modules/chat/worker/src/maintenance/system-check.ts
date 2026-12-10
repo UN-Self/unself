@@ -54,10 +54,7 @@ function absent(id: string, optional = false): Check {
 
 export function inspectEnvironment(env: MaintenanceEnv) {
   const present = (name: string) => typeof env[name] === 'string' && (env[name] as string).trim().length > 0;
-  const encryptionPresent = present('EDGECHAT_ENCRYPTION_KEYRING') ||
-    (present('EDGECHAT_ENCRYPTION_ACTIVE_KEY_ID') && Object.keys(env).some((key) => /^EDGECHAT_ENCRYPTION_KEY_\d+$/.test(key) && present(key)));
   return [
-    { name: 'EDGECHAT_ENCRYPTION_KEYRING / EDGECHAT_ENCRYPTION_ACTIVE_KEY_ID + EDGECHAT_ENCRYPTION_KEY_N', required: true, present: encryptionPresent },
     ...['ADMIN_USERNAMES', 'MESSAGE_RETENTION_DAYS', 'SOFT_DELETE_RETENTION_DAYS', 'MAX_FILE_SIZE', 'ALLOWED_FILE_TYPES'].map((name) => ({ name, required: false, present: present(name) }))
   ];
 }

@@ -2,7 +2,6 @@
 /**
  * chat 装配单元行为测试（#219；#244 REST 化后）：
  * - ensureChatResources：chat 专属 D1/KV 查漏补建（注入 RestClient 替身）；
- * - generateChatKeyring：AES-256 密钥环形状（worker encryption.js 可解析）；
  * - readChatPackageConfig：包配置解析 + 形状人话报错；
  * - chatWranglerConfig：/m/chat/* 路由、D1/KV/R2/DO 绑定、vars 直通、确定性（字节级一致）；
  * - moduleWorkerEntry：包 main 入口解析（hello=src/index.ts、chat=worker/src/index.js）。
@@ -18,7 +17,6 @@ import {
   chatR2Name,
   chatWranglerConfig,
   ensureChatResources,
-  generateChatKeyring,
   readChatPackageConfig,
 } from '../../src/engine/chat-provision';
 import { moduleWorkerEntry } from '../../src/engine/assemble';
@@ -80,20 +78,6 @@ describe('ensureChatResources（REST 查漏补建）', () => {
     const fake = restFake({ existingD1: [chatDbName()], existingKv: [chatKvName()] });
     await ensureChatResources(fake.client, 'ACC', () => {});
     expect(fake.calls.some((c) => c.method === 'POST')).toBe(false);
-  });
-});
-
-describe('generateChatKeyring（AES-256-GCM 密钥环）', () => {
-  it('形状与 worker encryption.js 解析契约一致：activeKeyId + keys.v1 = 32B 标准 base64', () => {
-    const keyring = JSON.parse(generateChatKeyring()) as { activeKeyId: string; keys: Record<string, string> };
-    expect(keyring.activeKeyId).toBe('v1');
-    const key = keyring.keys.v1!;
-    expect(Buffer.from(key, 'base64')).toHaveLength(32);
-    expect(key).toMatch(/^[A-Za-z0-9+/]+={0,2}$/);
-  });
-
-  it('两次生成互不相同（随机性）', () => {
-    expect(generateChatKeyring()).not.toBe(generateChatKeyring());
   });
 });
 

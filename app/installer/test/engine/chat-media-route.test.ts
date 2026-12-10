@@ -15,7 +15,7 @@ const factoryUrl = new URL('../../test/chat-test-factory.ts', chatEntry);
 const { createChatDb, MemoryKv, TEST_VARS } = await import(factoryUrl.href);
 const { installRoomDo } = await import(new URL('../../test/do-stub.ts', chatEntry).href);
 
-it('装配后的附件链路：真 JWT 上传与解密读取，公开频道消息附件也须登录', async () => {
+it('装配后的附件链路：真 JWT 上传与明文读取，公开频道消息附件也须登录', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'unself-chat-media-'));
   const db = createChatDb();
   try {
@@ -62,7 +62,7 @@ it('装配后的附件链路：真 JWT 上传与解密读取，公开频道消�
     expect(downloaded.headers.get('content-type')).toBe('image/png');
     expect(downloaded.headers.get('cache-control')).toBe('private, no-store');
     expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(image);
-    expect(stored.get(file.key)?.bytes).not.toEqual(image);
+    expect(stored.get(file.key)?.bytes).toEqual(image); // 存储层明文（owner 决策移除附件加密）
     expect((await request(file.url)).status).toBe(403);
     expect((await request(file.url, { headers: { authorization: `Bearer ${await sign('media-other')}` } })).status).toBe(403);
     const sent = await request('/api/v1/rooms/public/1/messages', {
