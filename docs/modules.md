@@ -5,7 +5,7 @@
 
 ## 0. 一句话
 
-声明一个 `manifest.json`，用 `@unself/sdk` 接认证、调 core 能力，能被连上——就这些。功能怎么实现、用什么框架、数据怎么存，平台一概不关心。
+声明一个 `manifest.json`，用 `@unself/sdk` 接认证、调 core 能力，能被连上——就这些。功能怎么实现、用什么框架、表结构怎么设计，平台一概不关心；数据放哪由部署环境定（见 4.2）。
 
 模块是自包含的部署单元，靠三条通道跟壳协作：manifest（声明）、`@unself/sdk`（认证与调用）、Core API（能力面）。
 
@@ -33,7 +33,7 @@ unself-todo-1.2.0.tgz
 ├─ manifest.json     契约声明（唯一必需，见第 3 节）
 ├─ worker.js         预构建、自包含；runtimes 含 worker 时必需
 ├─ assets/           模块页静态文件；只含 var(--unself-*) 名字，不含值
-├─ migrations/       可选：000N_*.sql，在 core 里自建表时用
+├─ migrations/       可选：000N_*.sql，用平台库时在模块专属库/schema 里建表（见第 6 节）
 ├─ config.schema     可选：配置页字段声明（见第 5 节）
 ├─ theme.json        可选：模块自己的皮肤（默认跟随实例主题）
 ├─ docker/           可选：Node 运行体的镜像/端口/健康检查参考；壳不消费
@@ -106,7 +106,7 @@ flowchart LR
 - 自托管形态：core 在核心库里开**专属 schema + 专属角色**，握手时下发连接串（模块代码仍按 D1 形状写，`env.DB` 由适配层承担）
 - 文件：CF 同桶分前缀（约定式）；自托管给 S3 endpoint + 凭据
 
-**模块自带库/桶是唯一的例外**：模块在自己 env 里显式写了外部连接，即为自管——core 不建、不碰、不迁、不删。manifest 里不再声明落点（原 `storage` / `tables` 字段删除）。
+**模块自带库/桶是唯一的例外**：模块在自己 env 里显式写了外部连接，即为自管——core 不建、不碰、不迁、不删。
 
 **混搭（模块与 core 不同环境）不承诺支持**，但留缝：模块侧可用第 4 节的「直连」接入（登记模块 id + 地址，https 强制、localhost 豁免），存储面不跨环境——跨环境时模块自带存储。有意排除的组合见下表。
 
@@ -170,7 +170,7 @@ flowchart LR
     K["/.well-known/jwks.json<br/>core 签名公钥"]
     A["/api/module-api/*<br/>验模块 token（aud=模块 id）<br/>按注册表 permissions 放行"]
     T["隧道转发 /m/id/<br/>仅反连模式"]
-    L["/life/export · /life/purge<br/>卸载时 core 调模块<br/>两种模式都适用"]
+    L["/life/export · /life/purge<br/>模块生命周期端点<br/>备份导出 / 模块侧清除"]
   end
 
   subgraph MOD["模块（同一份 npm 包，两种部署形态）"]
@@ -200,7 +200,7 @@ flowchart LR
   | 参数 | 取值 | 理由 |
   |---|---|---|
   | 形态 | 核心签名的 JWT | 模块只验签，不需懂 OIDC |
-  | aud | 实例 id | token 不能跨模块重放 |
+  | aud | 模块 id | token 不能跨模块重放 |
   | 有效期 | 10 分钟 + 静默续期 | 短时效是主要吊销手段 |
   | sub | 核心内部稳定用户 id | 换身份源不影响模块数据 |
   | 交付 | postMessage 握手 | 不进 URL、Cookie、日志 |
@@ -210,7 +210,7 @@ flowchart LR
 - **根路径**：模块代码按部署在根路径写，`/m/<id>/` 前缀由宿主剥掉，模块不实现前缀逻辑。
 - **CSP / CORS**：自托管模块页必须带 `frame-ancestors <壳的 origin>`；`coreOrigin` 跨域必填，禁止 `'*'`。
 - **SDK 只有一种用法**：`import { x } from '@unself/sdk'`，普通依赖，平台不注入、模块不自带副本。
-- **健康检查与生命周期**：`GET /api/health`；`GET /life/export`、`POST /life/purge`（卸载「导出并删除」/「直接删除」）。
+- **健康检查与生命周期**：`GET /api/health`；`GET /life/export`、`POST /life/purge`——模块生命周期端点（备份导出与模块侧清除）。卸载由平台删专属资源（见 [architecture.md](architecture.md)），不经这些端点。
 - **反连宿主**：`@unself/sdk/host`，env `UNSELF_CORE_URL` + `UNSELF_MODULE_KEY`，可选 `UNSELF_MODULE_ADDR`；不读 `.env` 文件，加载归调用方。
 - **env 与执行上下文是注入的**：模块写 `(request, env, ctx)`，CF 由平台注入，自部署由 host 注入（`moduleEnv.durableObjects` / `moduleEnv.alarms`，见 `@unself/sdk/host` 的类型定义）。
 - **实例 id**：注册时定死，落注册表，`/m/<id>/`、隧道分片、`aud`、存储记账、审计全用它。模块不得硬编码自己的 id：反连由握手响应 `{ id }` 下发（host 负责交给模块），CF 部署态不需要知道。

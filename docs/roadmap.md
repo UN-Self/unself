@@ -4,7 +4,7 @@
 
 ## 已经在仓库里
 
-- 平台：安装器把 core 和 workbench 部署到 Cloudflare。另一条路是 Docker 拉起 workbench。安装器不装模块。
+- 平台：安装器把 core 和 workbench 部署到 Cloudflare，向导第③步可勾选模块同次装上（默认不勾）。另一条路是自己拉起 workbench。
 - 模块：都是 npm 包，用 `npm pack` 打包。Cloudflare 上由工作台部署成 Worker；也可以用其他方式跑同一个包。
 - 聊天：`app/modules/chat`（`@unself/chat`）。频道消息、附件、已读回执在这个模块里。代码从 EdgeChat 搬来，许可证是 GPL-3.0，不打进核心。
 - hello 模块、工作台壳、邀请和登录、可选的邮件通知。

@@ -16,8 +16,8 @@
  * - 表名硬护栏 `<模块id>_` 前缀与禁跨模块外键在 tables 检查落地，validate 汇总报告；
  *   与落点无关（落点由 core 按部署环境提供），迁移护栏照旧管表名与外键。
  * - 未知字段出 warning 不拦人（决策 #57：增量变更不拦——新字段有默认值即可）。
- *   storage/tables 已随 PR #421 从清单删除：写了它们现在也报未知字段 warning，
- *   而不是被 schema 剥掉后静默装作不存在。
+ *   storage/tables 不是清单字段（落点由 core 按部署环境提供）：写了它们报未知字段
+ *   warning，而不是被 schema 剥掉后静默装作不存在。
  */
 import {
   compareContractVersion,
@@ -335,9 +335,9 @@ export function validateModulePackage(input: ModulePackageInput): ValidateResult
       });
     }
 
-    // ② 迁移与实现一致性（原 ②③ 随 PR #421 删除）：使用平台库的模块在专属库/schema 内自建表，
-    //    包内 migrations/ 仍由平台执行；表名前缀与外键护栏（sharedGuardProblems）继续管
-    //    迁移文本本身：申报清单已不存在，只对照「迁移建的表必须带模块前缀、外键不得跨模块」。
+    // ② 迁移与实现一致性：使用平台库的模块在专属库/schema 内自建表，
+    //    包内 migrations/ 由平台执行；表名前缀与外键护栏（sharedGuardProblems）管
+    //    迁移文本本身：迁移建的表必须带模块前缀，外键不得跨模块。
     const hasMigrations = Object.keys(input.migrations ?? {}).length > 0;
     const migrationEntries = Object.entries(input.migrations ?? {});
     if (hasMigrations) {

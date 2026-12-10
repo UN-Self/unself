@@ -7,12 +7,10 @@ import { isValidSpdxExpression } from './spdx';
  * 权威字段表：docs/modules.md §3；本文件是词表与契约版本的权威去处。
  *
  * 冻结字段：id / version / route / runtimes / config / compat / icon / description / permissions
- * 已删除（#56）：capabilities（「模块提供什么功能」不属 core 契约，放错层）与 requires（恒定值、无消费者）。
- * 已删除（PR #421）：storage / tables——数据落点不是模块属性也不是安装选项，
- * 由 core 按部署环境提供（CF 形态 = 专属 D1 库并绑定；自托管 = 专属 schema + 角色）；
+ * 数据落点由 core 按部署环境提供（CF 形态 = 专属 D1 库并绑定；自托管 = 专属 schema + 角色）；
  * 模块自带库/桶是唯一例外，写在模块自己的 env 里（docs/modules.md §4.2）。
- * 已收敛（#349 U9）：entry 移出清单——地址只由 core 定（注册表 entry 列；反连 = core 在
- * connect-register 写 /m/<id>/，CF = 装配器写实例地址）。清单里声明 entry 直接拒绝（防双源漂移）。
+ * 地址只由 core 定（#349 U9）：注册表 entry 列；反连 = core 在 connect-register 写 /m/<id>/，
+ * CF = 装配器写实例地址。清单里声明 entry 直接拒绝（防双源漂移）。
  */
 
 /**
@@ -39,8 +37,7 @@ export const ModulePermissionSchema = z.enum(MODULE_PERMISSIONS);
 /**
  * 运行体（#369）：模块能跑在哪个进程上——`worker` = workerd，`node` = Node 进程。
  * 只回答「跑在哪」，不回答「怎么接入」：接入由有没有对外地址决定（直连 / 反连），
- * 两种运行体都能走任一接入。原 `docker` 是分发形式不是运行体（docker 里跑的也是 node），
- * 原 `external` 是入站能力不是运行时，两者都不是这根轴上的值，已删。
+ * 两种运行体都能走任一接入。docker 是分发形式（docker 里跑的也是 node），不入这根轴。
  */
 export const ModuleRuntimeSchema = z.enum(['worker', 'node']);
 
@@ -148,8 +145,8 @@ export const ModuleManifestSchema = z
         });
       }
     }
-    // #349 U9 地址只由 core 定：清单不再承载 entry（字段已从 schema 移除，zod 对象层
-    // 自动剥离）——自报/装配链路靠「parse 后落库」自然剥掉地址，真值面只剩注册表 entry 列。
+    // #349 U9 地址只由 core 定：清单 schema 不含 entry（zod 对象层自动剥离未知键），
+    // 自报/装配链路靠「parse 后落库」自然剥掉地址，真值面只剩注册表 entry 列。
   });
 
 /** URL → origin 归一化：非 http(s)/解析失败 → null（供 coreOrigin 校验共用）。 */

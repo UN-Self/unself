@@ -88,7 +88,7 @@ const USAGE: string[] = [
   '  module add <来源>    解析来源（npm:/github:/https:/file:）→ 写 config+lock 并预暂存',
   '                    --as <名字> 覆盖实例内 id；解析会做未知能力门禁（点名声拒）',
   '  module validate [目录]  对模块目录跑 §7 六类发布前硬检查（缺 manifest 即人话错）',
-  '  module remove <id>    卸载模块：撤路由 → 删 Worker → 按 tables 清单删表 → 清记账 → 注册表移除',
+  '  module remove <id>    卸载模块：撤路由 → 删 Worker → 删专属 D1 库 → 清记账 → 注册表移除',
   '                    （成功后同步从 unself.config.jsonc 的 modules 段移除；不在 config 里则拒不动作）',
   '  deploy [--allow-adopt] [--yes]  CI/逃生门：对当前实例直达九步装配（等价向导④）',
   '                    --allow-adopt = 撞车守卫放行（台账证明不了归属时显式接管同名资源）',

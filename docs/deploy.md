@@ -1,6 +1,6 @@
 # 部署指南
 
-平台（core 和 workbench）有两条路。模块的装法见下（不由安装器部署）。两边可以混搭：所有的包都可以根据你的喜好部署 cf，裸机，docker，k8s，随意混搭。
+平台（core 和 workbench）有两条路：Cloudflare 安装器，或自托管——包是 npm 包、跑在 Node 里，裸机 / Docker / K8s 皆可。数据落点随 core 的部署环境走，跨环境混搭不承诺（见 [modules.md](modules.md) §4.2）。模块可以在安装时随安装器一起装到 Cloudflare（向导第③步勾选，默认不勾），也可以自行部署后登记接入，见下「模块」节。
 
 ## 平台
 
@@ -15,9 +15,21 @@ npx @unself/installer@latest
 走 Cloudflare 自己的资源：账号、Worker、数据库都在你的 CF 账户里。向导跑完后，用它给出的一次性链接设管理员，然后登录工作台。
 
 
-### 2. Docker
+### 2. 自托管
 
-不走 Cloudflare。一个容器，一个 Node 进程，镜像里没有 wrangler。镜像装的是发布包
+不走 Cloudflare。跑的是发布包 `@unself/workbench@<dist-tag>`，装法随你挑：
+
+#### 裸机（Node）
+
+```sh
+npx @unself/workbench start
+```
+
+环境变量同下表（`UNSELF_VERSION` 除外——裸机装哪个版本就跑哪个）。首启的一次性 setup 链接打在终端输出里。
+
+#### Docker
+
+一个容器，一个 Node 进程，镜像里没有 wrangler。镜像装的是发布包
 `@unself/workbench@<dist-tag>`，跑的是跟裸机 `npx @unself/workbench start` 同一个 bin。
 
 ```sh
@@ -62,17 +74,21 @@ pg 服务挂在 `profile: pg` 下，默认 `up` 不会起它。PG 未就绪时 w
 
 ## 模块
 
-模块默认不由安装器部署但是 installer 有专门的步骤可以部署你想部署在 cf 的模块，如果是其他部署方式则参考以下方式。workbench 已经在跑之后，再选下面其中一种。
+模块有两种装法。
+
+**随安装器装到 Cloudflare（最常用）**：一开始就用安装器、且全部部署在 Cloudflare 时，向导第③步「启用模块」里勾选想装的模块（默认不勾），它们会与 core 和 workbench 同次部署到 Cloudflare——模块用平台库时，专属 D1 由安装器建好并绑定。
+
+**workbench 已经在跑之后再装**：选下面其中一种。
 
 ### 1. 在 workbench 里建成 Cloudflare Worker
 
 打开已部署好的 workbench，到「新建模块」，填 Cloudflare API token。workbench 用这个 token 拉模块包，部署成一个 CF Worker。token 只在这次操作里用，不进库。
 
-这条路要求平台侧能代你调 Cloudflare。平台本身是 Docker 起的也可以，只要这次操作拿得到有权限的 token。
+这条路要求平台侧能代你调 Cloudflare。平台本身是自托管起的也可以，只要这次操作拿得到有权限的 token。
 
-### 2. 自己用 Docker 起模块，再连上 workbench
+### 2. 自己起模块，再连上 workbench
 
-模块容器你自己构建、自己启动。启动前写上：
+模块自己构建、自己启动（Docker、裸机皆可）。启动前写上：
 
 | 变量 | 作用 |
 |---|---|
@@ -83,4 +99,4 @@ pg 服务挂在 `profile: pg` 下，默认 `up` 不会起它。PG 未就绪时 w
 
 > 另一种情况：模块自己有对外地址（自建反代 / 自有域名）时不用反连。在 workbench 「新增模块 → Cloudflare 部署」里选「我已有地址」，填模块 id 和地址即可登记，壳直接拿它当 iframe src。
 
-`.env` 文件不会被宿主自动读。Docker 要用 compose 的 `env_file`，或在启动命令里把变量传进去。
+`.env` 文件不会被自动读。Docker 用 compose 的 `env_file`；裸机在启动命令里传变量。

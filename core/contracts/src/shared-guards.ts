@@ -6,8 +6,7 @@
  * **单一实现**：#248 装配期的硬校验（app/installer/src/engine/migrate.ts）与发布期
  * `unself module validate` 共用这一份——两处各写一套必然漂移，而漂移只在装到一半时才暴露。
  *
- * schema 层不再兜护栏②（tables 申报字段已随 PR #421 从清单删除）；护栏③（外键）
- * 是迁移文本级检查，归这里与 validate；表名前缀照旧管迁移文件本身。
+ * 护栏③（外键）是迁移文本级检查，归这里与 validate；表名前缀照旧管迁移文件本身。
  */
 import { parseSqlStructure } from './sql-tables';
 
