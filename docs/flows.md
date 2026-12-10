@@ -6,8 +6,8 @@
 
 ```mermaid
 flowchart TD
-  subgraph P[平台：安装器只装 core + workbench，不装模块]
-    A["npx @unself/installer 或 compose up workbench<br/>CF / Docker / 裸机 / k8s 都行"]
+  subgraph P[平台：安装器装 core + workbench，向导第③步可勾选模块同次装到 Cloudflare（默认不勾）]
+    A["npx @unself/installer（CF）或自托管拉起 workbench<br/>裸机 / Docker / k8s 皆可"]
   end
   A --> S["一次性 setup 链接 → 设管理员"]
 
@@ -23,7 +23,7 @@ flowchart TD
 
 没设管理员之前，谁拿到那条一次性链接，谁就能接管这个实例。
 
-平台和模块各自升级。重跑安装器或重拉 workbench 容器，只动平台。模块的装、换、卸不改 core 的产物。
+平台和模块各自升级。重跑安装器或重拉 workbench 容器，只动平台与同次勾选的模块；模块之后单独装、换、卸不改 core 的产物。
 
 ## 链路 1：新人入职（邀请制 + 审批双门）
 
@@ -165,16 +165,16 @@ flowchart TB
 
 ## 模块怎么拿到资源
 
+落点由部署环境推出：模块连上 core 后，平台库、文件桶和通知的可用面取决于 core 跑在哪（见 [modules.md](modules.md) §4.2 矩阵）。模块自己的库、桶和外部服务写在自己的 env 里，core 不代管也不初始化。
+
 ```mermaid
 flowchart TB
-  Pick["安装时选定落点：core / self"] --> Connect["模块启动用 env 里的 key 向 core 校验并连上"]
-  Connect --> Core["core 落点：连上后按能力初始化<br/>库 / 桶 / 通知"]
-  Connect --> Self["self 落点：模块自己的库和桶<br/>地址写在自己的 env 里"]
-  Core --> Ref["业务数据只存对象引用<br/>文件和附件同上"]
+  Connect["模块启动，用 env 里的 key 向 core 校验并连上"]
+  Connect --> Platform["平台化资源：随部署环境推出<br/>（CF 专属 D1 / 自托管专属 schema、对象桶、通知）"]
+  Connect -.-> Self["模块自带：库 / 桶 / 外部服务<br/>连接写在自己的 env 里，core 不碰"]
+  Platform --> Ref["业务数据只存对象引用<br/>文件和附件同上"]
   Self --> Ref
 ```
-
-core 不管模块的 env。落点不写在 env 里，安装时选；连接信息也不写进 env，连上之后向 core 要。模块自己的库、桶和外部服务写在自己的 env 里，core 不代管也不初始化。
 
 ## 链路 5：Gitea 联动（通知内部化）
 
@@ -199,6 +199,6 @@ flowchart TB
   B["② 核心立即撤销该成员的模块访问权"]
   C["③ 模块收到停用事件，清理会话"]
   D["④ 配了 Provisioning 适配器：禁用邮箱 / 应用密码 / 账号"]
-  E["⑤ 可选：按团队策略归档成员数据<br/>core 的库或 S3，或模块自己 env 里的存储"]
+  E["⑤ 可选：按团队策略归档成员数据<br/>模块专属库或平台对象桶，或模块自己 env 里的存储"]
   A --> B --> C --> D --> E
 ```

@@ -8,7 +8,7 @@
  * 支持的 YAML 子集（docs/modules.md §3 字段表的书写形态）：
  * - 顶层标量 `key: value`（行尾 `# 注释` 剥除）；
  * - 顶层空值 key 开启块：缩进 list 项 `  - item`，或一层嵌套标量 `key: value`
- *   （以点路径记，如 license.<子键>；storage/tables 已随 PR #421 删除，不再解析）；
+ *   （以点路径记，如 license.<子键>）；
  * - flow 式 `key: [a, b]` **不支持**——直接报错而非静默丢（#64：静默丢会致权限漏授）。
  */
 
@@ -159,7 +159,7 @@ export function manifestYamlToCandidate(parsed: ParsedManifestYaml): ManifestCan
     // 只有完全省略才 omit —— 省略时 pack 才回落平台默认
     ...(license.present ? { license: license.value } : {}),
     ...(lists.permissions ? { permissions: lists.permissions } : {}),
-    // storage/tables 已随 PR #421 删除（落点由 core 按部署环境提供）；清单里写了也不带出，
+    // 落点由 core 按部署环境提供，storage/tables 不是清单字段；清单里写了也不带出，
     // 靠 schema 层剥掉或由 validate 报未知字段——解析层不做特判，保持单一真相源在 schema。
     // config（#349 U8）：list-of-maps 按声明顺序带出。YAML 子集的值恒为字符串，
     // 字段名形已知（required=default=boolean、options=list）——在此按字段名形转换成

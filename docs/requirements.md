@@ -1,7 +1,7 @@
 # Unself 自托管协作平台需求清单
 
 > 状态：架构决策 v2（2026-09-06）
-> 背景：Unself 做的是自托管团队协作。平台两条路：安装器只把 core 和 workbench 部署到 Cloudflare，或者用 Docker 拉起 workbench。模块另装。文里出现的 unself.cn、Stalwart 和 Gitea 都是团队自己的参考部署，不是产品强制要依赖的东西。
+> 背景：Unself 做的是自托管团队协作。平台两条路：安装器把 core 和 workbench 部署到 Cloudflare（向导第③步可勾选模块同次装上，默认不勾），或者自托管拉起 workbench。文里出现的 unself.cn、Stalwart 和 Gitea 都是团队自己的参考部署，不是产品强制要依赖的东西。
 >
 > 产品不是 SaaS。装一次，就是部署者自己的独立实例，Unself 不承载中央租户、用户数据或者组织配置。
 >
@@ -78,7 +78,7 @@
 ### 4.3 会议（可选）
 - [ ] 默认官方实现：Cloudflare Worker + Durable Object 负责鉴权、房间状态和 WebSocket 信令。
 - [ ] 浏览器用 WebRTC 建 P2P 音视频和屏幕共享，媒体不经过 Worker。
-- [ ] 可以配外部 STUN/TURN；SFU、录制和大规模会议交给 Docker/外部服务扩展。
+- [ ] 可以配外部 STUN/TURN；SFU、录制和大规模会议交给外部服务扩展（Docker、裸机皆可）。
 - [ ] 参会者音频在浏览器本地录；音频存档永不上云，可以手动导出，也不备份。
 - [ ] 转写分两档：普通会走云转写（Web Speech），机密会由主持人强制完全本地（量化 Whisper）或者干脆不转；成员可以 opt-out，各自转自己那条音轨。
 - [ ] 时间轴用会议 DO 的房间时钟：入场领偏移、本地自己打时间戳、散场只传纯文字片段，Worker 负责排序合并。
@@ -101,8 +101,8 @@
 | 项 | 要求 |
 |---|---|
 | 产品形态 | 自托管软件，一次部署对应一个独立实例；非中心化 SaaS |
-| 首选部署 | 安装器把 core 和 workbench 部署到使用者自己的 Cloudflare 账户。模块不在这一步装 |
-| 替代与扩展 | Docker 拉起 workbench；模块也可以自己用 Docker 跑。TURN/SFU/录制仍是可选外部组件 |
+| 首选部署 | 安装器把 core 和 workbench 部署到使用者自己的 Cloudflare 账户；向导第③步可勾选模块同次装上（默认不勾） |
+| 替代与扩展 | 自托管拉起 workbench（裸机 / Docker）；模块同样自托管跑。TURN/SFU/录制仍是可选外部组件 |
 | 访问入口 | 每个实例使用自己的域名和 HTTPS |
 | 身份 | 通用 OIDC；Stalwart、Keycloak、Authentik 等均可接入 |
 | 模块 | 左侧导航由启用模块动态生成，模块可独立升级和停用 |
