@@ -140,7 +140,18 @@ const postgresStore = explicitDsn ? await openPostgresStore(explicitDsn) : null;
 
 const db = createSwitchableDb((postgresStore ?? sqliteStore)!.db as DbBinding);
 
-const manifest = manifestFromYamlText(await readFile(join(ROOT, 'manifest.yaml'), 'utf8'));
+const manifest = await readPackageManifest();
+
+async function readPackageManifest(): Promise<unknown> {
+  // 源码形态：包根 manifest.yaml（YAML）；发布包（npm tgz / Docker 镜像）：dist/manifest.json
+  // （JSON，构建时已过 schema 校验——两种落位同一份清单，#426 包格式的两形态读写位）。
+  try {
+    return manifestFromYamlText(await readFile(join(ROOT, 'manifest.yaml'), 'utf8'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return JSON.parse(await readFile(join(ROOT, 'dist/manifest.json'), 'utf8'));
+  }
+}
 
 const handle = startDialHome({
   // Hono 的 fetch(request, env, executionCtx) 与 CF 形状一致；env/ctx 由 host 注入。
