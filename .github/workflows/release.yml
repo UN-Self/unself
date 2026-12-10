@@ -277,6 +277,9 @@ jobs:
           pnpm install --frozen-lockfile
           npm pkg set version="$VERSION" # 先注版本再构建：dist/build-info.json 读的是构建时的 package.json
           pnpm build
+          # 模块页前端（#429）：有 frontend 子包才需要构建——vite 产物直接落模块 assets/，
+          # pack 进 tarball，镜像里才有页面可伺服。npm job 的 `pnpm -r build` 顺带建过，这里此前漏建。
+          if [ -d frontend ]; then pnpm --filter ./frontend run build; fi
           pnpm pack --pack-destination . # 产出 unself-<模块>-<版本>.tgz，文件名正好匹配 Dockerfile 的 COPY 模式；tgz 里的 private:true 对本地安装无害，不用剥
 
       # workbench：npm job 已把包发上 registry，镜像只是参数化装这个包，不需要本仓库的依赖与产物。
