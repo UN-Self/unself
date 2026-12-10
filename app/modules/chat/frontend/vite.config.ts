@@ -26,6 +26,10 @@ function excludeDevShimFromBuild(): Plugin {
 
 export default defineConfig({
   plugins: [vue(), tailwindcss(), excludeDevShimFromBuild()],
+  // base 用相对路径：契约规定模块永远按「挂在根路径」写代码，/m/<id>/ 前缀由宿主剥掉
+  // （docs/modules.md §8），写死根路径会让壳里的页面取不到 JS/CSS（iframe 地址带 /m/chat/，
+  // /assets/* 会落到壳域名根 404）。API/WS 不受影响：api.ts 的 liveModuleMount 自会补前缀。
+  base: './',
   build: {
     // #284：产物直接落到模块包内（app/modules/chat/assets/frontend），随 `unself module pack` 入包发布
     outDir: '../assets/frontend',
