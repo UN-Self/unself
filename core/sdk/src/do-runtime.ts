@@ -118,8 +118,31 @@ export interface DurableObjectRuntime {
     head: Buffer,
     appFetch: (request: Request) => Response | Promise<Response>,
   ): Promise<void>;
+  /**
+   * 桥接一次无真 socket 的 upgrade（#433 反连隧道 WS 直通）：DO 照常 `new WebSocketPair()`
+   * 并返回 101，但服务端槽不绑真连接，由调用方经帧协议搬运数据。
+   */
+  handleVirtualUpgrade(
+    request: Request,
+    appFetch: (request: Request) => Response | Promise<Response>,
+  ): Promise<{ response: Response; channel?: VirtualChannelHandle }>;
   /** 关掉所有连接与定时器（进程退出）。 */
   close(): Promise<void>;
+}
+
+/** 虚拟升级成功后交给调用方的通道把手：server 槽 + 入站事件的投递入口。 */
+export interface VirtualChannelHandle {
+  /**
+   * DO 持有的服务端槽（`state.acceptWebSocket` 已可接受它）。Node 形态下是
+   * NodeWorkersSocket：出站数据经 `attachVirtualSink` 转给帧搬运方。
+   */
+  server: WorkersWebSocket & {
+    attachVirtualSink(sink: (data: string | Uint8Array) => void): void;
+  };
+  /** 浏览器方向来的数据（`ws-message` 帧解码后）。 */
+  deliverMessage(message: string | ArrayBuffer): void;
+  /** 对端关闭（`ws-close` 帧或隧道断开）。 */
+  deliverClose(code: number, reason: string, wasClean: boolean): void;
 }
 
 /** 模块 DO 的 env 上，绑定名 → 类的声明形状（`host.startDialHome` 的入参）。 */
@@ -181,11 +204,21 @@ class NodeWorkersSocket implements WorkersWebSocket {
   private queue: Array<string | Uint8Array> = [];
   private attachment: unknown = null;
   private closed = false;
+  /** 虚拟桥面（#433）：有值时 `send` 走帧搬运而不是真连接（真 ws 永远不会 bind）。 */
+  private virtualSink: ((data: string | Uint8Array) => void) | null = null;
+
+  /** 虚拟形态接线：把 DO 侧已入队的帧按序交给帧搬运方（chat DO accept 后立刻发 ready）。 */
+  attachVirtualSink(sink: (data: string | Uint8Array) => void): void {
+    this.virtualSink = sink;
+    for (const payload of this.queue) sink(payload);
+    this.queue = [];
+  }
 
   send(data: string | ArrayBuffer | Uint8Array): void {
     if (this.closed) return;
     const payload = typeof data === 'string' ? data : data instanceof Uint8Array ? data : new Uint8Array(data);
-    if (this.ws && this.ws.readyState === 1) this.ws.send(payload);
+    if (this.virtualSink) this.virtualSink(payload);
+    else if (this.ws && this.ws.readyState === 1) this.ws.send(payload);
     else this.queue.push(payload);
   }
 
@@ -458,6 +491,32 @@ export function createDurableObjectRuntime(options: DurableObjectRuntimeOptions)
 
   return {
     namespace: createNamespace,
+
+    async handleVirtualUpgrade(request, appFetch): Promise<{ response: Response; channel?: VirtualChannelHandle }> {
+      const pending: PendingUpgrade = { socket: null, entry: null };
+      const response = await pendingUpgrade.run(pending, () => appFetch(request));
+      if (response.status === 101 && pending.socket && pending.entry) {
+        const server = pending.socket;
+        const entry = pending.entry;
+        return {
+          response,
+          channel: {
+            server,
+            deliverMessage: (message) => {
+              void enqueueOn(entry, () => entry.instance.webSocketMessage?.(server, message));
+            },
+            deliverClose: (code, reason, wasClean) => {
+              entry.state.forget(server);
+              void enqueueOn(entry, () =>
+                entry.instance.webSocketClose?.(server, code, reason, wasClean),
+              );
+            },
+          },
+        };
+      }
+      // 非 101（含 handler 异常抛出后的 catch 前路径）：原样把响应还给调用方转成帧。
+      return { response };
+    },
 
     async handleUpgrade(request, incoming, socket, head, appFetch): Promise<void> {
       const pending: PendingUpgrade = { socket: null, entry: null };

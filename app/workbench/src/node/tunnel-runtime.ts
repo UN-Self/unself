@@ -162,6 +162,16 @@ const rawDataToBytes = (data: RawData): Uint8Array => {
   return new Uint8Array(data);
 };
 
+/** 消息形态归一（#433）：文本帧转 utf8 字符串、二进制帧转 ArrayBuffer——通道直通靠它
+ * 区分 ws-message 帧的 binary 标记（CF 形态天然给 string|ArrayBuffer，同形）。 */
+const rawDataToMessage = (data: RawData, isBinary: boolean): string | ArrayBuffer => {
+  if (isBinary) {
+    const bytes = rawDataToBytes(data);
+    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  }
+  return Buffer.from(rawDataToBytes(data)).toString('utf8');
+};
+
 /** 把 app 的 HTTP 响应写回原始 upgrade socket（未升级成功的分支）。 */
 async function writeRawResponse(socket: Duplex, response: Response): Promise<void> {
   const body = new Uint8Array(await response.arrayBuffer());
@@ -190,12 +200,20 @@ export function createTunnelRuntime(db: D1Database): TunnelRuntime {
         entry = { room, state };
         rooms.set(moduleId, entry);
       }
-      const pending = pendingUpgrade.getStore();
-      if (pending) {
-        pending.room = entry.room;
-        pending.state = entry.state;
-      }
-      return { fetch: (request: Request) => entry.room.fetch(request) };
+      // 绑定挪到 fetch 闭包内（#433）：upgrade 入口可能在 pendingUpgrade 上下文之外
+      // 先拿 stub（server.ts 的模块直通分流就是先解析再进 handleUpgrade），此刻才
+      // 挂 room/state 才不会漏——原写法在那条流上 pending 永不绑定，101 后必摔
+      // 「tunnel handshake incomplete」。
+      return {
+        fetch: (request: Request) => {
+          const pending = pendingUpgrade.getStore();
+          if (pending) {
+            pending.room = entry.room;
+            pending.state = entry.state;
+          }
+          return entry.room.fetch(request);
+        },
+      };
     },
   } as unknown as DurableObjectNamespace;
 
@@ -225,8 +243,8 @@ export function createTunnelRuntime(db: D1Database): TunnelRuntime {
       wss.handleUpgrade(incoming, socket, head, (ws) => {
         server.bind(ws);
         const asWorkersSocket = server as unknown as WebSocket;
-        ws.on('message', (data: RawData) => {
-          void room.webSocketMessage(asWorkersSocket, rawDataToBytes(data));
+        ws.on('message', (data: RawData, isBinary: boolean) => {
+          void room.webSocketMessage(asWorkersSocket, rawDataToMessage(data, isBinary));
         });
         ws.on('close', () => {
           room.webSocketClose(asWorkersSocket);

@@ -9,7 +9,7 @@
 import { STATUS_CODES, createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { ExecutionContext } from 'hono';
 
-import { handleProdRequest, type ProdEnv, type WorkbenchApp } from '../prod-handler';
+import { handleProdRequest, tryTunnelUpgradePlane, type ProdEnv, type WorkbenchApp } from '../prod-handler';
 import type { TunnelRuntime } from './tunnel-runtime';
 
 /** Hono 只用到这两个方法；Node 进程没有 waitUntil 队列。 */
@@ -118,8 +118,16 @@ export async function startHttpServer(options: StartHttpServerOptions): Promise<
     void (async () => {
       try {
         const fetchRequest = await toFetchRequest(request, true);
-        await options.tunnel.handleUpgrade(fetchRequest, request, socket, head, (upgradeRequest) =>
-          options.app.fetch(upgradeRequest, options.env, executionContext),
+        // WS 直通（#433）：/m/<id> connect 模块的升级请求投隧道 DO 的升级分支；
+        // 其余（壳自身 API，含模块 dial-in）走 app.fetch 的 upgrade 面。
+        const moduleForward = await tryTunnelUpgradePlane(fetchRequest, options.env);
+        await options.tunnel.handleUpgrade(
+          fetchRequest,
+          request,
+          socket,
+          head,
+          moduleForward ??
+            ((upgradeRequest) => options.app.fetch(upgradeRequest, options.env, executionContext)),
         );
       } catch {
         socket.destroy();

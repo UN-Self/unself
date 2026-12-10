@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import type { DatabaseSync } from 'node:sqlite';
 import { SqliteExecutor, openCoreDb } from '@unself/control-plane';
@@ -134,6 +134,132 @@ describe('Node 运行体（#360）', () => {
       expect(await response.text()).toBe('tunnel-ok');
     } finally {
       socket.close();
+    }
+  }, 15_000);
+
+  it('WS 直通（#433）：/m/<id>/ upgrade → 升级帧协商 → 101 → 双向数据 → 断开收摊', async () => {
+    const key = 'node-tunnel-ws-key';
+    const keyHash = keyHashOf(key);
+    await handle.runtime.env.CORE_DB.prepare(
+      `INSERT INTO module_registry (id, enabled, version, manifest_json, mode, entry, credential_hash)
+       VALUES (?, 0, '0.1.0', '{}', 'connect', ?, ?)`,
+    )
+      .bind('node-ws', 'https://core.invalid/m/node-ws/', keyHash)
+      .run();
+
+    // 模块 dial-home（同上一用例的帧驱动形态）。
+    const moduleSocket = new WebSocket(
+      `${handle.url.replace(/^http/, 'ws')}/api/modules/connect-ws?keyHash=${keyHash}`,
+    );
+    const frames: Array<Record<string, unknown>> = [];
+    const waiters: Array<() => void> = [];
+    moduleSocket.on('message', (data) => {
+      frames.push(JSON.parse(data.toString()) as Record<string, unknown>);
+      for (const wake of waiters.splice(0)) wake();
+    });
+    const waitFor = async (
+      predicate: (frame: Record<string, unknown>) => boolean,
+    ): Promise<Record<string, unknown>> => {
+      for (;;) {
+        const hit = frames.find(predicate);
+        if (hit) return hit;
+        await new Promise<void>((resolve, reject) => {
+          waiters.push(resolve);
+          moduleSocket.once('error', reject);
+        });
+      }
+    };
+
+    // 浏览器侧真 WS 客户端：走 node 服务的 upgrade 事件 → 隧道 DO 升级分支。
+    const browser = new WebSocket(
+      `${handle.url.replace(/^http/, 'ws')}/m/node-ws/api/inbox/ws?token=t1`,
+    );
+    const browserOpen = new Promise<void>((resolve, reject) => {
+      browser.once('open', resolve);
+      browser.once('error', reject);
+    });
+    const browserInbox: Array<{ data: Buffer; binary: boolean }> = [];
+    browser.on('message', (data, isBinary) => {
+      browserInbox.push({ data: data as Buffer, binary: isBinary });
+    });
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        moduleSocket.once('open', resolve);
+        moduleSocket.once('error', reject);
+      });
+      await waitFor((frame) => frame.type === 'ready');
+
+      // 升级帧到模块；回 101 后浏览器握手成立（真 101，非伪造）。
+      const upgradeFrame = await waitFor((frame) => frame.type === 'upgrade-request');
+      expect(upgradeFrame).toMatchObject({
+        v: 1,
+        type: 'upgrade-request',
+        path: '/api/inbox/ws',
+        query: 'token=t1',
+      });
+      moduleSocket.send(
+        JSON.stringify({
+          v: 1,
+          type: 'upgrade-response',
+          requestId: upgradeFrame.requestId,
+          status: 101,
+          headers: {},
+        }),
+      );
+      await browserOpen;
+
+      // 模块 → 浏览器：文本/二进制帧解码直达。
+      moduleSocket.send(
+        JSON.stringify({
+          v: 1,
+          type: 'ws-message',
+          requestId: upgradeFrame.requestId,
+          body: Buffer.from('ready').toString('base64'),
+          binary: false,
+        }),
+      );
+      moduleSocket.send(
+        JSON.stringify({
+          v: 1,
+          type: 'ws-message',
+          requestId: upgradeFrame.requestId,
+          body: Buffer.from([4, 5, 6]).toString('base64'),
+          binary: true,
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(browserInbox).toHaveLength(2);
+      });
+      expect(browserInbox[0]!.data.toString()).toBe('ready');
+      expect(browserInbox[0]!.binary).toBe(false);
+      expect(new Uint8Array(browserInbox[1]!.data)).toEqual(new Uint8Array([4, 5, 6]));
+      expect(browserInbox[1]!.binary).toBe(true);
+
+      // 浏览器 → 模块：原始 WS 数据转 ws-message 帧（文本直出 base64、二进制保形）。
+      const baseline = frames.length;
+      browser.send('hello module');
+      const textFrame = await waitFor(
+        (frame) => frame.type === 'ws-message' && frames.indexOf(frame) >= baseline,
+      );
+      expect(textFrame.binary).toBe(false);
+      expect(Buffer.from(String(textFrame.body), 'base64').toString('utf8')).toBe('hello module');
+
+      const binaryBaseline = frames.length;
+      browser.send(Buffer.from([9, 9, 9]));
+      const binaryFrame = await waitFor(
+        (frame) => frame.type === 'ws-message' && frames.indexOf(frame) >= binaryBaseline,
+      );
+      expect(binaryFrame.binary).toBe(true);
+      expect(Buffer.from(String(binaryFrame.body), 'base64')).toEqual(Buffer.from([9, 9, 9]));
+
+      // 浏览器断开 → 模块收 ws-close 帧（对端跟随收摊）。
+      browser.close(1000, 'bye');
+      const closeFrame = await waitFor((frame) => frame.type === 'ws-close');
+      expect(closeFrame).toMatchObject({ type: 'ws-close', code: 1000, reason: 'browser closed' });
+    } finally {
+      browser.close();
+      moduleSocket.close();
     }
   }, 15_000);
 
