@@ -12,6 +12,9 @@
  * - `CHANNEL_ROOM` / `USER_INBOX` / `SCHEDULER` → DO 替身（`moduleEnv.durableObjects`）；
  * - `ctx` → host 注入的最小执行上下文。
  *
+ * 页面：包内 `assets/frontend/`（前端构建产物）由 `static.ts` 服务，挂在业务路由之前——
+ * 自部署实例打开 `/` 就是 chat 页面，不再是模块自己的 404。
+ *
  * 业务代码一行不改：`worker/src/*` 在两边的差别只有「谁往 env 里塞东西」。chat 的 SQL 落在
  * SQLite / PG 公共子集上（`worker/src/sql-compat.js` 收口时间戳、JSON 数组成员判断、唯一冲突），
  * 所以同一个 `env.DB` 换绑即可，不需要按方言写两套业务代码。
@@ -25,6 +28,7 @@
  * 本地 HTTP 服务起起来。所以 `env.DB` 是一个薄门面：先坐 sqlite 保证本地单跑立刻可用，
  * 开通信号兑现后换成 PG 绑定（启动期没有业务流量，切换窗口不承接请求语义）。
  */
+import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +44,7 @@ import {
 } from '@unself/sdk/host';
 
 import app, { ChannelRoom, Scheduler, UserInbox } from '../worker/src/index.js';
+import { serveAssetsFrom } from './static';
 
 /** 包根（src/main.ts 与 dist/main.js 都是一级文件，一层 .. 即包根）。 */
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -153,9 +158,20 @@ async function readPackageManifest(): Promise<unknown> {
   }
 }
 
+// 页面请求（assets/frontend 下的静态文件 + 单页回退）先于业务路由；/api/* 不被认领，落回 Hono
+const assetsDir = join(ROOT, 'assets/frontend');
+if (!existsSync(join(assetsDir, 'index.html'))) {
+  console.warn(
+    `未找到前端页面（${assetsDir}）：接口照常，但打开页面会是 404。` +
+      '先构建前端：pnpm --filter @unself/module-chat-frontend run build',
+  );
+}
+const serveAssets = serveAssetsFrom(assetsDir);
+
 const handle = startDialHome({
   // Hono 的 fetch(request, env, executionCtx) 与 CF 形状一致；env/ctx 由 host 注入。
-  handler: (request, env, ctx) => app.fetch(request, env, ctx),
+  // 静态层先认领页面请求，未认领（含 /api/*）才进 Hono。
+  handler: async (request, env, ctx) => (await serveAssets(request)) ?? app.fetch(request, env, ctx),
   // 带上清单：connect-manifest 响应除了 id / jwks 还会下发平台库 DSN（#422 契约）。
   manifest,
   moduleEnv: {
