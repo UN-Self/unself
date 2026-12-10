@@ -6,21 +6,27 @@
  * `batch()`。CF 部署由平台给真 D1；自部署时这份替身把同一个形状坐到 `node:sqlite` 上，
  * 模块的 SQL 与调用点一行不改。
  *
- * 为什么 sqlite 不需要方言改写：模块自己的 SQL 本来就是 SQLite 方言
- * （`OR IGNORE` / `json_each` / `json_object` / `AUTOINCREMENT`）。自部署默认落 sqlite
- * 文件，这些写法天然成立；要换 PostgreSQL 才需要改写，那是另一件事。
+ * sqlite 落点（自部署默认 / 自带库）不需要方言改写：模块 SQL 直接落 sqlite 文件。
+ * 平台提供 PG 落点的两条路（#422）：
+ * - 模块写两方言公共子集 → 同一个 `env.DB` 换绑 `createPostgresD1` 即可（pg-d1.ts，
+ *   占位符 `?` → `$N` 由那层吃掉）
+ * - 模块本来就用 SQLite 专属写法（`json_each` / `AUTOINCREMENT` 等）→ 留在本适配器上
+ * 两边的 `batch()` 契约一致，见下。
  *
  * `batch()` 的语义按 D1 对齐：**隐式事务**（要么全成要么全败）。所以语句要能重放——
  * 记住「SQL + 参数」，在 BEGIN…COMMIT 之间一口气跑完。`node:sqlite` 是同步 API，
  * 事务里不能有 await（await 会让出微任务，别的请求的语句挤进同一事务）。
  *
- * 迁移记账按模块独立成表（`<module>_migrations`）：多个模块共用一个库时，同名的
- * `0001_baseline.sql` 不能互相顶掉。逐文件执行、整份成功才记账——D1 没有 BEGIN，
- * 迁移链本来就按「单条语句幂等」纪律写（`CREATE IF NOT EXISTS` / `OR IGNORE`）。
+ * 迁移记账（`applyModuleMigrations`，按文件名）在 d1-migrations.ts：两种方言共用一份
+ * 记账逻辑，本文件只声明自己的方言标记。
  */
-import { readdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+
+import type { ModuleMigrationTarget } from './d1-migrations.js';
+
+// 迁移执行面（按文件名记账）对两种方言通用：同一个 `applyModuleMigrations` 坐进任一适配器。
+export { applyModuleMigrations, readModuleMigrations } from './d1-migrations.js';
+export type { ModuleMigrationFile, ModuleMigrationReport } from './d1-migrations.js';
 
 /** D1 的 `meta`（这里只填模块真正会读的几项）。 */
 export interface SqliteD1Meta {
@@ -48,7 +54,10 @@ export interface SqliteD1PreparedStatement {
   run(): Promise<SqliteD1RunResult>;
 }
 
-export interface SqliteD1Database {
+/** `extends ModuleMigrationTarget`：`applyModuleMigrations` 能直接吃这份绑定（编译期钉住）。 */
+export interface SqliteD1Database extends ModuleMigrationTarget {
+  /** 方言标记：迁移记账据此选 sqlite 的 `datetime('now')` / `OR IGNORE`。 */
+  readonly dialect: 'sqlite';
   prepare(sql: string): SqliteD1PreparedStatement;
   batch(statements: readonly SqliteD1PreparedStatement[]): Promise<Array<SqliteD1Result | SqliteD1RunResult>>;
   exec(sql: string): Promise<{ count: number; duration: number }>;
@@ -139,6 +148,7 @@ export function createSqliteD1(options: SqliteD1Options): SqliteD1 {
   driver.exec('PRAGMA busy_timeout = 5000');
 
   const db: SqliteD1Database = {
+    dialect: 'sqlite',
     prepare: (sql: string) => new SqliteD1Statement(driver, sql),
 
     batch(statements) {
@@ -167,56 +177,3 @@ export function createSqliteD1(options: SqliteD1Options): SqliteD1 {
   return { db, raw: driver, path: options.path, close: () => driver.close() };
 }
 
-export interface ModuleMigrationFile {
-  name: string;
-  sql: string;
-}
-
-/** 读迁移目录：按文件名排序（序号前缀即顺序），只取 `.sql`。 */
-export async function readModuleMigrations(dir: string): Promise<ModuleMigrationFile[]> {
-  const names = (await readdir(dir)).filter((name) => name.endsWith('.sql')).sort();
-  return Promise.all(
-    names.map(async (name) => ({ name, sql: await readFile(join(dir, name), 'utf8') })),
-  );
-}
-
-export interface ModuleMigrationReport {
-  applied: string[];
-  skipped: string[];
-}
-
-/** 记账表名：模块名进 SQL 前先白名单校验（不接受任意字符串拼标识符）。 */
-function migrationsTable(module: string): string {
-  if (!/^[a-z][a-z0-9_]*$/.test(module)) {
-    throw new Error(`模块名不合法（只允许小写字母/数字/下划线，且字母开头）：${module}`);
-  }
-  return `${module}_migrations`;
-}
-
-/**
- * 按文件名记账跑迁移。整份文件成功才记账——失败停下，重跑只补没记上的那几份。
- * **不包事务**：D1 没有 BEGIN，迁移链按「单条语句幂等」写，包事务反而与 CF 行为不一致。
- */
-export async function applyModuleMigrations(
-  db: SqliteD1Database,
-  module: string,
-  files: readonly ModuleMigrationFile[],
-): Promise<ModuleMigrationReport> {
-  const table = migrationsTable(module);
-  await db.exec(`CREATE TABLE IF NOT EXISTS ${table} (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')))`);
-
-  const { results } = await db.prepare(`SELECT name FROM ${table}`).all<{ name: string }>();
-  const applied = new Set(results.map((row) => String(row.name)));
-
-  const report: ModuleMigrationReport = { applied: [], skipped: [] };
-  for (const file of files) {
-    if (applied.has(file.name)) {
-      report.skipped.push(file.name);
-      continue;
-    }
-    await db.exec(file.sql);
-    await db.prepare(`INSERT OR IGNORE INTO ${table}(name) VALUES(?)`).bind(file.name).run();
-    report.applied.push(file.name);
-  }
-  return report;
-}

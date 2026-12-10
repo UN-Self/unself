@@ -309,10 +309,34 @@ export function registerModuleRoutes(app: Hono<{ Bindings: Bindings }>): void {
    * 行删除后 checkTokenGate / checkModuleGate 对该 id 查无此行即 404——已签 token 虽未到期，
    * 但换发与模块 API 门禁都过不了注册表这一关，模块随即整体失联。
    * 幂等语义：未注册即无操作（404，不伪造成功）；引擎侧（control-plane）另管删 worker/路由/DROP 表。
+   *
+   * 平台资源回收（#422，docs/modules.md §4.2 / §8）：自托管形态下 core 拥有模块专属 schema 与
+   * 角色，卸载就是 core 自己的清理动作（不经模块端点）：`DROP SCHEMA <id> CASCADE` +
+   * `DROP ROLE unself_<id>`，幂等（IF EXISTS）、先 schema 后角色。只有注入了
+   * MODULE_DB_PROVISIONER（Node 运行体 + PG 后端）才做；CF 形态路径不变（专属 D1 由安装器删）。
+   * 顺序：先回收再删行——回收失败就保留行并回 503 带原因，管理员可重试；
+   * 反过来会留下删不掉的孤儿 schema 且再无权调用入口。
    */
   app.delete('/api/admin/modules/:id', async (c) => {
     const moduleId = c.req.param('id');
-    const result = await c.env.CORE_DB.prepare('DELETE FROM module_registry WHERE id = ?').bind(moduleId).run();
+    const existing = await c.env.CORE_DB.prepare('SELECT id FROM module_registry WHERE id = ?1')
+      .bind(moduleId)
+      .first<{ id: string }>();
+    if (!existing) {
+      return c.json({ error: 'module not found' }, 404);
+    }
+    const provisioner = c.env.MODULE_DB_PROVISIONER;
+    if (provisioner) {
+      try {
+        await provisioner.deprovision(moduleId);
+      } catch (error) {
+        return c.json(
+          { error: 'module database teardown failed', detail: error instanceof Error ? error.message : String(error) },
+          503,
+        );
+      }
+    }
+    const result = await c.env.CORE_DB.prepare('DELETE FROM module_registry WHERE id = ?1').bind(moduleId).run();
     if (!result.meta.changes) {
       return c.json({ error: 'module not found' }, 404);
     }

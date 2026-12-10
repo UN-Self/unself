@@ -17,15 +17,54 @@ export function schemaTables(manifest: SchemaManifest) {
   return manifest.artifacts.filter((artifact) => artifact.startsWith('table:')).map((artifact) => artifact.slice(6));
 }
 
+/**
+ * 方言探测（#422 双跑）：目录表没有公共写法——SQLite 是 `sqlite_master` / `pragma_table_info`，
+ * PG 是 `pg_catalog` / `information_schema`。探一次即可：`sqlite_master` 查得到就是 SQLite，
+ * 查不到（PG 报 relation does not exist）就是 PG。
+ */
+async function isPostgresCatalog(query: SchemaQuery): Promise<boolean> {
+  try {
+    await query('SELECT 1 FROM sqlite_master LIMIT 1');
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+const POSTGRES_OBJECTS_SQL = `SELECT 'table' AS type, c.relname AS name
+   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')
+ UNION ALL
+ SELECT 'index' AS type, c.relname AS name
+   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = current_schema() AND c.relkind = 'i'
+ UNION ALL
+ SELECT 'trigger' AS type, t.tgname AS name
+   FROM pg_trigger t
+   JOIN pg_class c ON c.oid = t.tgrelid
+   JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = current_schema() AND NOT t.tgisinternal`;
+
 export async function collectSchemaArtifacts(query: SchemaQuery, tables?: string[]) {
-  const objects = await query(
-    "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'trigger', 'index') AND name NOT LIKE 'sqlite_%'"
-  );
+  const postgres = await isPostgresCatalog(query);
+  const objects = postgres
+    ? await query(POSTGRES_OBJECTS_SQL)
+    : await query(
+        "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'trigger', 'index') AND name NOT LIKE 'sqlite_%'"
+      );
   const artifacts = new Set(objects.map((object) => `${object.type}:${object.name}`));
   const inspectedTables = tables ?? objects.filter((object) => object.type === 'table').map((object) => String(object.name));
   for (const table of inspectedTables) {
-    // REST 与 binding 都支持表值 PRAGMA，避免 CI 与线上走不同查询。
-    const columns = await query(`SELECT name FROM pragma_table_info('${table.replaceAll("'", "''")}')`);
+    const escaped = table.replaceAll("'", "''");
+    // SQLite：REST 与 binding 都支持表值 PRAGMA，避免 CI 与线上走不同查询；
+    // PG：目录表按 current_schema() 过滤（模块专属 schema 的 search_path 由 DSN 指定）。
+    const columns = postgres
+      ? await query(
+          `SELECT column_name AS name FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = '${escaped}'
+            ORDER BY ordinal_position`
+        )
+      : await query(`SELECT name FROM pragma_table_info('${escaped}')`);
     for (const column of columns) artifacts.add(`column:${table}.${column.name}`);
   }
   return artifacts;

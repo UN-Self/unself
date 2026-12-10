@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Source: aozorae/Edgechat@29978c221ee3ae641ce0b9b97851656c00714a5d worker/src/data/site-settings.js（GPL-3.0-only，裁剪版）
 import { normalizeSiteIconForStorage, siteIconUrlFromStored } from "../site-icon.js";
+import { sqlNow } from "../sql-compat.js";
 
 export async function getSiteSettings(db) {
 	const { results } = await db
@@ -17,17 +18,18 @@ export async function getSiteSettings(db) {
 
 export async function updateSiteSettings(db, { siteName, siteIconUrl, siteOrigin = "" }) {
 	const statements = [];
+	const now = sqlNow();
 	if (siteName !== undefined) {
 		statements.push(
 			db
 				.prepare(
 					`INSERT INTO site_settings (setting_key, setting_value, updated_at)
-					 VALUES ('site_name', ?, CURRENT_TIMESTAMP)
+					 VALUES ('site_name', ?, ?)
 					 ON CONFLICT(setting_key) DO UPDATE
 					 SET setting_value = excluded.setting_value,
-					     updated_at = CURRENT_TIMESTAMP`,
+					     updated_at = excluded.updated_at`,
 				)
-				.bind(String(siteName || "Edgechat").trim() || "Edgechat"),
+				.bind(String(siteName || "Edgechat").trim() || "Edgechat", now),
 		);
 	}
 	if (siteIconUrl !== undefined) {
@@ -36,12 +38,12 @@ export async function updateSiteSettings(db, { siteName, siteIconUrl, siteOrigin
 			db
 				.prepare(
 					`INSERT INTO site_settings (setting_key, setting_value, updated_at)
-					 VALUES ('site_icon_url', ?, CURRENT_TIMESTAMP)
+					 VALUES ('site_icon_url', ?, ?)
 					 ON CONFLICT(setting_key) DO UPDATE
 					 SET setting_value = excluded.setting_value,
-					     updated_at = CURRENT_TIMESTAMP`,
+					     updated_at = excluded.updated_at`,
 				)
-				.bind(storedIcon),
+				.bind(storedIcon, now),
 		);
 	}
 	if (statements.length) {

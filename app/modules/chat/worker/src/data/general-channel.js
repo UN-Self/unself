@@ -20,18 +20,20 @@ export async function ensureGeneralChannelMembership(db, userId) {
 	await db.batch([
 		db
 			.prepare(
-				`INSERT OR IGNORE INTO channels (name, description, kind, created_by)
-				 VALUES (?, '', 'public', NULL)`,
+				`INSERT INTO channels (name, description, kind, created_by)
+				 VALUES (?, '', 'public', NULL)
+				 ON CONFLICT DO NOTHING`,
 			)
 			.bind(GENERAL_CHANNEL_NAME),
 		db
 			.prepare(
-				`INSERT OR IGNORE INTO channel_members (channel_id, user_id, role, invited_by)
+				`INSERT INTO channel_members (channel_id, user_id, role, invited_by)
 				 SELECT c.id, ?, 'member', NULL
 				 FROM channels c
 				 WHERE c.name = ?
 				   AND c.kind = 'public'
-				   AND c.deleted_at IS NULL`,
+				   AND c.deleted_at IS NULL
+				 ON CONFLICT DO NOTHING`,
 			)
 			.bind(normalizedUserId, GENERAL_CHANNEL_NAME),
 	]);

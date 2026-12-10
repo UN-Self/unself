@@ -23,6 +23,11 @@ test('insertMessage stores ciphertext and returns plaintext to the caller', asyn
             return {
               async run() {
                 return { meta: { last_row_id: 99 } };
+              },
+              // #422 双跑：自增主键改走 `INSERT … RETURNING id`（PG 没有 last_row_id），
+              // 桩把两条路的形状都给出来，用例仍只断言密文/明文语义。
+              async all() {
+                return { results: [{ id: 99 }], success: true, meta: { changes: 1, last_row_id: 99 } };
               }
             };
           }

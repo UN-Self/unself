@@ -182,6 +182,9 @@ importers:
       hono:
         specifier: ^4.10.0
         version: 4.13.7
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
       ws:
         specifier: ^8.23.0
         version: 8.23.0
@@ -563,6 +566,9 @@ importers:
       jose:
         specifier: ^6.1.0
         version: 6.2.12
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
       ws:
         specifier: ^8.23.0
         version: 8.23.0
@@ -570,6 +576,9 @@ importers:
       '@types/node':
         specifier: ^24
         version: 24.13.3
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.2

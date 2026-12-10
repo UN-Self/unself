@@ -13,8 +13,9 @@ export async function messagePreview(env, row) {
   const text = content.trim();
   if (text) {
     // 预览里的 `@username` token 换成 `@displayName`（只换显示；先替换后截断，displayName 可能比 token 长）。
-    // 名字映射由 listVisibleChannels 的 SQL 内联返回（last_message_mentions_json，同 messages.js mentions_json 口径），
-    // 这里不二次查 users；mention 映射坏数据只降级为「不替换」，绝不能让频道列表整接口 500。
+    // 名字映射由 listVisibleChannels 组装好放进 last_message_mentions_json（#422 双跑：原 SQL 的
+    // json_group_array/json_object 改成应用侧组装，键与原口径一致），这里不二次查 users；
+    // mention 映射坏数据只降级为「不替换」，绝不能让频道列表整接口 500。
     let mentions = [];
     try {
       const parsed = JSON.parse(row.last_message_mentions_json || '[]');

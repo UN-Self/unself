@@ -4,6 +4,8 @@ import { userAvatarUrl } from "../profile-avatar.js";
 import { projectIdentity } from "./users.js";
 import { publicFileUrl } from "../utils.js";
 import { messagePreview } from './message-preview.js';
+import { listMentionUsers, parseMentionUserIds } from './mentions.js';
+import { jsonIntArrayContains } from '../sql-compat.js';
 
 function mapVisibleChannel(row) {
 	return {
@@ -60,11 +62,6 @@ export async function listVisibleChannels(db, userId, env) {
 				   latest.attachment_name AS last_message_attachment_name,
 				   latest.attachment_kind AS last_message_attachment_kind,
 				   latest.mention_user_ids AS last_message_mention_user_ids,
-				   COALESCE((
-				     SELECT json_group_array(json_object('username', mentioned.username, 'displayName', mentioned.display_name))
-				     FROM json_each(COALESCE(latest.mention_user_ids, '[]')) mention_ids
-				     JOIN users mentioned ON mentioned.id = CAST(mention_ids.value AS INTEGER)
-				   ), '[]') AS last_message_mentions_json,
 				   CASE WHEN c.name = 'general' THEN 1 ELSE 0 END AS is_general,
 			   owner.display_name AS owner_display_name,
 			   EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ?) AS is_member,
@@ -82,12 +79,7 @@ export async function listVisibleChannels(db, userId, env) {
 					           WHERE m.channel_id = c.id AND m.deleted_at IS NULL
 					             AND m.id > COALESCE((SELECT mr.last_read_message_id FROM message_reads mr WHERE mr.channel_id = c.id AND mr.user_id = ?), 0)
 					             AND (m.sender_id IS NULL OR m.sender_id != ?)
-					             AND (
-					               EXISTS (
-					                 SELECT 1 FROM json_each(COALESCE(m.mention_user_ids, '[]')) mention_ids
-					               WHERE CAST(mention_ids.value AS INTEGER) = ?
-					               )
-					             ))
+					             AND ${jsonIntArrayContains('m.mention_user_ids')})
 					     ELSE 0 END AS attention_unread_count,
 					     -- @all 未读（契约 4.1）：只数 mention_all=1，与 attention（仅提及）独立。
 					     CASE WHEN EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = c.id AND cm.user_id = ?)
@@ -124,6 +116,17 @@ export async function listVisibleChannels(db, userId, env) {
 				normalizedUserId,
 			)
 		.all();
+	// 预览里的 @token → @displayName 的名字映射（原 SQL 的 json_group_array/json_object，
+	// PG 无对应物）：一次 IN 查询，按 mention_user_ids 的原顺序组装成同形 JSON。
+	const mentionedIds = [...new Set(results.flatMap((row) => parseMentionUserIds(row.last_message_mention_user_ids)))];
+	const mentionUsers = await listMentionUsers(db, mentionedIds);
+	for (const row of results) {
+		const mentions = parseMentionUserIds(row.last_message_mention_user_ids)
+			.map((id) => mentionUsers.get(id))
+			.filter(Boolean)
+			.map((user) => ({ username: user.username, displayName: user.displayName }));
+		row.last_message_mentions_json = JSON.stringify(mentions);
+	}
 	return Promise.all(results.map(async (row) => ({ ...mapVisibleChannel(row), lastMessagePreview: Number(row.is_member) ? await messagePreview(env, row) : null })));
 }
 

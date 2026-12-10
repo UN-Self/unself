@@ -4,6 +4,7 @@ import { publicFileUrl } from "../utils.js";
 import { messagePreview } from './message-preview.js';
 import { userAvatarUrl } from "../profile-avatar.js";
 import { projectIdentity } from "./users.js";
+import { jsonIntArrayContains } from "../sql-compat.js";
 
 function mapUserDm(row) {
 	const otherUsername = row.other_username;
@@ -71,11 +72,7 @@ export async function listUserDms(db, userId, env) {
 					    WHERE m.channel_id = c.id AND m.deleted_at IS NULL
 					      AND (m.sender_id IS NULL OR m.sender_id != ?)
 					      AND m.id > COALESCE((SELECT mr.last_read_message_id FROM message_reads mr WHERE mr.channel_id = c.id AND mr.user_id = ?), 0)
-					      AND EXISTS (
-					        SELECT 1
-					        FROM json_each(COALESCE(m.mention_user_ids, '[]')) mention_ids
-					        WHERE CAST(mention_ids.value AS INTEGER) = ?
-					      )) AS attention_unread_count
+					      AND ${jsonIntArrayContains('m.mention_user_ids')}) AS attention_unread_count
 			 FROM channels c
 			 JOIN channel_members me ON me.channel_id = c.id AND me.user_id = ?
 			 JOIN channel_members peer ON peer.channel_id = c.id AND peer.user_id != ?
@@ -103,16 +100,38 @@ export async function listAdminDms(db) {
 		.prepare(
 			`SELECT
 			   c.id, c.dm_key, c.created_at,
-			   (SELECT GROUP_CONCAT(display_name, ' / ')
-			    FROM (SELECT u.display_name AS display_name
-			          FROM channel_members cm JOIN users u ON u.id = cm.user_id
-			          WHERE cm.channel_id = c.id AND u.deleted_at IS NULL
-			          ORDER BY u.id ASC)) AS participants,
 			   (SELECT COUNT(*) FROM messages m WHERE m.channel_id = c.id AND m.deleted_at IS NULL) AS message_count
 			 FROM channels c
 			 WHERE c.kind = 'dm' AND c.deleted_at IS NULL
 			 ORDER BY c.created_at DESC`,
 		)
 		.all();
+	// 参与者名字拼接（原 SQL 的 GROUP_CONCAT，PG 无同名函数）：一条 IN 查询按成员 id 升序，应用侧 join。
+	// 空 DM（成员全删档）保持原来的 NULL 语义，前端口径不变。
+	if (results.length) {
+		const channelIds = results.map((row) => Number(row.id));
+		const { results: memberRows } = await db
+			.prepare(
+				`SELECT cm.channel_id, u.display_name
+				 FROM channel_members cm
+				 JOIN users u ON u.id = cm.user_id
+				 WHERE cm.channel_id IN (${channelIds.map(() => '?').join(', ')})
+				   AND u.deleted_at IS NULL
+				 ORDER BY cm.channel_id ASC, u.id ASC`,
+			)
+			.bind(...channelIds)
+			.all();
+		const namesByChannel = new Map();
+		for (const row of memberRows) {
+			const key = Number(row.channel_id);
+			const names = namesByChannel.get(key) ?? [];
+			names.push(String(row.display_name ?? ''));
+			namesByChannel.set(key, names);
+		}
+		for (const row of results) {
+			const names = namesByChannel.get(Number(row.id));
+			row.participants = names && names.length ? names.join(' / ') : null;
+		}
+	}
 	return results.map(mapAdminDm);
 }

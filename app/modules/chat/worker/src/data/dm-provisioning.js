@@ -15,25 +15,29 @@ export async function ensureDmChannel(db, actorId, targetUserId) {
 		return existing.results[0];
 	}
 
+	// #422 双跑：自增主键回读走 RETURNING id（D1/SQLite 3.35+ 与 PG 同形）。
 	const created = await db
 		.prepare(
 			`INSERT INTO channels (name, description, kind, dm_key, created_by)
-			 VALUES (?, '', 'dm', ?, ?)`,
+			 VALUES (?, '', 'dm', ?, ?)
+			 RETURNING id`,
 		)
 		.bind(dmKey, dmKey, Number(actorId))
-		.run();
-	const channelId = created.meta.last_row_id;
+		.all();
+	const channelId = Number(created.results?.[0]?.id);
 	await db.batch([
 		db
 			.prepare(
-				`INSERT OR IGNORE INTO channel_members (channel_id, user_id, role, invited_by)
-				 VALUES (?, ?, 'member', ?)`,
+				`INSERT INTO channel_members (channel_id, user_id, role, invited_by)
+				 VALUES (?, ?, 'member', ?)
+				 ON CONFLICT DO NOTHING`,
 			)
 			.bind(channelId, Number(actorId), Number(actorId)),
 		db
 			.prepare(
-				`INSERT OR IGNORE INTO channel_members (channel_id, user_id, role, invited_by)
-				 VALUES (?, ?, 'member', ?)`,
+				`INSERT INTO channel_members (channel_id, user_id, role, invited_by)
+				 VALUES (?, ?, 'member', ?)
+				 ON CONFLICT DO NOTHING`,
 			)
 			.bind(channelId, Number(targetUserId), Number(actorId)),
 	]);

@@ -174,6 +174,7 @@ describe('POST /api/modules/:id/token（模块 token 签发）', () => {
       'credential_hash',
       'config_values',
       'lifecycle',
+      'db_dsn',
     ]);
     seedHello(db);
 

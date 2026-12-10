@@ -290,6 +290,7 @@ describe('registry CRUD 与启停语义（#7）', () => {
       'credential_hash',
       'config_values',
       'lifecycle',
+      'db_dsn',
     ]);
     await register(env, cookie, { id: 'hello', manifest: helloManifest });
 

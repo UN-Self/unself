@@ -487,15 +487,15 @@ export class ChannelRoom {
 
   /**
    * #220 DO 兜底 SQL（分层查询）：最新 30 条消息各自聚合已读数与已读名单——
-   * json_object 键名 userId/readAt 与广播帧/前端帧同形，供「已读 n/m」分页补齐。
+   * 帧形状 userId/readAt 与广播帧/前端帧同形，供「已读 n/m」分页补齐。
+   * #422 双跑：`json_group_array(json_object(...))` 只有 SQLite 有，已读名单改成
+   * 一条 IN 查询 + 应用侧组装（同一帧形状，不逐条消息往返）。
    */
   async roomReceiptsSnapshot(roomId) {
     const { results } = await this.env.DB
       .prepare(
         `SELECT m.id,
-                (SELECT COUNT(*) FROM read_receipts rr WHERE rr.message_id = m.id) AS read_count,
-                (SELECT COALESCE(json_group_array(json_object('userId', rr.user_id, 'readAt', rr.read_at)), '[]')
-                 FROM read_receipts rr WHERE rr.message_id = m.id) AS read_by
+                (SELECT COUNT(*) FROM read_receipts rr WHERE rr.message_id = m.id) AS read_count
          FROM messages m
          WHERE m.channel_id = ? AND m.deleted_at IS NULL
          ORDER BY m.id DESC
@@ -503,10 +503,30 @@ export class ChannelRoom {
       )
       .bind(Number(roomId))
       .all();
+    const messageIds = results.map((row) => Number(row.id));
+    const byMessage = new Map();
+    if (messageIds.length) {
+      const placeholders = messageIds.map(() => '?').join(', ');
+      const { results: receipts } = await this.env.DB
+        .prepare(
+          `SELECT message_id, user_id, read_at
+           FROM read_receipts
+           WHERE message_id IN (${placeholders})
+           ORDER BY message_id ASC, user_id ASC`,
+        )
+        .bind(...messageIds)
+        .all();
+      for (const row of receipts) {
+        const key = Number(row.message_id);
+        const list = byMessage.get(key) ?? [];
+        list.push({ userId: Number(row.user_id), readAt: String(row.read_at || '') });
+        byMessage.set(key, list);
+      }
+    }
     return results.map((row) => ({
       messageId: Number(row.id),
       readCount: Number(row.read_count || 0),
-      readBy: JSON.parse(row.read_by || '[]')
+      readBy: byMessage.get(Number(row.id)) ?? []
     }));
   }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Source: aozorae/Edgechat@29978c221ee3ae641ce0b9b97851656c00714a5d worker/src/data/unread.js（GPL-3.0-only，裁剪版）
 import { activeUserSql } from "../user-status.js";
+import { jsonIntArrayContains, sqlNow } from "../sql-compat.js";
 
 async function resolveReadableMessageId(db, channelId, messageId = null) {
 	const filters = ["channel_id = ?", "deleted_at IS NULL"];
@@ -21,13 +22,13 @@ export async function markRoomRead(db, { channelId, userId, messageId = null }) 
 	await db
 		.prepare(
 			`INSERT INTO message_reads (channel_id, user_id, last_read_message_id, updated_at)
-			 VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+			 VALUES (?, ?, ?, ?)
 			 ON CONFLICT(channel_id, user_id) DO UPDATE
-			 SET last_read_message_id = MAX(message_reads.last_read_message_id, excluded.last_read_message_id),
-			     updated_at = CURRENT_TIMESTAMP
+			 SET last_read_message_id = excluded.last_read_message_id,
+			     updated_at = excluded.updated_at
 			 WHERE excluded.last_read_message_id > message_reads.last_read_message_id`,
 		)
-		.bind(Number(channelId), Number(userId), lastReadMessageId)
+		.bind(Number(channelId), Number(userId), lastReadMessageId, sqlNow())
 		.run();
 	return lastReadMessageId;
 }
@@ -41,13 +42,13 @@ export async function advanceRoomReadCursor(db, { channelId, userId, messageId }
 	const result = await db
 		.prepare(
 			`INSERT INTO message_reads (channel_id, user_id, last_read_message_id, updated_at)
-			 VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+			 VALUES (?, ?, ?, ?)
 			 ON CONFLICT(channel_id, user_id) DO UPDATE
-			 SET last_read_message_id = MAX(message_reads.last_read_message_id, excluded.last_read_message_id),
-			     updated_at = CURRENT_TIMESTAMP
+			 SET last_read_message_id = excluded.last_read_message_id,
+			     updated_at = excluded.updated_at
 			 WHERE excluded.last_read_message_id > message_reads.last_read_message_id`,
 		)
-		.bind(Number(channelId), Number(userId), lastReadMessageId)
+		.bind(Number(channelId), Number(userId), lastReadMessageId, sqlNow())
 		.run();
 	return { lastReadMessageId, changed: Number(result.meta?.changes || 0) > 0 };
 }
@@ -116,11 +117,7 @@ export async function countUnreadAttention(db, { channelId, userId }) {
 				                            FROM message_reads mr
 				                            WHERE mr.channel_id = ? AND mr.user_id = ?), 0)
 				   AND (m.sender_id IS NULL OR m.sender_id != ?)
-				   AND EXISTS (
-				       SELECT 1
-				       FROM json_each(COALESCE(m.mention_user_ids, '[]')) mention_ids
-				       WHERE CAST(mention_ids.value AS INTEGER) = ?
-				     )`,
+				   AND ${jsonIntArrayContains("m.mention_user_ids")}`,
 			)
 			.bind(
 				Number(channelId),

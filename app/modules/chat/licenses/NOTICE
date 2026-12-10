@@ -8,6 +8,10 @@ ws 8.x — Copyright (c) 2011 Einar Otto Stangvik and contributors.
 MIT License. Source: https://github.com/websockets/ws
 The license text is included as ws-LICENSE. (Runtime dependency, not bundled.)
 
+pg 8.x — Copyright (c) 2010 - 2021 Brian Carlson.
+MIT License. Source: https://github.com/brianc/node-postgres
+The license text is included as pg-LICENSE. (Runtime dependency, not bundled.)
+
 Upstream derivation: parts of the worker code are derived from
 aozorae/Edgechat (GPL-3.0-only), pinned at commit 29978c2, trimmed copies.
 Per-file provenance and license headers are preserved verbatim in the

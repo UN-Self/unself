@@ -34,12 +34,13 @@ export async function hardDeleteChannels(db: Database, channelIds: number[]) {
 	const [queued, messages, members, , channel] = await db.batch([
 		// 文件键先持久化再删消息；R2 由已有队列分批清理，失败或进程中断也不会丢失任务。
 		db.prepare(
-			`INSERT OR IGNORE INTO pending_r2_delete (object_key)
+			`INSERT INTO pending_r2_delete (object_key)
 			 SELECT attachment_key FROM messages
 			 WHERE channel_id IN (${target}) AND attachment_key IS NOT NULL AND attachment_key != ''
 			 UNION
 			 SELECT avatar_key FROM channels
-			 WHERE id IN (${target}) AND avatar_key IS NOT NULL AND avatar_key != ''`,
+			 WHERE id IN (${target}) AND avatar_key IS NOT NULL AND avatar_key != ''
+			 ON CONFLICT DO NOTHING`,
 			).bind(...ids, ...ids),
 		db.prepare(`DELETE FROM messages WHERE channel_id IN (${target})`).bind(...ids),
 		db.prepare(`DELETE FROM channel_members WHERE channel_id IN (${target})`).bind(...ids),

@@ -11,3 +11,4 @@ export * from './d1';
 export * from './rest';
 export * from './placeholder';
 export * from './pg';
+export * from './provision';

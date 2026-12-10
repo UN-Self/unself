@@ -9,6 +9,48 @@ export function normalizeMentionUserIds(values) {
 	return [...new Set(values.map(Number).filter((value) => Number.isInteger(value) && value > 0))];
 }
 
+/**
+ * 列里的 `mention_user_ids` 文本（`JSON.stringify(number[])`）→ 正整数 id 数组；坏数据当空。
+ */
+export function parseMentionUserIds(value) {
+	if (Array.isArray(value)) {
+		return normalizeMentionUserIds(value);
+	}
+	try {
+		return normalizeMentionUserIds(JSON.parse(String(value || "[]")));
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * 批量取提及用户的展示信息（#422 双跑）：`json_group_array(json_object(...))` 只有 SQLite 有，
+ * 名字映射改成一条 IN 查询 + 应用侧组装。返回 Map<userId, {userId, username, displayName}>；
+ * 已删用户不在 Map 里（对齐原来 `JOIN users` 丢掉缺失行的行为）。
+ */
+export async function listMentionUsers(db, userIds) {
+	const ids = normalizeMentionUserIds(Array.isArray(userIds) ? userIds : [...(userIds || [])]);
+	const byId = new Map();
+	if (ids.length === 0) {
+		return byId;
+	}
+	const placeholders = ids.map(() => "?").join(", ");
+	const { results } = await db
+		.prepare(
+			`SELECT id, username, display_name FROM users WHERE id IN (${placeholders})`,
+		)
+		.bind(...ids)
+		.all();
+	for (const row of results) {
+		byId.set(Number(row.id), {
+			userId: Number(row.id),
+			username: String(row.username || ""),
+			displayName: String(row.display_name || ""),
+		});
+	}
+	return byId;
+}
+
 function isMentionBoundary(character) {
 	return !character || /[\s()[\]{}<>"'，。！？、：；,.!?]/u.test(character);
 }

@@ -65,7 +65,7 @@ export async function setUserBlocked(
 ): Promise<void> {
 	const statement = blocked
 		? db.prepare(
-				"INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id) VALUES (?, ?)",
+				"INSERT INTO user_blocks (blocker_id, blocked_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
 			)
 		: db.prepare("DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?");
 	await statement.bind(blockerId, blockedId).run();
