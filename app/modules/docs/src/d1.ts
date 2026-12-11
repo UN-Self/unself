@@ -14,18 +14,34 @@ export interface D1ResultLike<T> {
   meta: { changes?: number };
 }
 
+/**
+ * 写语句的结果面：仓储层只读 `meta.changes`。真 D1 还带一个空的 `results`，
+ * `@unself/sdk` 的 PG 绑定不带——这里只声明两个落点都有的那几项。
+ */
+export interface D1RunResultLike {
+  meta: { changes?: number };
+}
+
 export interface D1StatementLike {
   bind(...values: unknown[]): D1StatementLike;
   first<T = unknown>(): Promise<T | null>;
   all<T = unknown>(): Promise<D1ResultLike<T>>;
-  run(): Promise<D1ResultLike<unknown>>;
+  run(): Promise<D1RunResultLike>;
 }
 
 export interface D1Like {
   prepare(sql: string): D1StatementLike;
 }
 
-/** 迁移执行器额外需要的能力：整段 SQL 交给 SQLite 自己解析（多语句）。 */
+/**
+ * 落点方言（docs/modules.md §11：模块 SQL 按两方言公共子集写，只有记账表的默认值/幂等插入例外）。
+ * 缺省按 sqlite：CF 真 D1 与 node:sqlite 适配器都不带这个字段。
+ */
+export type D1Dialect = 'sqlite' | 'postgres';
+
+/** 迁移执行器额外需要的能力：整段 SQL 交给库自己解析（多语句），外加可选的方言标记。 */
 export interface D1Executable extends D1Like {
+  /** `@unself/sdk` 的 PG 绑定带 `'postgres'`；缺省 = sqlite。 */
+  readonly dialect?: D1Dialect;
   exec(sql: string): Promise<unknown>;
 }
