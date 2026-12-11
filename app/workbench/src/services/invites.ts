@@ -13,6 +13,7 @@
  */
 import { assertInviteTransition, type InviteStatus } from '@unself/contracts';
 import { buildStoredCredential } from './passwords';
+import { MS_PER_DAY, utcTimestampAfter } from './sql-timestamp';
 
 /** 消费结果三分支：命中消费 / 无匹配（无邀请）/ 已消费。 */
 export type ConsumeInviteOutcome = 'consumed' | 'none' | 'already_consumed';
@@ -101,11 +102,13 @@ export async function createInvite(
   tokenHash: string,
   expiresInDays: number = DEFAULT_INVITE_EXPIRES_DAYS,
 ): Promise<void> {
+  // 到期时间在 JS 算好再绑定（两方言交集）：`datetime('now', '+N days')` 是 SQLite 专有修饰符。
+  const expiresAt = utcTimestampAfter(expiresInDays * MS_PER_DAY);
   await db
     .prepare(
-      "INSERT INTO invites (token_hash, status, personal_email, email_prefix, display_name, expires_at) VALUES (?, 'pending', '', '', '', datetime('now', ?))",
+      "INSERT INTO invites (token_hash, status, personal_email, email_prefix, display_name, expires_at) VALUES (?, 'pending', '', '', '', ?)",
     )
-    .bind(tokenHash, `+${expiresInDays} days`)
+    .bind(tokenHash, expiresAt)
     .run();
 }
 
