@@ -10,6 +10,7 @@
  * 库中只留令牌 SHA-256 哈希（入参即哈希，公开路由负责把 URL 明文哈希化）。
  */
 import { hashOneTimeToken, generateOneTimeToken } from '../one-time-token';
+import { MS_PER_HOUR, utcTimestampAfter } from './sql-timestamp';
 
 /** 激活令牌有效期（小时）：拍板 48h。 */
 export const ACTIVATION_TTL_HOURS = 48;
@@ -21,11 +22,13 @@ export async function issueInviteActivation(
   email: string,
 ): Promise<string> {
   const token = generateOneTimeToken();
+  // 到期时间在 JS 算好再绑定（两方言交集）：`datetime('now', '+N hours')` 是 SQLite 专有修饰符。
+  const expiresAt = utcTimestampAfter(ACTIVATION_TTL_HOURS * MS_PER_HOUR);
   await db
     .prepare(
-      "INSERT INTO invite_activations (token_hash, invite_token_hash, email, expires_at) VALUES (?, ?, ?, datetime('now', ?))",
+      'INSERT INTO invite_activations (token_hash, invite_token_hash, email, expires_at) VALUES (?, ?, ?, ?)',
     )
-    .bind(await hashOneTimeToken(token), inviteTokenHash, email, `+${ACTIVATION_TTL_HOURS} hours`)
+    .bind(await hashOneTimeToken(token), inviteTokenHash, email, expiresAt)
     .run();
   return token;
 }
