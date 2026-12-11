@@ -15,6 +15,7 @@
  * 真实 D1Database / D1PreparedStatement 结构兼容，可直接传。
  */
 import type { D1Like } from '../d1';
+import { utcNowText } from '../sql-time';
 import { OPEN_ACCESS_ROLE, type Role } from '../auth/policy';
 
 /** 落库行（snake_case，与基线迁移列名一一对应）。 */
@@ -222,11 +223,11 @@ export async function updateDocument(db: D1Like, input: UpdateDocumentInput): Pr
           SET title = COALESCE(?, title),
               content = COALESCE(?, content),
               version = version + 1,
-              updated_at = datetime('now')
+              updated_at = ?
         WHERE id = ? AND version = ? AND deleted_at IS NULL
         RETURNING ${DOCUMENT_COLUMNS_SQL}`,
     )
-    .bind(input.title ?? null, input.content ?? null, input.id, input.baseVersion)
+    .bind(input.title ?? null, input.content ?? null, utcNowText(), input.id, input.baseVersion)
     .first<DocumentRow>();
   if (row !== null) {
     return { status: 'ok', document: toDocument(row) };
@@ -244,8 +245,8 @@ export async function updateDocument(db: D1Like, input: UpdateDocumentInput): Pr
 /** 软删：只打 deleted_at，行保留；重复删除返回 false（幂等，不报错）。 */
 export async function softDeleteDocument(db: D1Like, id: string): Promise<boolean> {
   const result = await db
-    .prepare(`UPDATE docs_documents SET deleted_at = datetime('now') WHERE id = ? AND deleted_at IS NULL`)
-    .bind(id)
+    .prepare(`UPDATE docs_documents SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL`)
+    .bind(utcNowText(), id)
     .run();
   return (result.meta.changes ?? 0) > 0;
 }
