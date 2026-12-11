@@ -13,7 +13,7 @@
  *
  * purge 是硬删（DELETE，不是软删打标）：表结构保留、账本表不动，重复调用幂等。
  */
-import type { D1Like } from './d1';
+import type { D1Like, D1ResultLike } from './d1';
 
 export const EXPORT_BUNDLE_VERSION = 1;
 
@@ -37,24 +37,64 @@ const TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
- * 逐表分页导出（keyset：按 rowid 有序，WHERE rowid > 上批末行继续翻，页内无偏移扫描）。
- * rowid 显式 SELECT 进行再剥掉——SELECT * 不带它，游标取不到值会 bind(undefined) 中断导出；
- * 剥离后行仍是 snake_case 原始列（卸载备份要能按原 schema 复原）。表名是本文件常量，插值无注入面。
+ * 每张表的 keyset 游标列（两方言都有、且都 NOT NULL 的稳定序键）：
+ * - docs_documents / docs_document_comments：`(created_at, id)`，时间戳同秒靠主键定序；
+ * - docs_document_members：没有时间列，用主键 `(doc_id, user_id)`。
+ * 不用 sqlite 专有的隐式行号列：PostgreSQL 没有这种列（迁就它得给表加身份列，为导出多一列不值）。
+ */
+const TABLE_CURSOR_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  docs_documents: ['created_at', 'id'],
+  docs_document_members: ['doc_id', 'user_id'],
+  docs_document_comments: ['created_at', 'id'],
+};
+
+/**
+ * keyset 谓词：`(a > ?) OR (a = ? AND b > ?)`。用 OR 展开式而不是行值比较 `(a, b) > (?, ?)`——
+ * sqlite 不认行值比较；这个形状两方言都吃。单列时退化成 `a > ?`。
+ */
+function keysetWhere(columns: readonly string[]): string {
+  const terms = columns.map((_, index) => {
+    const parts = columns.slice(0, index).map((column) => `${column} = ?`);
+    parts.push(`${columns[index]!} > ?`);
+    return parts.length === 1 ? parts[0]! : `(${parts.join(' AND ')})`;
+  });
+  return terms.length === 1 ? terms[0]! : `(${terms.join(' OR ')})`;
+}
+
+/** 游标绑定值：每个 OR 项一组（前缀列等值 + 当前列大于），顺序与 keysetWhere 逐项对应。 */
+function keysetParams(columns: readonly string[], row: Record<string, unknown>): unknown[] {
+  const params: unknown[] = [];
+  for (let index = 0; index < columns.length; index += 1) {
+    for (let prefix = 0; prefix <= index; prefix += 1) params.push(row[columns[prefix]!]);
+  }
+  return params;
+}
+
+/** 逐表分页导出（keyset：按游标列升序，上批末行的键值往下继续翻，页内无偏移扫描）。
+ * 导出列 = TABLE_COLUMNS（建表列），不夹带隐式行号 —— 备份按原 schema 复原，行是 snake_case 原始列。
+ * 表名与列名都是本文件常量，插值无注入面。
  */
 async function dumpTable(db: D1Like, table: string): Promise<unknown[]> {
+  const columns = columnsOf(table);
+  const cursorColumns = TABLE_CURSOR_COLUMNS[table];
+  if (cursorColumns === undefined) throw new Error(`导出游标未声明：${table}`);
+  const select = `SELECT ${columns.map((column) => `"${column}"`).join(', ')} FROM ${table}`;
+  const order = `ORDER BY ${cursorColumns.join(', ')} LIMIT ${EXPORT_BATCH_SIZE}`;
+
   const rows: unknown[] = [];
-  let cursor = 0;
+  let last: Record<string, unknown> | null = null;
   for (;;) {
-    const { results } = await db
-      .prepare(
-        `SELECT rowid AS __rowid, ${columnsOf(table).map((column) => `"${column}"`).join(', ')}
-           FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ${EXPORT_BATCH_SIZE}`,
-      )
-      .bind(cursor)
-      .all<Record<string, unknown> & { __rowid: number }>();
-    if (results.length === 0) break;
-    cursor = results.at(-1)!.__rowid;
-    for (const { __rowid: _, ...row } of results) rows.push(row);
+    const statement =
+      last === null
+        ? db.prepare(`${select} ${order}`)
+        : db
+            .prepare(`${select} WHERE ${keysetWhere(cursorColumns)} ${order}`)
+            .bind(...keysetParams(cursorColumns, last));
+    // 显式收窄泛型：不然 results 的类型会绕回 last 自己，tsc 判成隐式 any。
+    const page: D1ResultLike<Record<string, unknown>> = await statement.all<Record<string, unknown>>();
+    if (page.results.length === 0) break;
+    last = page.results.at(-1)!;
+    rows.push(...page.results);
   }
   return rows;
 }
