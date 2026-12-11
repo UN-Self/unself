@@ -5,7 +5,7 @@
  * 用法：设置环境变量 UNSELF_TEST_PG_URL（libpq 连接串）后跑 pnpm --filter @unself/control-plane test。
  * 每个测试文件在独立 schema 里跑（DROP/CREATE SCHEMA），用完删干净，不碰目标库已有数据。
  *
- * 建表走**真迁移链** `app/workbench/migrations/pg/0001–0018`（不是 ensureCoreSchema 抄一份），
+ * 建表走**真迁移链** `app/workbench/migrations/pg/0001–0020`（不是 ensureCoreSchema 抄一份），
  * 行为契约用例再跑在迁移后的真实形状上：迁移与 SQL 单点错位会当场红。
  */
 import { readdirSync, readFileSync } from 'node:fs';
@@ -43,6 +43,7 @@ describe.skipIf(!PG_URL)('PgControlPlane（真 PostgreSQL）', () => {
     expect(files.map((f) => f.name)).toContain('0017_registry_mode_two_values.pg.sql');
     expect(files.map((f) => f.name)).toContain('0018_drop_storage_level.pg.sql');
     expect(files.map((f) => f.name)).toContain('0019_registry_db_dsn.pg.sql');
+    expect(files.map((f) => f.name)).toContain('0020_invitation_rowid.pg.sql');
   });
 
   afterAll(async () => {
@@ -53,11 +54,12 @@ describe.skipIf(!PG_URL)('PgControlPlane（真 PostgreSQL）', () => {
 
   it('全部迁移按文件名记账：`.pg` 归一后与 SQLite 记账键一致', async () => {
     const names = await cp.appliedMigrations('core');
-    expect(names).toHaveLength(19);
+    expect(names).toHaveLength(20);
     expect(names).toContain('0001_init.sql');
     expect(names).toContain('0017_registry_mode_two_values.sql');
     expect(names).toContain('0018_drop_storage_level.sql');
     expect(names).toContain('0019_registry_db_dsn.sql');
+    expect(names).toContain('0020_invitation_rowid.sql');
     expect(names).not.toContain('0017_registry_mode_two_values.pg.sql');
   });
 
