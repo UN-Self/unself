@@ -3,12 +3,19 @@
  * PgControlPlane（#360 轨道 B）：PostgreSQL 作为 core 数据库的一等实现。
  *
  * 与 SqliteControlPlane 形状完全对齐，共用 sql.ts 的同一份 SQL（`?N` 序号占位符）；
- * 方言差异只在执行器边界处理：
+ * 方言差异只在执行器边界处理，翻译是**白名单，只有三条**：
  * - `?N` → `$N`（placeholder.ts）；
- * - `datetime('now')` → `to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')`
+ * - 无参 `datetime('now')` → `to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')`
  *   （core 的文本时间语义是 `YYYY-MM-DD HH:MM:SS` UTC，与 D1 / node:sqlite 同形状；
  *   PG 的 CURRENT_TIMESTAMP 会带 `+00` 后缀，形状不一致）；
  * - `INSERT OR IGNORE` → `INSERT … ON CONFLICT DO NOTHING`。
+ *
+ * 三条之后仍有**护栏（fail-fast）**：残留的 `datetime(`（无参形态已被翻译，剩下的都是
+ * 带参漏网）和 sqlite 专有函数（strftime / julianday / last_insert_rowid / group_concat /
+ * randomblob / unixepoch）一律抛错，**不再静默透传原文**。原因：透传在 PG 上是一条语法
+ * 错误，冒到线上就是静默 500 且看不出是方言问题；在翻译边界当场炸，SQL 就写在眼前。
+ * 正确的修法是改写成两方言交集，或给 `toPgSql` 补一条翻译——不是加白名单绕过去。
+ * 护栏只查函数，不查 `rowid`（PG 侧相关表已有 rowid 显式列，列名合法）。
  *
  * 迁移记账与 SQLite 版同语义（#55 护栏①）：`unself_migrations_<module>` 按文件名记账、
  * 整份成功才记；文件名去掉 `.pg` 后作为键（`0017_x.pg.sql` → 记 `0017_x.sql`），
@@ -47,15 +54,37 @@ import type {
 /** core 文本时间语义（与 D1 / node:sqlite 的 `datetime('now')` 同形状）。 */
 const PG_TEXT_NOW = "to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')";
 
+/** 无参 `datetime('now')` 已翻译掉；还能匹配到 `datetime(` 的只剩带参形态（如 `datetime('now', ?)`）。 */
+const RESIDUAL_DATETIME = /\bdatetime\s*\(/i;
+
+/** sqlite 专有函数：PG 没有同名实现，命中即未翻译。 */
+const SQLITE_ONLY_FN = /\b(strftime|julianday|last_insert_rowid|group_concat|randomblob|unixepoch)\s*\(/i;
+
 /**
  * SQL 文本 → PG 可执行文本（纯改写，不改语义）：
- * 占位符 + 时间默认值 + `INSERT OR IGNORE` 三处方言点。仅在 PG 执行器边界调用；
+ * 占位符 + 时间默认值 + `INSERT OR IGNORE` 三处方言点，然后过护栏。仅在 PG 执行器边界调用；
  * 迁移文件本体已是 PG 方言，不经此处。
  */
 export function toPgSql(sql: string): string {
   const placeholders = toPgPlaceholders(sql);
   const dated = placeholders.replace(/datetime\s*\(\s*'now'\s*\)/gi, PG_TEXT_NOW);
-  return rewriteInsertOrIgnore(dated);
+  const rewritten = rewriteInsertOrIgnore(dated);
+  assertNoSqliteOnly(rewritten, sql);
+  return rewritten;
+}
+
+/**
+ * 护栏：白名单之外还残留 sqlite 专有函数就抛错（fail-fast），不把原文送到 PG 上换一个 500。
+ * 报错带原 SQL 前 80 字符，方便在调用点定位是哪一条语句。
+ */
+function assertNoSqliteOnly(translated: string, original: string): void {
+  const hit = RESIDUAL_DATETIME.exec(translated) ?? SQLITE_ONLY_FN.exec(translated);
+  if (!hit) return;
+  const fn = hit[0].replace(/\s+/g, '');
+  throw new Error(
+    `toPgSql 拒绝未翻译的 sqlite 专有写法 \`${fn}\`：这是 sqlite 才有的函数，PostgreSQL 不认。` +
+      `请改成两方言都能跑的写法（交集）或给 toPgSql 补一条翻译。原 SQL 前 80 字符：${original.slice(0, 80)}`,
+  );
 }
 
 /** `INSERT OR IGNORE INTO …` → `INSERT INTO … ON CONFLICT DO NOTHING`（本包语句无 RETURNING）。 */
