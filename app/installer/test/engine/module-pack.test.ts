@@ -58,12 +58,13 @@ describe('packModuleDir（app/modules/hello 真实模块）', () => {
     ({ tarballPath } = await packModuleDir({ dir: join(REPO_ROOT, 'app', 'modules', 'hello'), outDir }));
   });
 
-  it('解包往返：extractTarball 成功，包根集合恰为 manifest.json/package.json/worker.js/wrangler.jsonc/LICENSE/NOTICE', async () => {
+  it('解包往返：extractTarball 成功，包根集合恰为 manifest.json/package.json/worker.js/wrangler.jsonc/LICENSE/NOTICE/assets', async () => {
     const dest = join(work, 'unpacked-hello');
     const result = await extractTarball({ tarPath: tarballPath, dest });
     expect(result.files.sort()).toEqual([
       'LICENSE',
       'NOTICE',
+      'assets/favicon.svg',
       'manifest.json',
       'package.json',
       'worker.js',
