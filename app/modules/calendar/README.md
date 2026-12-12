@@ -58,7 +58,7 @@ docker compose -f app/modules/calendar/compose.yml up --build
 pnpm --filter @unself/calendar-frontend dev
 ```
 
-真接口模式需在工作台或 `frontend/public/dev-shim.html` 里打开，由壳注入 token。
+真接口需在工作台或 `frontend/public/dev-shim.html` 里打开，由壳注入 token。
 
 本地 D1 不会自动跑迁移，需先执行 `migrations/calendar/0001_events.sql` 并插入测试行；node 态启动时自动跑迁移（sdk 记账表 `calendar_migrations`）。
 
@@ -83,10 +83,10 @@ MODULE_ID=calendar pnpm --filter @unself/calendar dev
 前端另起：
 
 ```bash
-VITE_USE_MOCK=false pnpm --filter @unself/calendar-frontend dev
+pnpm --filter @unself/calendar-frontend dev
 ```
 
-查询样例可使用 `GET /api/events?from=1795622400000&to=1795708800000`（上海时间 2026-11-26）。登录后应查到跨天值班、全天培训、取消的会议和项目会议，已删除日程不出现。查询页（月/周/列表与关键词）连真接口；下方编辑器仍固定读样例 `demo-1`（样例数据里没有这条，编辑演示请插入该 id 的行）。
+查询样例可使用 `GET /api/events?from=1795622400000&to=1795708800000`（上海时间 2026-11-26）。登录后应查到跨天值班、全天培训、取消的会议和项目会议，已删除日程不出现。
 
 ## 已知限制
 

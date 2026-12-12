@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
+const MODULE_ORIGIN = process.env.UNSELF_MODULE_ORIGIN ?? 'http://127.0.0.1:8787'
 
 /** dev-shim 只在开发态用，构建产物里删掉（照 chat：假 token 页不该发布）。 */
 function excludeDevShimFromBuild(): Plugin {
@@ -24,10 +25,11 @@ export default defineConfig({
   server: {
     port: 5175,
     strictPort: true,
-    // 联调：模块 worker 跑在 8787，页面同源请求 /api 由 vite 转发，省掉 CORS 与写死域名
+    // 联调：页面同源请求 /api 由 vite 转发到本地模块入口（默认 wrangler 的 8787；
+    // 自托管 node 入口默认 8793，用 UNSELF_MODULE_ORIGIN 指过去）
     proxy: {
-      '/api': { target: 'http://127.0.0.1:8787', changeOrigin: false },
-      '/feed/': { target: 'http://127.0.0.1:8787', changeOrigin: false },
+      '/api': { target: MODULE_ORIGIN, changeOrigin: false },
+      '/feed/': { target: MODULE_ORIGIN, changeOrigin: false },
     },
   },
   build: {

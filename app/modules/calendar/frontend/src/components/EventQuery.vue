@@ -1,16 +1,25 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import ICalSubscription from './ICalSubscription.vue'
-import { computed, onMounted, ref } from 'vue'
 import 'temporal-polyfill/global'
+import { CalendarDays, MoreHorizontal, Pencil, Plus, Search, X } from 'lucide-vue-next'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import ConflictDialog from './ConflictDialog.vue'
 import EventCalendar from './EventCalendar.vue'
+import EventEditorDialog from './EventEditorDialog.vue'
+import ICalSubscription from './ICalSubscription.vue'
 import type { CalendarEvent } from '../../../src/types'
-import { ApiError, AuthExpiredError, fetchEvent, fetchEventOccurrences } from '../lib/api'
-import { isMock } from '../lib/mode'
-import { listMockEvents, type EventOccurrence, type EventQueryParams } from '../lib/query-api'
-import { fromZonedInput } from '../lib/time'
+import {
+  ApiError,
+  AuthExpiredError,
+  VersionConflictError,
+  fetchEvent,
+  fetchEventOccurrences,
+  patchEvent,
+} from '../lib/api'
+import { draftToPayload, type Draft } from '../lib/draft'
+import type { EventOccurrence } from '../lib/query-api'
 
-// 查询窗口按浏览器本地时区计算（评审附加项：不写死上海）；识别不了时回 UTC
+/** 页面时区：浏览器本地时区；识别不出来按 UTC，不写死某个城市。 */
 const QUERY_ZONE = (() => {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
@@ -18,50 +27,66 @@ const QUERY_ZONE = (() => {
     return 'UTC'
   }
 })()
-const today = () => Temporal.Now.plainDateISO(QUERY_ZONE)
-const DEFAULT_START = today().toString()
-const DEFAULT_END = DEFAULT_START
-const start = ref(DEFAULT_START)
-const end = ref(DEFAULT_END)
-const keyword = ref('')
-const appliedKeyword = ref('')
-const view = ref<'month' | 'week' | 'list'>('month')
-const anchor = ref(Temporal.PlainDate.from(DEFAULT_START))
-const calendarWindow = computed(() => {
-  const date = anchor.value
-  if (view.value === 'week') {
-    const first = date.subtract({ days: date.dayOfWeek - 1 })
-    return { first, next: first.add({ weeks: 1 }) }
-  }
-  // Include the adjacent-month cells shown in the first and last rows.
-  const monthStart = date.with({ day: 1 })
-  const monthEnd = date.with({ day: date.daysInMonth })
-  return {
-    first: monthStart.subtract({ days: monthStart.dayOfWeek - 1 }),
-    next: monthEnd.add({ days: 8 - monthEnd.dayOfWeek }),
-  }
-})
-const occurrenceTime = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: QUERY_ZONE, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
-})
-function formatOccurrence(item: EventOccurrence): string {
-  if (!item.event.allDay) return occurrenceTime.formatRange(item.occurrenceStartAt, item.occurrenceEndAt)
-  const date = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms)
-    .toZonedDateTimeISO(item.event.timezone).toPlainDate().toString()
-  const first = date(item.occurrenceStartAt)
-  const last = date(item.occurrenceEndAt - 1)
-  return `${first === last ? first : `${first} 至 ${last}`} 全天（${item.event.timezone}）`
-}
-const visibleEvents = computed(() => status.value === 'ready' ? events.value : [])
+
 const events = ref<EventOccurrence[]>([])
+const status = ref<'loading' | 'ready' | 'failed' | 'expired'>('loading')
+const queryError = ref('查询日程失败，请重试。')
+const keyword = ref('')
+const menuOpen = ref(false)
+const menuRoot = ref<HTMLElement | null>(null)
+
+/** 弹窗：新建给时段，编辑给整条日程。 */
+const editor = ref<
+  | { mode: 'create'; startAt: number; endAt: number }
+  | { mode: 'edit'; event: CalendarEvent }
+  | null
+>(null)
+/** 撞车：等服务端最新值 + 我那版草稿，由人在「同意对方的 / 保留我的」之间选。 */
+const conflict = ref<{ latest: CalendarEvent; actorName: string | null; draft: Draft } | null>(null)
+
 const selected = ref<EventOccurrence | null>(null)
 const detail = ref<CalendarEvent | null>(null)
 const detailStatus = ref<'loading' | 'ready' | 'failed' | 'expired'>('ready')
-const status = ref<'loading' | 'ready' | 'failed' | 'invalid' | 'expired'>('loading')
-const queryError = ref('查询日程失败，请重试。')
+
 let requestId = 0
 let detailRequestId = 0
-let lastQuery: EventQueryParams | undefined
+let lastRange: { from: number; to: number } | null = null
+
+const timeFormat = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: QUERY_ZONE, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+})
+
+function formatTime(item: EventOccurrence): string {
+  if (item.event.allDay) {
+    const dateOf = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms)
+      .toZonedDateTimeISO(item.event.timezone).toPlainDate().toString()
+    const first = dateOf(item.occurrenceStartAt)
+    const last = dateOf(item.occurrenceEndAt - 1)
+    return `${first === last ? first : `${first} 至 ${last}`} · 全天`
+  }
+  return timeFormat.formatRange(item.occurrenceStartAt, item.occurrenceEndAt)
+}
+
+async function runQuery(): Promise<void> {
+  if (!lastRange) return
+  const id = ++requestId
+  status.value = 'loading'
+  try {
+    const result = await fetchEventOccurrences({ ...lastRange, keyword: keyword.value.trim() || undefined })
+    if (id !== requestId) return
+    events.value = result.events
+    status.value = 'ready'
+  } catch (error) {
+    if (id !== requestId) return
+    queryError.value = error instanceof ApiError ? error.message : '查询日程失败，请重试。'
+    status.value = error instanceof AuthExpiredError ? 'expired' : 'failed'
+  }
+}
+
+function onRange(range: { from: number; to: number }): void {
+  lastRange = range
+  void runQuery()
+}
 
 async function select(item: EventOccurrence): Promise<void> {
   const id = ++detailRequestId
@@ -69,219 +94,439 @@ async function select(item: EventOccurrence): Promise<void> {
   detail.value = null
   detailStatus.value = 'loading'
   try {
-    const event = isMock() ? item.event : await fetchEvent(item.eventId)
+    const event = await fetchEvent(item.eventId)
     if (id !== detailRequestId) return
     detail.value = event
     detailStatus.value = 'ready'
   } catch (error) {
-    if (id === detailRequestId) detailStatus.value = error instanceof AuthExpiredError ? 'expired' : 'failed'
+    if (id !== detailRequestId) return
+    detailStatus.value = error instanceof AuthExpiredError ? 'expired' : 'failed'
   }
 }
 
-function clearSelection(): void {
+function openCreate(span: { startAt: number; endAt: number }): void {
+  editor.value = { mode: 'create', ...span }
+}
+
+function openCreateFromToolbar(): void {
+  // 工具栏新建：默认落在当前可见区间第一天的 9 点，一小时
+  const startAt = new Date()
+  startAt.setHours(9, 0, 0, 0)
+  openCreate({ startAt: startAt.getTime(), endAt: startAt.getTime() + 3_600_000 })
+}
+
+function openEdit(): void {
+  if (!detail.value) return
+  editor.value = { mode: 'edit', event: detail.value }
+}
+
+async function onSaved(): Promise<void> {
+  editor.value = null
+  closeDetail()
+  await runQuery()
+}
+
+async function onDeleted(): Promise<void> {
+  editor.value = null
+  closeDetail()
+  await runQuery()
+}
+
+/** 409：先把弹窗收掉，让人在对比面板上做决定。 */
+function onConflict(payload: { latest: CalendarEvent; actorName: string | null; draft: Draft }): void {
+  editor.value = null
+  conflict.value = payload
+}
+
+/** 同意对方的：丢掉我的草稿，界面直接用服务端最新值。 */
+async function acceptTheirs(): Promise<void> {
+  conflict.value = null
+  closeDetail()
+  await runQuery()
+}
+
+/** 保留我的：拿服务端最新版本号重提交同一份草稿。 */
+async function keepMine(): Promise<void> {
+  const pending = conflict.value
+  if (!pending) return
+  const payload = draftToPayload(pending.draft, pending.latest.timezone)
+  if (!payload) {
+    conflict.value = null
+    return
+  }
+  try {
+    await patchEvent(pending.latest.id, { ...payload, baseVersion: pending.latest.version })
+    conflict.value = null
+    closeDetail()
+    await runQuery()
+  } catch (err) {
+    if (err instanceof VersionConflictError) {
+      conflict.value = { latest: err.event, actorName: err.actorName, draft: pending.draft }
+      return
+    }
+    conflict.value = null
+  }
+}
+
+function closeDetail(): void {
   ++detailRequestId
   selected.value = null
   detail.value = null
 }
 
-async function runQuery(params: EventQueryParams): Promise<void> {
-  const id = ++requestId
-  lastQuery = params
-  status.value = 'loading'
-  clearSelection()
-  try {
-    const result = await (isMock() ? listMockEvents(params) : fetchEventOccurrences(params))
-    if (id !== requestId) return
-    events.value = result.events
-    status.value = 'ready'
-  } catch (error) {
-    if (id === requestId) {
-      queryError.value = error instanceof ApiError ? error.message : '查询日程失败，请重试。'
-      status.value = error instanceof AuthExpiredError ? 'expired' : 'failed'
-    }
-  }
+let keywordTimer: ReturnType<typeof setTimeout> | null = null
+function onKeywordInput(): void {
+  if (keywordTimer) clearTimeout(keywordTimer)
+  keywordTimer = setTimeout(() => void runQuery(), 300)
 }
 
-function submit(): void {
-  appliedKeyword.value = keyword.value.trim()
-  if (view.value === 'list') queryList()
-  else queryCalendar()
+function onDocumentClick(event: MouseEvent): void {
+  if (!menuOpen.value) return
+  if (menuRoot.value && !menuRoot.value.contains(event.target as Node)) menuOpen.value = false
 }
 
-function queryList(): void {
-  const from = fromZonedInput(`${start.value}T00:00`, QUERY_ZONE)
-  const endDay = Date.parse(`${end.value}T00:00:00Z`)
-  if (!Number.isFinite(from) || !Number.isFinite(endDay) || start.value > end.value) {
-    ++requestId
-    status.value = 'invalid'
-    clearSelection()
-    return
-  }
-  // Advance the calendar date before interpreting the next midnight in the query zone.
-  const nextDay = new Date(endDay)
-  nextDay.setUTCDate(nextDay.getUTCDate() + 1)
-  const nextMidnight = nextDay.toISOString().split('T')[0] + 'T00:00'
-  const to = fromZonedInput(nextMidnight, QUERY_ZONE)
-  void runQuery({ from, to, keyword: appliedKeyword.value })
-}
-
-function queryCalendar(): void {
-  const { first, next } = calendarWindow.value
-  void runQuery({
-    from: first.toZonedDateTime(QUERY_ZONE).epochMilliseconds,
-    to: next.toZonedDateTime(QUERY_ZONE).epochMilliseconds,
-    keyword: appliedKeyword.value,
-  })
-}
-
-function changeView(next: typeof view.value): void {
-  if (next === view.value) return
-  view.value = next
-  if (next === 'list') queryList()
-  else queryCalendar()
-}
-
-function navigate(direction: number): void {
-  anchor.value = view.value === 'week'
-    ? anchor.value.add({ weeks: direction })
-    : anchor.value.add({ months: direction })
-  queryCalendar()
-}
-
-function reset(): void {
-  start.value = today().toString()
-  end.value = start.value
-  keyword.value = ''
-  anchor.value = today()
-  submit()
-}
-
-function retry(): void {
-  if (lastQuery) void runQuery(lastQuery)
-}
-
-onMounted(submit)
+onMounted(() => document.addEventListener('click', onDocumentClick))
+onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocumentClick)
+  if (keywordTimer) clearTimeout(keywordTimer)
+})
 </script>
 
 <template>
-  <section aria-labelledby="event-query-heading">
-    <h2 id="event-query-heading">日程查询</h2>
-    <ICalSubscription v-if="!isMock()" />
-    <div class="query-controls" aria-label="日程视图">
-      <button type="button" :aria-pressed="view === 'month'" @click="changeView('month')">月视图</button>
-      <button type="button" :aria-pressed="view === 'week'" @click="changeView('week')">周视图</button>
-      <button type="button" :aria-pressed="view === 'list'" @click="changeView('list')">日期范围列表</button>
-    </div>
-    <div v-if="view !== 'list'" class="query-controls calendar-navigation">
-      <button type="button" @click="navigate(-1)">{{ view === 'month' ? '上个月' : '上一周' }}</button>
-      <span>{{ calendarWindow.first }} 至 {{ calendarWindow.next.subtract({ days: 1 }) }}</span>
-      <button type="button" @click="navigate(1)">{{ view === 'month' ? '下个月' : '下一周' }}</button>
-    </div>
-    <form @submit.prevent="submit">
-      <p>查询日期按本地时区（{{ QUERY_ZONE }}）计算</p>
-      <template v-if="view === 'list'">
-        <p><label>开始日期 <input v-model="start" type="date" required /></label></p>
-        <p><label>结束日期 <input v-model="end" type="date" required /></label></p>
-      </template>
-      <p><label>标题关键词 <input v-model="keyword" type="search" /></label></p>
-      <div class="query-actions">
-        <button type="submit">查询</button>
-        <button type="button" @click="reset">重置</button>
-      </div>
-    </form>
-
-    <p v-if="status === 'loading'" role="status">正在查询日程…</p>
-    <p v-else-if="status === 'invalid'" role="alert">请选择有效日期，结束日期须在开始日期当天或之后。</p>
-    <p v-else-if="status === 'expired'" role="alert">登录已过期，请重新登录。</p>
-    <div v-else-if="status === 'failed'">
-      <p role="alert">{{ queryError }}</p>
-      <button type="button" @click="retry">重试</button>
-    </div>
-    <p v-else-if="events.length === 0" role="status">没有符合条件的日程。</p>
-    <ul v-if="visibleEvents.length" :class="{ 'narrow-list': view !== 'list' }">
-      <li v-for="item in visibleEvents" :key="`${item.eventId}-${item.occurrenceStartAt}`">
-        <button type="button" @click="select(item)">
-          {{ item.event.title }} · {{ formatOccurrence(item) }}
+  <div class="shell">
+    <div class="toolbar">
+      <h1 class="page-title">日历</h1>
+      <div class="toolbar-actions">
+        <label class="search">
+          <Search :size="16" aria-hidden="true" />
+          <input
+            v-model="keyword"
+            type="search"
+            placeholder="搜索日程"
+            aria-label="搜索日程"
+            @input="onKeywordInput"
+          />
+        </label>
+        <button type="button" class="new-button" @click="openCreateFromToolbar">
+          <Plus :size="16" aria-hidden="true" />
+          <span>新建</span>
         </button>
-      </li>
-    </ul>
-    <EventCalendar
-      v-if="view !== 'list'"
-      :key="`${view}-${anchor}`"
-      :view="view"
-      :date="anchor"
-      :events="visibleEvents"
+        <div ref="menuRoot" class="menu-root">
+          <button
+            type="button"
+            class="icon-button"
+            :aria-expanded="menuOpen"
+            aria-label="更多"
+            @click="menuOpen = !menuOpen"
+          >
+            <MoreHorizontal :size="18" aria-hidden="true" />
+          </button>
+          <div v-if="menuOpen" class="menu" role="dialog" aria-label="更多设置">
+            <ICalSubscription />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <p v-if="status === 'expired'" class="notice err" role="alert">登录已过期，请重新登录。</p>
+    <p v-else-if="status === 'failed'" class="notice err" role="alert">
+      {{ queryError }}
+      <button type="button" class="text-button" @click="runQuery">重试</button>
+    </p>
+
+    <div class="canvas">
+      <EventCalendar
+        :events="events"
+        :timezone="QUERY_ZONE"
+        @select="select"
+        @range="onRange"
+        @slot="openCreate"
+      />
+
+      <aside v-if="selected" class="card" aria-label="日程详情">
+        <button type="button" class="close" aria-label="关闭" @click="closeDetail">
+          <X :size="16" aria-hidden="true" />
+        </button>
+        <p v-if="detailStatus === 'loading'" class="card-note">正在加载…</p>
+        <p v-else-if="detailStatus === 'expired'" class="card-note err">登录已过期，请重新登录。</p>
+        <p v-else-if="detailStatus === 'failed'" class="card-note err">加载日程详情失败。</p>
+        <template v-else-if="detail">
+          <h2 class="card-title">{{ detail.title }}</h2>
+          <p class="card-line">
+            <CalendarDays :size="14" aria-hidden="true" />
+            <span>{{ selected ? formatTime(selected) : '' }}</span>
+          </p>
+          <p v-if="detail.location" class="card-line">{{ detail.location }}</p>
+          <p v-if="detail.description" class="card-body">{{ detail.description }}</p>
+          <p v-else class="card-note">没有描述</p>
+          <div class="card-actions">
+            <button type="button" class="card-button" @click="openEdit">
+              <Pencil :size="14" aria-hidden="true" />
+              编辑
+            </button>
+          </div>
+        </template>
+      </aside>
+    </div>
+
+    <EventEditorDialog
+      v-if="editor"
+      :mode="editor.mode"
+      :event="editor.mode === 'edit' ? editor.event : null"
+      :initial-start-at="editor.mode === 'create' ? editor.startAt : 0"
+      :initial-end-at="editor.mode === 'create' ? editor.endAt : 0"
       :timezone="QUERY_ZONE"
-      @select="select"
+      @close="editor = null"
+      @saved="onSaved"
+      @deleted="onDeleted"
+      @conflict="onConflict"
+      @auth-expired="status = 'expired'"
     />
 
-    <div v-if="selected">
-      <p v-if="detailStatus === 'loading'" role="status">正在加载日程详情…</p>
-      <p v-else-if="detailStatus === 'expired'" role="alert">登录已过期，请重新登录。</p>
-      <div v-else-if="detailStatus === 'failed'">
-        <p role="alert">加载日程详情失败。</p>
-        <button type="button" @click="select(selected)">重试详情</button>
-      </div>
-      <template v-else-if="detail">
-        <h3>{{ detail.title }}</h3>
-        <p>{{ formatOccurrence(selected) }}</p>
-        <p>{{ detail.description }}</p>
-        <p>地点：{{ detail.location }}</p>
-      </template>
-    </div>
-  </section>
+    <ConflictDialog
+      v-if="conflict"
+      :latest="conflict.latest"
+      :actor-name="conflict.actorName"
+      :draft="conflict.draft"
+      :timezone="conflict.latest.timezone"
+      @accept-theirs="acceptTheirs"
+      @keep-mine="keepMine"
+      @close="conflict = null"
+    />
+  </div>
 </template>
 
 <style scoped>
-.query-controls {
+.shell {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--unself-space-2);
-  margin-block: var(--unself-space-2);
+  flex-direction: column;
+  block-size: 100%;
+  min-block-size: 0;
 }
 
-button, input {
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--unself-space-2);
+  padding: var(--unself-space-3) var(--unself-space-4) 0;
+}
+
+.page-title {
+  margin: 0;
+  font-size: var(--unself-font-size-xl);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--unself-space-2);
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: var(--unself-space-2);
+  padding: 0 var(--unself-space-3);
+  block-size: 34px;
+  color: var(--unself-color-text-tertiary);
+  background: var(--unself-color-surface);
+  border: 1px solid var(--unself-color-border);
+  border-radius: var(--unself-radius-full);
+  transition: border-color var(--unself-duration-fast) var(--unself-ease-out);
+}
+
+.search:focus-within { border-color: var(--unself-color-primary); }
+
+.search input {
+  inline-size: 160px;
   font: inherit;
+  font-size: var(--unself-font-size-sm);
+  color: var(--unself-color-text);
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+
+.search input::placeholder { color: var(--unself-color-text-tertiary); }
+
+.new-button {
+  display: flex;
+  align-items: center;
+  gap: var(--unself-space-1);
+  block-size: 34px;
+  padding: 0 var(--unself-space-3);
+  font: inherit;
+  font-size: var(--unself-font-size-sm);
+  color: var(--unself-color-surface);
+  background: var(--unself-color-primary);
+  border: 1px solid var(--unself-color-primary);
+  border-radius: var(--unself-radius-full);
+  cursor: pointer;
+  transition: background-color var(--unself-duration-fast) var(--unself-ease-out);
+}
+
+.new-button:hover { background: var(--unself-color-primary-hover); }
+
+.menu-root { position: relative; }
+
+.icon-button {
+  display: grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  color: var(--unself-color-text-secondary);
+  background: var(--unself-color-surface);
+  border: 1px solid var(--unself-color-border);
+  border-radius: var(--unself-radius-full);
+  cursor: pointer;
+  transition: background-color var(--unself-duration-fast) var(--unself-ease-out);
+}
+
+.icon-button:hover { background: var(--unself-color-surface-hover); }
+.icon-button[aria-expanded='true'] { background: var(--unself-color-surface-active); }
+
+.menu {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-start: calc(100% + var(--unself-space-2));
+  z-index: 2;
+  inline-size: 320px;
+  padding: var(--unself-space-4);
+  background: var(--unself-color-surface);
+  border: 1px solid var(--unself-color-border);
+  border-radius: var(--unself-radius-lg);
+  box-shadow: var(--unself-shadow-pop);
+}
+
+.canvas {
+  position: relative;
+  flex: 1;
+  min-block-size: 0;
+  margin: var(--unself-space-3) var(--unself-space-4) var(--unself-space-4);
+  overflow: hidden;
+  background: var(--unself-color-surface);
+  border: 1px solid var(--unself-color-border);
+  border-radius: var(--unself-radius-lg);
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: var(--unself-space-2);
+  margin: var(--unself-space-2) var(--unself-space-4) 0;
+  padding: var(--unself-space-1) var(--unself-space-3);
+  font-size: var(--unself-font-size-sm);
+  background: var(--unself-color-danger-soft);
+  border-radius: var(--unself-radius-md);
+}
+
+.err { color: var(--unself-color-danger); }
+
+.text-button {
+  font: inherit;
+  font-size: inherit;
+  color: var(--unself-color-primary);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.card {
+  position: absolute;
+  inset-block-start: var(--unself-space-4);
+  inset-inline-end: var(--unself-space-4);
+  z-index: 1;
+  inline-size: 300px;
+  padding: var(--unself-space-4);
+  background: var(--unself-color-surface);
+  border: 1px solid var(--unself-color-border);
+  border-radius: var(--unself-radius-lg);
+  box-shadow: var(--unself-shadow-pop);
+}
+
+.close {
+  position: absolute;
+  inset-block-start: var(--unself-space-2);
+  inset-inline-end: var(--unself-space-2);
+  display: grid;
+  place-items: center;
+  inline-size: 28px;
+  block-size: 28px;
+  color: var(--unself-color-text-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--unself-radius-full);
+  cursor: pointer;
+}
+
+.close:hover { background: var(--unself-color-surface-hover); }
+
+.card-title {
+  margin: 0 var(--unself-space-6) var(--unself-space-2) 0;
+  font-size: var(--unself-font-size-lg);
+  font-weight: 600;
+  color: var(--unself-color-text);
+}
+
+.card-line {
+  display: flex;
+  align-items: center;
+  gap: var(--unself-space-2);
+  margin: 0 0 var(--unself-space-1);
+  font-size: var(--unself-font-size-sm);
+  color: var(--unself-color-text-secondary);
+}
+
+.card-body {
+  margin: var(--unself-space-2) 0 0;
+  font-size: var(--unself-font-size-sm);
+  line-height: 1.6;
+  color: var(--unself-color-text);
+  white-space: pre-wrap;
+}
+
+.card-note {
+  margin: 0;
+  font-size: var(--unself-font-size-sm);
+  color: var(--unself-color-text-tertiary);
+}
+
+.card-actions {
+  display: flex;
+  gap: var(--unself-space-2);
+  margin-block-start: var(--unself-space-4);
+}
+
+.card-button {
+  display: flex;
+  align-items: center;
+  gap: var(--unself-space-1);
+  font: inherit;
+  font-size: var(--unself-font-size-sm);
   color: var(--unself-color-text);
   background: var(--unself-color-surface);
   border: 1px solid var(--unself-color-border);
   border-radius: var(--unself-radius-md);
-  padding: var(--unself-space-1) var(--unself-space-2);
+  padding: var(--unself-space-1) var(--unself-space-3);
+  cursor: pointer;
+  transition: background-color var(--unself-duration-fast) var(--unself-ease-out);
 }
 
-button[aria-pressed="true"] {
-  color: var(--unself-color-primary);
-  background: var(--unself-color-primary-soft);
+.card-button:hover { background: var(--unself-color-surface-hover); }
+.card-button.danger { color: var(--unself-color-danger); }
+.card-button.danger:hover { background: var(--unself-color-danger-soft); }
+
+@media (max-width: 600px) {
+  .toolbar { padding: var(--unself-space-2) var(--unself-space-2) 0; }
+  .search input { inline-size: 96px; }
+  .canvas { margin: var(--unself-space-2); }
+  .card { inset-inline: var(--unself-space-2); inline-size: auto; }
 }
 
-.query-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--unself-space-2);
-  margin-block-end: var(--unself-space-4);
-}
-
-.narrow-list button {
-  max-inline-size: 100%;
-  overflow-wrap: anywhere;
-}
-
-@media (min-width: 600px) {
-  .narrow-list { display: none; }
-
-  .calendar-navigation {
-    gap: var(--unself-space-1);
-    margin-block: var(--unself-space-1);
-    font-size: var(--unself-font-size-sm);
-  }
-
-  .calendar-navigation button {
-    padding-inline: var(--unself-space-1);
-  }
-
-  .calendar-navigation span {
-    font-variant-numeric: tabular-nums;
-  }
+@media (prefers-reduced-motion: reduce) {
+  .search, .icon-button { transition: none; }
 }
 </style>

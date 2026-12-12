@@ -128,3 +128,33 @@ export async function listChanges(
     .all<ChangeRow>();
   return result.results;
 }
+
+/** 新建：一次性 INSERT 整行（version=1、未删除）。id/uid 由调用方生成。 */
+export async function insertEvent(db: D1Database, row: EventRow): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO calendar_events
+         (id, uid, title, description, location, start_at, end_at, all_day, timezone,
+          organizer_id, response_state, rrule, status, version, created_at, updated_at, deleted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    )
+    .bind(
+      row.id,
+      row.uid,
+      row.title,
+      row.description,
+      row.location,
+      row.start_at,
+      row.end_at,
+      row.all_day,
+      row.timezone,
+      row.organizer_id,
+      row.response_state,
+      row.rrule,
+      row.status,
+      row.version,
+      row.created_at,
+      row.updated_at,
+    )
+    .run();
+}
