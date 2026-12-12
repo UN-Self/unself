@@ -22,6 +22,10 @@ import {
 import { moduleRoutePattern, type ModuleManifest } from '@unself/contracts';
 import { configuredMailSender, deliverNotification } from '../services/notifications';
 
+/** 模块图标代理的上限（#443）：抓取超时与最大字节——图标是几十字节到几 KB，超限当没有图标。 */
+const ICON_FETCH_TIMEOUT_MS = 3000;
+const ICON_MAX_BYTES = 128 * 1024;
+
 /**
  * 运行时装配入参（#349 模式一 + #369 挂载选择）：npm 规格 + 会话内 CF 凭证 + 账号维度 + 挂载。
  * `cfToken` 不进任何持久面（#165）；`accountId` 是 CF 的资源定位，不是凭证。
@@ -453,6 +457,48 @@ export function registerModuleRoutes(app: Hono<{ Bindings: Bindings }>): void {
    */
   app.get('/api/modules', async (c) => {
     return c.json(await listMemberModules(c.env.CORE_DB));
+  });
+
+  /**
+   * 模块图标代理（#443）：图标归模块自己——模块产物根放一张 `favicon.svg`，壳只负责渲染。
+   *
+   * 为什么不在壳里直连 `/m/<id>/favicon.svg`：workers.dev 形态没有 zone 路由
+   * （`core/contracts/src/cf-routing.ts`），拿壳 origin 拼 `/m/<id>` 会命中 SPA 回退（回 HTML）；
+   * 跨域模块又会被 `img-src 'self'` 拦。由 core 按注册表 entry 服务端取一次、同源回图：
+   * 两种挂载形态一套路径，CSP 一字不改。
+   *
+   * 只认图片：模块没带图标、模块挂了、或者那个地址回了 HTML（SPA 回退/网关错误页），
+   * 一律 404，壳据此回退首字，不会把 HTML 当图标渲染。
+   */
+  app.get('/api/modules/:id/icon', async (c) => {
+    const moduleId = c.req.param('id');
+    const row = await c.env.CORE_DB.prepare(
+      'SELECT entry FROM module_registry WHERE id = ? AND enabled = 1',
+    )
+      .bind(moduleId)
+      .first<{ entry: string | null }>();
+    if (!row?.entry) return c.body(null, 404);
+    let iconUrl: string;
+    try {
+      iconUrl = new URL('favicon.svg', row.entry).toString();
+    } catch {
+      return c.body(null, 404);
+    }
+    try {
+      const res = await fetch(iconUrl, { redirect: 'follow', signal: AbortSignal.timeout(ICON_FETCH_TIMEOUT_MS) });
+      const type = (res.headers.get('content-type') ?? '').toLowerCase();
+      if (!res.ok || !type.startsWith('image/')) return c.body(null, 404);
+      const body = await res.arrayBuffer();
+      // 空体 / 超大块一律当没有图标（图标是几十字节到几 KB，128 KB 已是很宽的上限）
+      if (body.byteLength === 0 || body.byteLength > ICON_MAX_BYTES) return c.body(null, 404);
+      c.header('Content-Type', type);
+      c.header('Cache-Control', 'private, max-age=300');
+      c.header('X-Content-Type-Options', 'nosniff');
+      return c.body(body);
+    } catch {
+      // 超时/网络/DNS 一律当作没有图标：图标缺失不该把壳打成错误页
+      return c.body(null, 404);
+    }
   });
 
   /**

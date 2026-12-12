@@ -125,6 +125,8 @@ async function loadModules(): Promise<void> {
     selectedId.value = landingId
   }
   phase.value = modules.value.length === 0 ? 'empty' : 'ready'
+  // 模块重拉成功后重试图标：一次瞬时失败（网络抖动/模块重启）不该在 SPA 生命周期内锁死首字
+  iconsFailed.value.clear()
 }
 
 /** resolveLanding 产物是站内路径；壳选中态用模块 id，从 /m/<id>/ 契约格式还原。 */
@@ -138,8 +140,9 @@ async function onLogout() {
 }
 
 /**
- * 模块图标（#443）：模块自带 /m/<id>/favicon.svg，壳只拼地址不做映射；
- * 加载失败（404/坏图）记进失败集合，该模块改渲染首字，不留空白位。
+ * 模块图标（#443）：图标归模块自己，壳只负责渲染——地址走 core 的同源代理
+ * `/api/modules/<id>/icon`（直连 `/m/<id>/favicon.svg` 在 workers.dev 形态取不到，见 lib/module-icon.ts）。
+ * 加载失败（404/非图片）记进失败集合，该模块改渲染首字，不留空白位；重拉注册表成功后清空重试。
  * 「工作台」不是模块，没有自己的图标，仍用壳内的 LayoutDashboard。
  */
 const iconsFailed = ref<Set<string>>(new Set())
@@ -286,6 +289,7 @@ function onTabClick(item: NavItem) {
         @click="onTabClick(item)"
       >
         <User v-if="item.id === ME_TAB.id" :size="20" aria-hidden="true" />
+        <LayoutDashboard v-else-if="item.id === 'workspace'" :size="20" aria-hidden="true" />
         <img
           v-else-if="showModuleIcon(item)"
           class="shell-tab-icon"

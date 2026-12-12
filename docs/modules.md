@@ -55,7 +55,7 @@ unself-todo-1.2.0.tgz
 | `config` | 字段数组（见第 5 节） | — | 工作台设置页要填的项 |
 | `compat` | `{ "min": "1.0", "max": "1.0" }` | — | 契约版本区间。省略 = 接受任意版本 |
 | `description` | string | — | 壳上展示的一句说明 |
-| `icon` | `^[a-z0-9-]+$`（Lucide 图标名） | — | 保留字段，壳不再读它（#443）：图标由模块产物根自带的 `/favicon.svg` 提供，壳取不到回退模块名首字。不要 emoji |
+| `icon` | `^[a-z0-9-]+$`（Lucide 图标名） | — | 保留字段，壳不再读它（#443）：图标由模块产物根自带的 `favicon.svg` 提供，壳经 core 同源代理 `/api/modules/<id>/icon` 取，取不到回退模块名首字。不要 emoji |
 | `coreOrigin` | string | — | 跨域时壳的 https origin。禁止 `*` |
 | `license` | SPDX 表达式 | — | 不写则按 AGPL-3.0-only |
 
