@@ -41,7 +41,17 @@ unself-todo-1.2.0.tgz
 └─ package.json      npm 元数据；发 npm 用
 ```
 
+`manifest.json` **在模块包根**（与 `package.json` 同级），这是唯一真相位置。作者直接写这份 JSON 提交进仓库，它不是构建产物：构建期只拿 `ModuleManifestSchema`（`core/contracts/src/manifest.ts`）校验，坏清单打不出包，但**不生成、不复制任何清单**——`dist/` 里没有第二份。安装器读的是包里这一份，模块进程运行时读的是自己包根这一份：同一个文件、同一个版本号。
+
 `manifest.json` 是安装侧认的真相；`package.json` 只用于发 npm，两边版本号必须一致。**包里不能放**：`node_modules/`、密钥、测试残留、源码。`worker.js` 必须单文件自包含（依赖全 bundle），部署零安装，运行时没有装包机制。
+
+### 2.1 通用约束（对所有模块成立）
+
+- **地址不写进清单，也不写进 env**：地址是安装时的产物，壳装载与白名单只读注册表（见第 3、4 节）。
+- **运行体只有 `worker` / `node` 两个值**。Dockerfile、compose、镜像只是分发形式，不是运行体——容器里跑的仍是 node，所以要声明 `node`。未声明的运行体安装时直接拒绝（见第 4 节）。
+- **清单里没有 `storage` 字段**（已删）：数据落点由 core 按部署环境提供，不是清单声明、也不是安装选项（见 4.2）。
+- **`permissions` 省略 = 不申请任何权限词**：没申请的权限去调对应 Core API，一律 403（见第 3、8 节）。
+- **代码文件带 SPDX 头**：源文件、构建脚本第一行写 `SPDX-License-Identifier: <表达式>`，注释符随语言；分发物的对外许可写在 `manifest.license`，省略按 AGPL-3.0-only（见第 3 节）。
 
 ## 3. manifest.json 字段表（契约 v1）
 
@@ -51,7 +61,7 @@ unself-todo-1.2.0.tgz
 | `version` | semver `x.y.z` | ✅ | 版本 |
 | `runtimes` | `worker` / `node` 的子集 | ✅ | 能跑在哪。接入方式由地址决定，和运行体无关 |
 | `route` | string，以 `/m/` 开头 | ✅ | 挂载路由建议值；同域路径制下由装配器生成 `/m/<id>/*` |
-| `permissions` | 能力词表子集 | — | 向平台要的权限。没声明就调对应 Core API → 403 |
+| `permissions` | 能力词表子集 | — | 向平台要的权限。**省略 = 不申请任何权限词**，调对应 Core API → 403 |
 | `config` | 字段数组（见第 5 节） | — | 工作台设置页要填的项 |
 | `compat` | `{ "min": "1.0", "max": "1.0" }` | — | 契约版本区间。省略 = 接受任意版本 |
 | `description` | string | — | 壳上展示的一句说明 |

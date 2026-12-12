@@ -1,0 +1,9 @@
+{
+  "id": "docs",
+  "version": "0.2.2",
+  "route": "/m/docs",
+  "runtimes": [
+    "node"
+  ],
+  "description": "云笺 · Markdown 文档（列表、编辑器、预览）"
+}

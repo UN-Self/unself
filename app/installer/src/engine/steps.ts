@@ -689,13 +689,13 @@ async function runNineStepsInner(input: RunNineStepsOptions): Promise<Summary> {
     const isChat = mod.id === CHAT_MODULE_ID;
     // chat 前端资产（#284）：包内 `assets/frontend/**` 就是预构建产物（发布形态）；
     // 源码形态（仓库 workspace 符号链接 / file:）走 vite 重建（#73：不吞旧产物）。
-    // packed 判定与 resolveManifest 同款双轨（manifest.json = packed / manifest.yaml = source）：
-    // 只认 .json 的话源码形态（yaml）恒走 vite——而实例目录不在 pnpm workspace 内，
-    // `pnpm --filter` 必炸 ERR_PNPM_RECURSIVE_EXEC_NO_PACKAGE（2026-09-22 走查实锤）。
+    // packed 判定：包根有 worker.js = 已打包形态（用包内 assets/frontend）；没有 = 源码形态（走 vite 重建）。
+    // 只认 manifest.json 不行：两种形态的清单都在包根（#426 单轨 JSON），且实例目录不在 pnpm workspace 内，
+    // 误判成 packed 会让 `pnpm --filter` 必炸 ERR_PNPM_RECURSIVE_EXEC_NO_PACKAGE（2026-09-22 走查实锤）。
     const chatPrebuiltDir = isChat && mod.dir && existsSync(join(mod.dir, 'assets', 'frontend'))
       ? join(mod.dir, 'assets', 'frontend')
       : undefined;
-    const chatPackedForm = isChat && mod.dir && existsSync(join(mod.dir, 'manifest.json'));
+    const chatPackedForm = isChat && mod.dir && existsSync(join(mod.dir, 'worker.js'));
     const chatAssetsDir = isChat
       ? await (input.buildChatFrontend ??
           ((i: { rootDir: string; outDir: string; log: (msg: string) => void }) =>

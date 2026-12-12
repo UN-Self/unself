@@ -43,12 +43,13 @@ if (existsSync(envFile)) process.loadEnvFile(envFile);
 // ---- 实例 id：env 预置可选（装配器形态）；缺省时由握手下发进 moduleEnv，不拦启动 ----
 const moduleId = process.env.MODULE_ID?.trim() ?? '';
 
-// 清单随包分发（files 含 dist，构建期已过 ModuleManifestSchema 校验）；发布包缺副本属发布事故，
-// 直接报错退出，不静默自降。这里只取 version 供就绪日志，整份对象原样交给 host 自报。
+// 清单随包分发（files 含 manifest.json，构建期已过 ModuleManifestSchema 校验）——包根那一份就是
+// 唯一真相位置（#426，不再有 dist 副本）。发布包缺它属发布事故，直接报错退出，不静默自降。
+// 这里只取 version 供就绪日志，整份对象原样交给 host 自报。
 function readManifestJson(): { version?: string } {
-  const manifestPath = join(ROOT, 'dist', 'manifest.json');
+  const manifestPath = join(ROOT, 'manifest.json');
   if (!existsSync(manifestPath)) {
-    throw new Error(`manifest 副本缺失（${manifestPath}）：先 pnpm run build 再启动`);
+    throw new Error(`清单缺失（${manifestPath}）：先 pnpm run build 再启动`);
   }
   return JSON.parse(readFileSync(manifestPath, 'utf8')) as { version?: string };
 }

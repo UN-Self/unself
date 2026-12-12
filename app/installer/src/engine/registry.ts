@@ -4,7 +4,7 @@
  * 选中模块 upsert（enabled=1 + manifest 快照），未选/已存在模块翻转 enabled=0（not_deployed）。
  * 注册表 API（#7）持有管理员会话，装配期无会话 → 直写 module_registry（与 API 同构 upsert 语义）。
  */
-import { ModuleManifestSchema, manifestFromYamlText, type ModuleManifest } from '@unself/contracts';
+import { ModuleManifestSchema, type ModuleManifest } from '@unself/contracts';
 import { REGISTRY_UPSERT_WRITE_SQL } from '@unself/control-plane/sql';
 import type { DeployMode } from '@unself/control-plane/types';
 import type { UnselfConfig, ModuleRef } from './config';
@@ -26,9 +26,9 @@ export function registryUpsertSql(): string {
 }
 
 /**
- * manifest.yaml 文本 → ModuleManifest（§5.5 快照；#349 U9 起清单不含地址）。
+ * 包根 manifest.json 原文 → ModuleManifest（§5.5 快照；#349 U9 起清单不含地址）。
  *
- * #243：YAML 解析与字段映射收口到 @unself/contracts（manifestFromYamlText），
+ * #243：字段映射收口到 @unself/contracts（ModuleManifestSchema），
  * 与 validate / 第三方 file: 安装共用同一份（防解析分叉致校验/授牌错位）。
  * 未知能力词在 schema 层直接抛错（安装时拒绝，不静默忽略）。
  * 地址不再进快照（U9）：模块可达 URL 走注册表 entry 列（upsertModule 的 entry 参数）。
@@ -36,7 +36,7 @@ export function registryUpsertSql(): string {
 export function buildManifestSnapshot(input: {
   manifestText: string;
   moduleId: string;
-  /** 已解析的 manifest（sourced 模块，#245）；缺省 = 从 manifestText（YAML）解析。 */
+  /** 已解析的 manifest（sourced 模块，#245）；缺省 = 从 manifestText（包根 JSON）解析。 */
   manifest?: ModuleManifest;
 }): ModuleManifest {
   if (input.manifest) {
@@ -47,7 +47,7 @@ export function buildManifestSnapshot(input: {
       version: input.manifest.version ?? '0.0.0',
     });
   }
-  const candidate = manifestFromYamlText(input.manifestText) as Record<string, unknown>;
+  const candidate = JSON.parse(input.manifestText) as Record<string, unknown>;
   return ModuleManifestSchema.parse({
     ...candidate,
     id: candidate.id ?? input.moduleId,

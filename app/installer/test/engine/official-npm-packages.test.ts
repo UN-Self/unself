@@ -8,8 +8,8 @@
  * - **B2 零网络**：安装器就位后官方模块靠本地 node_modules 命中，registry 不可用时也装得上
  *   （注入「一调就炸」的 fetcher 证明零网络）；
  * - **B3 包内容**：`unself module pack` 产出的包 = 可安装包（manifest.json + worker.js + assets/
- *   + migrations/ + LICENSE/NOTICE + 生成的 package.json），且 npm 发布形态（包根 manifest.json）
- *   与仓库源码形态（符号链接，包根 manifest.yaml）都被同一套解析器识别；
+ *   + migrations/ + LICENSE/NOTICE + 生成的 package.json），且 npm 发布形态（包根有 worker.js）
+ *   与仓库源码形态（符号链接，包根无 worker.js）都被同一套解析器识别；
  * - **B5 卸载一视同仁**：卸载只看注册表快照（与来源无关）——同内容官方/第三方卸载结果逐字相同且零残留；
  * - **B6 升级**：改 config 里的版本号 = 来源串变 → 漂移门（要确认）；确认后重解析、版本推进，
  *   未变资产复用 lock（不重新解析来源 = 不重传）；
@@ -111,7 +111,7 @@ describe('#284 B2：npm: 本地命中 = 零网络', () => {
     expect(res.sourced).toHaveLength(1);
     const hello = res.sourced[0]!;
     expect(hello.version).toBe(HELLO_VERSION);
-    // 仓库开发形态：@unself/hello 是 workspace 符号链接 → 源码形态目录（manifest.yaml）
+    // 仓库开发形态：@unself/hello 是 workspace 符号链接 → 源码形态目录（包根无 worker.js）
     expect(hello.form).toBe('source');
     expect(hello.packageDir.endsWith(join('node_modules', '@unself', 'hello'))).toBe(true);
     // 目录形态无 tarball 字节 → 无 SRI（与 file: 同口径）

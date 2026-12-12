@@ -9,8 +9,8 @@
  * **`npm:` 解析语义（决策 #77 A 方案）**：先查本地 `node_modules`——有该包且版本匹配就直接用
  * （**零网络**，安装器 `dependencies` 精确预装官方模块即靠这条），缺了才去 registry 取。
  * 本地命中只会出现在 `<baseDir>/node_modules/<pkg>`（含 pnpm workspace 符号链接）：
- * zip 形态（包根 `manifest.json`）按包用；源码形态（包根 `manifest.yaml`）按本地目录用
- * （= `file:` 同等待遇：允许本地构建，决策 #58）。
+ * 已打包形态（包根 `worker.js`）按包用；源码形态（包根无 `worker.js`）按本地目录用
+ * （= `file:` 同等待遇：允许本地构建，决策 #58）。两种形态的清单都是包根 `manifest.json`。
  *
  * **显式 loopback http 规则（issue #269 / 决策 #58 信任边界）**：`http://` 仅当 hostname ∈
  * {localhost, 127.0.0.1, ::1} 时接受（仍须指向 .tgz/.tar.gz；返回 kind 复用 'https'，下游按 URL
@@ -201,7 +201,7 @@ export interface LocalNpmPackage {
   dir: string;
   /** 本地 package.json 的 version。 */
   version: string;
-  /** 包形态：packed = 包根 manifest.json（npm 发布形态）；source = 包根 manifest.yaml（仓库源码形态）。 */
+  /** 包形态：packed = 包根有 worker.js（npm 发布形态）；source = 包根无 worker.js（仓库源码形态，本地构建）。 */
   form: 'packed' | 'source';
 }
 
@@ -282,7 +282,7 @@ export function resolveLocalNpmPackage(input: {
     input.log?.(`npm: 本地命中 ${dir}（v${version}）但版本不满足「${input.version}」→ 走 registry`);
     return null;
   }
-  const form: LocalNpmPackage['form'] = existsSync(join(dir, 'manifest.json')) ? 'packed' : 'source';
+  const form: LocalNpmPackage['form'] = existsSync(join(dir, 'worker.js')) ? 'packed' : 'source';
   input.log?.(`npm: 本地命中 ${input.pkg}@${version}（${dir}，${form} 形态）→ 零网络`);
   return { dir, version, form };
 }
@@ -591,8 +591,8 @@ export async function fileStage(input: { path: string; rootDir: string; log?: (m
   if (!existsSync(abs)) {
     throw new Error(`file: 来源目录不存在：${input.path}（解析为 ${abs}）`);
   }
-  if (!existsSync(join(abs, 'manifest.json')) && !existsSync(join(abs, 'manifest.yaml'))) {
-    throw new Error(`file: 来源目录缺 manifest.json/manifest.yaml：${abs}`);
+  if (!existsSync(join(abs, 'manifest.json'))) {
+    throw new Error(`file: 来源目录缺 manifest.json（包根清单）：${abs}`);
   }
   input.log?.(`file: 来源（本地目录，允许源码形态）：${abs}`);
   return { packageDir: abs };

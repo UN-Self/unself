@@ -33,7 +33,6 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { manifestFromYamlText } from '@unself/sdk';
 import {
   applyModuleMigrations,
   createPostgresD1,
@@ -149,14 +148,9 @@ const db = createSwitchableDb((postgresStore ?? sqliteStore)!.db as DbBinding);
 const manifest = await readPackageManifest();
 
 async function readPackageManifest(): Promise<unknown> {
-  // 源码形态：包根 manifest.yaml（YAML）；发布包（npm tgz / Docker 镜像）：dist/manifest.json
-  // （JSON，构建时已过 schema 校验——两种落位同一份清单，#426 包格式的两形态读写位）。
-  try {
-    return manifestFromYamlText(await readFile(join(ROOT, 'manifest.yaml'), 'utf8'));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return JSON.parse(await readFile(join(ROOT, 'dist/manifest.json'), 'utf8'));
-  }
+  // 单轨（#426）：清单只存包根 manifest.json，仓库工作区与发布包（npm tgz / Docker 镜像）同一条路径。
+  // 构建时已过 schema 校验；文件缺失会自己报错——清单是模块的输入，不给静默降级。
+  return JSON.parse(await readFile(join(ROOT, 'manifest.json'), 'utf8'));
 }
 
 // 页面请求（assets/frontend 下的静态文件 + 单页回退）先于业务路由；/api/* 不被认领，落回 Hono

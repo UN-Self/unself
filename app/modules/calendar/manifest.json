@@ -1,0 +1,10 @@
+{
+  "id": "calendar",
+  "route": "/m/calendar",
+  "runtimes": [
+    "worker",
+    "node"
+  ],
+  "version": "0.4.0",
+  "description": "团队日历（日程查询、重复展开与 iCal 订阅）"
+}
