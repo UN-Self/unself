@@ -202,8 +202,10 @@ async function openDoc(id: string): Promise<void> {
 }
 
 function backToList(): void {
-  // 只有真正挂着文档时才有草稿可丢；加载失败/加载中直接返回，不该弹「未保存」的问句。
-  if (currentDoc.value !== null && !globalThis.confirm('返回列表？编辑器里未保存的修改会丢失。')) return
+  // 只有编辑器真的挂着未保存内容时才拦（保存完成后返回不该再问一遍）；
+  // 加载失败/加载中没有编辑器实例，直接返回不弹问句。
+  const unsaved = editorRef.value?.hasUnsaved() ?? false
+  if (unsaved && !globalThis.confirm('返回列表？编辑器里未保存的修改会丢失。')) return
   view.value = { kind: 'list' }
   currentDoc.value = null
   quoteText.value = null
@@ -246,6 +248,15 @@ const commentsVisible = computed(
 )
 
 onMounted(async () => {
+  // mock 自证态（仅 dev + VITE_DOCS_MOCK=1）：无壳可握手，直接发假身份进列表。
+  // u_1 与 docs-api-mock 的 ownerId 对齐；假 token 只占位，mock API 不读它。
+  if (useMock) {
+    token.value = 'dev-mock-token'
+    meId.value = 'u_1'
+    handshakeState.value = 'ready'
+    await loadFirstPage()
+    return
+  }
   const created = createDocsSession({ moduleId: 'docs' })
   session.value = created
   try {
