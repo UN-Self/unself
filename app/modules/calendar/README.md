@@ -37,9 +37,11 @@ pnpm --filter @unself/calendar build
 MODULE_ID=calendar pnpm --filter @unself/calendar start
 ```
 
-`MODULE_ID` 必须显式给（实例 id fail-closed，缺了启动即报错退出）；SQLite 默认落
-`~/.unself/modules/<MODULE_ID>.sqlite`，`UNSELF_MODULE_DB_PATH` 可覆盖；配了
-`UNSELF_CORE_URL` / `UNSELF_MODULE_KEY` 才反连，否则只跑本地 HTTP（默认 127.0.0.1:8790）。
+`MODULE_ID` 必须显式给（实例 id fail-closed，缺了启动即报错退出）；数据落点随 core 走：
+握手拿到平台库 DSN（`MODULE_DB_DSN`，core 为 PG 后端时下发专属 schema）就跑 PG，
+否则落本机 SQLite（默认 `~/.unself/modules/<MODULE_ID>.sqlite`，`UNSELF_MODULE_DB_PATH` 可覆盖）；
+两套迁移各自记账：`migrations/calendar`（SQLite 形态）/ `migrations/calendar-pg`（PostgreSQL 形态）。
+配了 `UNSELF_CORE_URL` / `UNSELF_MODULE_KEY` 才反连，否则只跑本地 HTTP（默认 127.0.0.1:8790）。
 
 Docker 分发：
 
