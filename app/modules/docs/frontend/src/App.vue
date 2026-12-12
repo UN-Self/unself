@@ -3,25 +3,31 @@
 /**
  * docs 模块应用壳（D7）：会话握手 → 列表页 ⇄ 编辑器。
  *
- * 这一层只做三件事：拿 token、在列表与编辑器之间切换、把失败兑成人话。
+ * 这一层只做几件事：拿 token、在列表与编辑器之间切换、把失败兑成人话、
+ * 以及在编辑器旁挂评论侧栏（D18：桌面侧栏 / 窄屏抽屉）。
  * 列表逻辑在 lib/docs-list-state.ts，编辑逻辑在 lib/use-docs-editor.ts，
  * 两个状态机都已有独立用例，这里不重复测。
+ *
+ * 新建（D19）：点「新建文档」只生成**本地草稿**（稳定客户端 id + version=0），
+ * 不立即入库；首次保存才 POST /api/docs（带 id 幂等），列表此时才出现这篇文档。
  *
  * 后端五个接口（D5）已落地；dev 态仍可用 VITE_DOCS_MOCK=1 切到内存 mock 自证渲染，
  * 生产构建里这条分支被常量折叠剔除（import.meta.env.DEV 为 false）。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-import { ArrowLeft } from 'lucide-vue-next'
+import { ArrowLeft, MessageSquare } from 'lucide-vue-next'
 
 import UButton from '@unself/ui/button'
 import UErrorCard from '@unself/ui/error-card'
 
+import CommentPanel from './components/CommentPanel.vue'
 import DocsEditor from './components/DocsEditor.vue'
 import DocsList from './components/DocsList.vue'
 import { DocsApiError, createHttpDocsApi, type DocsApi } from './lib/docs-api'
 import { createHttpDocsListApi, type DocsListApi } from './lib/docs-list-api'
-import { createMockDocsApi } from './lib/docs-api-mock'
+import { createHttpCommentsApi, type CommentsApi } from './lib/docs-comments-api'
+import { createMockCommentsApi, createMockDocsApi } from './lib/docs-api-mock'
 import {
   applyAppended,
   applyCreated,
@@ -38,7 +44,7 @@ import {
   type ListState,
 } from './lib/docs-list-state'
 import { createDocsSession, HANDSHAKE_TIMEOUT_MS, type DocsSession } from './lib/docs-session'
-import { errorText, type Doc } from './lib/docs-types'
+import { DRAFT_VERSION, errorText, type Doc } from './lib/docs-types'
 
 /** 当前视图：列表 or 某一篇文档。 */
 type View = { kind: 'list' } | { kind: 'editor'; id: string }
@@ -55,6 +61,12 @@ const currentDoc = ref<Doc | null>(null)
 const editorLoading = ref(false)
 const editorError = ref('')
 
+/** D18：从编辑器「评论所选」带过来的引用文本。 */
+const quoteText = ref<string | null>(null)
+/** D18：窄屏评论抽屉的开合（宽屏恒显示侧栏，此开关不生效）。 */
+const commentsOpen = ref(false)
+const editorRef = ref<InstanceType<typeof DocsEditor> | null>(null)
+
 /** dev 态可用 mock 自证渲染；生产构建里这段被常量折叠掉。 */
 const useMock = import.meta.env.DEV && import.meta.env.VITE_DOCS_MOCK === '1'
 
@@ -65,6 +77,10 @@ const docsApi: DocsApi = useMock
 const listApi: DocsListApi = useMock
   ? mockListApi()
   : createHttpDocsListApi({ getToken: () => token.value })
+
+const commentsApi: CommentsApi = useMock
+  ? createMockCommentsApi()
+  : createHttpCommentsApi({ getToken: () => token.value })
 
 /** mock 态：列表与编辑器共享同一份内存数据，避免两个 mock 各说各话。 */
 function mockListApi(): DocsListApi {
@@ -80,6 +96,12 @@ function mockListApi(): DocsListApi {
       throw new DocsApiError('forbidden', 403)
     },
   }
+}
+
+/** 稳定客户端 id（D19）：服务端按它做幂等，重试不会建出两条记录。 */
+function newClientId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.()
+  return uuid ?? `doc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
 function errorMessageOf(error: unknown): string {
@@ -120,17 +142,33 @@ async function loadMore(): Promise<void> {
   }
 }
 
-async function createDoc(): Promise<void> {
-  try {
-    const doc = await listApi.createDoc({ title: '未命名文档' })
-    listState.value = applyCreated(listState.value, doc)
-    await openDoc(doc.id)
-  } catch (error) {
-    listState.value = applyLoadFailed(
-      listState.value,
-      error instanceof DocsApiError ? error.code : 'unknown',
-    )
+/**
+ * 新建（D19）：只生成本地草稿并直接进编辑器，不产生服务端记录。
+ * 草稿用稳定客户端 id；首次保存时 useDocsEditor 走 POST（幂等）。
+ */
+function createDoc(): void {
+  const now = new Date().toISOString()
+  const draft: Doc = {
+    id: newClientId(),
+    title: '未命名文档',
+    content: '',
+    ownerId: meId.value,
+    version: DRAFT_VERSION,
+    createdAt: now,
+    updatedAt: now,
+    role: 'owner',
   }
+  view.value = { kind: 'editor', id: draft.id }
+  currentDoc.value = draft
+  editorError.value = ''
+  editorLoading.value = false
+  quoteText.value = null
+}
+
+/** 草稿首次落库成功：换成服务端行（version≥1），并把这行插进列表（按 id 去重）。 */
+function onDraftCreated(doc: Doc): void {
+  currentDoc.value = doc
+  listState.value = applyCreated(listState.value, doc)
 }
 
 async function deleteDoc(id: string): Promise<void> {
@@ -152,6 +190,8 @@ async function openDoc(id: string): Promise<void> {
   currentDoc.value = null
   editorError.value = ''
   editorLoading.value = true
+  quoteText.value = null
+  commentsOpen.value = false
   try {
     currentDoc.value = await docsApi.getDoc(id)
   } catch (error) {
@@ -166,6 +206,8 @@ function backToList(): void {
   if (currentDoc.value !== null && !globalThis.confirm('返回列表？编辑器里未保存的修改会丢失。')) return
   view.value = { kind: 'list' }
   currentDoc.value = null
+  quoteText.value = null
+  commentsOpen.value = false
   // 有数据时原地刷新，不切骨架（避免整页闪空）
   listState.value = beginRefresh(listState.value)
   void refresh()
@@ -184,7 +226,24 @@ async function refresh(): Promise<void> {
   }
 }
 
+/** D18：编辑器选中文字 → 引用进评论框，并（窄屏）顺手打开抽屉。 */
+function onQuote(text: string): void {
+  quoteText.value = text
+  commentsOpen.value = true
+}
+
+/** D18 窄屏：从页头进评论时，把编辑器当前选区一并带成引用。 */
+function openComments(): void {
+  const selected = editorRef.value?.takeSelection() ?? ''
+  if (selected !== '') quoteText.value = selected
+  commentsOpen.value = true
+}
+
 const listVisible = computed(() => view.value.kind === 'list')
+/** 草稿未入库前没有评论可挂（评论端点的 :id 还不存在）。 */
+const commentsVisible = computed(
+  () => currentDoc.value !== null && currentDoc.value.version !== DRAFT_VERSION,
+)
 
 onMounted(async () => {
   const created = createDocsSession({ moduleId: 'docs' })
@@ -247,14 +306,64 @@ onBeforeUnmount(() => {
         <p v-else-if="editorError" class="center error" role="alert" data-test="editor-error">
           {{ editorError }}
         </p>
-        <DocsEditor v-else-if="currentDoc" :doc="currentDoc" :api="docsApi">
-          <template #leading>
-            <UButton variant="outline" size="sm" class="back-pill" data-test="back-to-list" @click="backToList">
-              <ArrowLeft :size="14" aria-hidden="true" />
-              返回列表
-            </UButton>
-          </template>
-        </DocsEditor>
+
+        <div v-else-if="currentDoc" class="editor-body">
+          <div class="editor-main">
+            <DocsEditor
+              ref="editorRef"
+              :doc="currentDoc"
+              :api="docsApi"
+              @quote="onQuote"
+              @created="onDraftCreated"
+            >
+              <template #leading>
+                <UButton
+                  variant="outline"
+                  size="sm"
+                  class="back-pill"
+                  data-test="back-to-list"
+                  @click="backToList"
+                >
+                  <ArrowLeft :size="14" aria-hidden="true" />
+                  返回列表
+                </UButton>
+              </template>
+              <template #actions>
+                <!-- 窄屏：评论抽屉入口（宽屏有常显侧栏，按钮隐藏） -->
+                <UButton
+                  v-if="commentsVisible"
+                  variant="outline"
+                  size="sm"
+                  class="only-narrow"
+                  data-test="open-comments"
+                  title="查看与发表评论"
+                  @click="openComments"
+                >
+                  <MessageSquare :size="14" aria-hidden="true" />
+                  评论
+                </UButton>
+              </template>
+            </DocsEditor>
+          </div>
+
+          <div v-if="commentsVisible" class="comments-wrap" :class="{ open: commentsOpen }">
+            <CommentPanel
+              :doc-id="currentDoc.id"
+              :api="commentsApi"
+              :me-id="meId"
+              :can-delete-all="currentDoc.role === 'owner'"
+              :quote="quoteText"
+              @clear="quoteText = null"
+            />
+          </div>
+
+          <div
+            v-if="commentsOpen && commentsVisible"
+            class="comments-backdrop"
+            data-test="comments-backdrop"
+            @click="commentsOpen = false"
+          />
+        </div>
       </section>
     </template>
   </main>
@@ -289,6 +398,36 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  position: relative;
+}
+/* 编辑器 + 评论侧栏（D18）：桌面左右分栏 */
+.editor-body {
+  display: flex;
+  align-items: stretch;
+  gap: var(--unself-space-3);
+  flex: 1;
+  min-height: 0;
+  padding: var(--unself-space-3) var(--unself-space-4);
+}
+.editor-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.comments-wrap {
+  flex: 0 0 20rem;
+  width: 20rem;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.comments-wrap > :deep(*) {
+  flex: 1;
+  min-height: 0;
+}
+.comments-backdrop {
+  display: none;
 }
 /* 胶囊形返回按钮：UButton 的圆角在自身 scoped 块里，这里用父级提一级压过去。 */
 .docs-app .back-pill {
@@ -298,5 +437,42 @@ onBeforeUnmount(() => {
 .back-fallback {
   align-self: flex-start;
   margin: var(--unself-space-3) var(--unself-space-4) 0;
+}
+/* 页头补充按钮只在窄屏出现（宽屏有常显侧栏） */
+.only-narrow {
+  display: none;
+}
+
+/* 窄屏（<900px）：侧栏收成右侧抽屉，页头出现「评论」入口（D18） */
+@media (max-width: 899px) {
+  .only-narrow {
+    display: inline-flex;
+  }
+  .editor-body {
+    padding: var(--unself-space-2) var(--unself-space-3);
+  }
+  .comments-wrap {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    width: min(22rem, 100vw);
+    flex: none;
+    transform: translateX(100%);
+    transition: transform var(--unself-duration-normal) var(--unself-ease-out);
+    padding: var(--unself-space-3);
+    background: var(--unself-color-bg);
+  }
+  .comments-wrap.open {
+    transform: none;
+  }
+  .comments-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    background: var(--unself-color-scrim);
+  }
 }
 </style>

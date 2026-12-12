@@ -7,7 +7,7 @@
  * 编辑器组件不该知道 URL 长什么样。D5（REST 业务）落地前后，这一层是唯一要改的地方；
  * 组件只认 `DocsApi` 这个接口，所以「D5 还没写完」不阻塞任何界面工作。
  */
-import type { Doc, DocErrorCode, SaveRequest, SaveResult } from './docs-types'
+import type { CreateDocRequest, Doc, DocErrorCode, SaveRequest, SaveResult } from './docs-types'
 
 /** 服务端错误（非 2xx 且不是 409）。code 直接来自响应体 { error }。 */
 export class DocsApiError extends Error {
@@ -27,6 +27,11 @@ export interface DocsApi {
   getDoc(id: string): Promise<Doc>
   /** PUT /api/docs/:id —— 200 与 409 都是正常返回，不抛。 */
   saveDoc(request: SaveRequest): Promise<SaveResult>
+  /**
+   * POST /api/docs —— 本地草稿的首次落库（D19）。带客户端稳定 id 幂等：
+   * 同 id 同 owner 返回现有行（200），同 id 不同 owner 抛 409。
+   */
+  createDoc(request: CreateDocRequest): Promise<Doc>
 }
 
 export interface HttpDocsApiOptions {
@@ -90,6 +95,18 @@ export function createHttpDocsApi(options: HttpDocsApiOptions): DocsApi {
       }
       if (!response.ok) throw new DocsApiError(await readErrorCode(response), response.status)
       return { ok: true, doc: (await response.json()) as Doc }
+    },
+
+    async createDoc(request: CreateDocRequest): Promise<Doc> {
+      const response = await fetch(`${base}/api/docs`, {
+        method: 'POST',
+        headers: authHeaders(options.getToken()),
+        body: JSON.stringify({ id: request.id, title: request.title, content: request.content }),
+      })
+      // 201 = 首次创建，200 = 幂等命中（之前已建过，返回现有行）；两者都是正常返回
+      if (response.status === 409) throw new DocsApiError('version_conflict', 409)
+      if (!response.ok) throw new DocsApiError(await readErrorCode(response), response.status)
+      return (await response.json()) as Doc
     },
   }
 }
