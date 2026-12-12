@@ -10,9 +10,12 @@
  * deps 声明里不含私有包（@unself/contracts 是 workspace 内部包、对外不发，#76）——
  * 发布包的 dependencies 必须能从公共 registry 解析：能内联的都内联，不能内联的
  * （ws，见下方 external 说明）声明进 dependencies 由安装方解析。
+ *
+ * 清单只留在包根（manifest.json）：本脚本只校验，不产副本。
  */
 import { build } from 'esbuild';
-import { writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SPDX_BANNER = '// SPDX-License-Identifier: AGPL-3.0-only';
@@ -52,29 +55,12 @@ await build({
   logLevel: 'warning',
 });
 
-console.log('▣ hello 产物就绪：dist/main.js（bin）+ dist/worker.js（CF 装配入口）');
+// ③ 清单校验（#426）：包根 manifest.json 是唯一真相位置，产物里不再有副本。
+// 构建期过一遍 schema——坏清单打不出包，比运行时 fail-fast 更早。
+// 校验走 @unself/sdk：它把 @unself/contracts 的 ModuleManifestSchema 原样导出，且是已构建的
+// ESM 产物（本包 build 脚本先建 sdk），node 直接可载；contracts 源码是无扩展名相对导入的 TS，
+// node 原生解析不了。
+const { ModuleManifestSchema } = await import('@unself/sdk');
+ModuleManifestSchema.parse(JSON.parse(readFileSync(join(HERE, 'manifest.json'), 'utf8')));
 
-// ③ manifest 副本（#349 U8）：manifest.yaml → 契约候选 → schema 校验 → dist/manifest.json。
-// 发布形态（npm tarball）没有 yaml 轨，src/manifest.ts 双轨查找优先吃这份 json；
-// 校验在构建期完成——坏清单打不出包，比运行时 fail-fast 更早。
-// 经 tsx 加载 @unself/contracts（workspace 包，入口是无扩展名相对导入——node 原生解析炸，
-// tsx 与 vite 配置同一处理方式；本包 devDependencies 已有 tsx，零新增依赖）。
-const { execFileSync } = await import('node:child_process');
-const { createRequire } = await import('node:module');
-const require2 = createRequire(import.meta.url);
-// Windows 上不能直接 spawn .mjs，须经 node 执行
-execFileSync(
-  process.execPath,
-  [
-    require2.resolve('tsx/cli'),
-    '--eval',
-    [
-      "import { readFileSync, writeFileSync } from 'node:fs';",
-      "import { ModuleManifestSchema, manifestFromYamlText } from '@unself/contracts';",
-      "const manifest = ModuleManifestSchema.parse(manifestFromYamlText(readFileSync('manifest.yaml', 'utf8')));",
-      "writeFileSync('dist/manifest.json', JSON.stringify(manifest, null, 2) + '\\n');",
-      "console.log('▣ dist/manifest.json 就绪（manifest.yaml 副本，schema 已校验）');",
-    ].join('\n'),
-  ],
-  { cwd: HERE, stdio: 'inherit' },
-);
+console.log('▣ hello 产物就绪：dist/main.js（bin）+ dist/worker.js（CF 装配入口），清单 manifest.json 已校验');

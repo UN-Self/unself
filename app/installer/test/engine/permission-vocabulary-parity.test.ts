@@ -17,7 +17,7 @@ import { assertKnownPermissions } from '../../src/engine/module-sources';
 /** 安装器门禁对单个能力名的判定（不抛 = 已知）。 */
 function installerKnows(permission: string): boolean {
   try {
-    assertKnownPermissions(JSON.stringify({ permissions: [permission] }), true);
+    assertKnownPermissions(JSON.stringify({ permissions: [permission] }));
     return true;
   } catch {
     return false;

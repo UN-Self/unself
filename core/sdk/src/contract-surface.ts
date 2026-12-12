@@ -59,7 +59,7 @@ export interface ManifestSchema {
   parse(input: unknown): ModuleManifest;
   /** 校验并返回结果对象，**不抛**（模块作者自校验首选入口）。 */
   safeParse(input: unknown): ManifestParseSuccess | ManifestParseFailure;
-  /** YAML 文本（manifest.yaml）→ 契约候选对象，可直接喂 `parse`/`safeParse`。 */
+  /** YAML 文本 → 契约候选对象，可直接喂 `parse`/`safeParse`（兼容保留的可选书写格式）。 */
   // 注：解析入口单独具名导出（见下），此处不挂到 schema 对象上以免改变契约对象形状。
 }
 
@@ -103,6 +103,7 @@ export const ModuleManifestSchema: ManifestSchema = contractModuleManifestSchema
 
 /**
  * manifest.yaml 文本 → 契约候选对象（§3 字段名，`ModuleManifestSchema.parse` 直接入参）。
+ * YAML 是兼容保留的可选书写格式；仓库与官方模块一律写包根 `manifest.json`（#426）。
  * 与安装器、官方模块装配共用**同一份**解析（#64：解析分叉会致授牌/校验错位）。
  */
 export const manifestFromYamlText: (manifestText: string) => unknown = contractManifestFromYamlText;

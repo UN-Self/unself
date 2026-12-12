@@ -227,14 +227,17 @@ export function checkIncrementalSafeSql(file: string, sql: string): MigrationChe
   return diagnostics;
 }
 
-/** manifest.yaml 文本（模块作者书写格式）→ 契约候选对象（§3 字段名，schema 直接入参）。 */
+/**
+ * manifest.yaml 文本 → 契约候选对象（§3 字段名，schema 直接入参）。
+ * YAML 是兼容保留的可选书写格式；仓库与官方模块一律写包根 `manifest.json`（#426）。
+ */
 export function manifestFromYamlText(manifestText: string): ManifestCandidate {
   return manifestYamlToCandidate(parseManifestYamlFields(manifestText));
 }
 
 /** validate 输入：模块包在磁盘上的样子（目录 or 解包后的 tarball）。 */
 export interface ModulePackageInput {
-  /** manifest 声明文本：JSON（包内 manifest.json）或 YAML（仓库内 manifest.yaml）自动判别。 */
+  /** manifest 声明文本：JSON（包根 manifest.json，唯一真相）或 YAML（兼容保留的可选书写格式）自动判别。 */
   manifestText: string;
   /** 包名（tarball 名 / 目录名 / source 里的 id 部分）；缺省 = 跳过一致性比对。 */
   packageName?: string;

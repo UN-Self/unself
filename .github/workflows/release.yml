@@ -188,10 +188,33 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # 注入版本必须在 build 之前：dist/build-info.json 读的是构建时的 package.json。
+      # 注入版本必须在 build 之前：dist/build-info.json 读的是构建时的 package.json，
+      # 模块构建校验的也是包根 manifest.json 里的版本。
+      # manifest.json 是安装侧认的真相（docs/modules.md §2/§3），两份必须同一值：
+      # 只改 package.json 会让装出来的实例版本与包本身对不上（一致性守卫当场红）。
       - name: 注入版本
-        run: npm pkg set version="${{ steps.rel.outputs.version }}"
         working-directory: ${{ steps.rel.outputs.dir }}
+        env:
+          VERSION: ${{ steps.rel.outputs.version }}
+        run: |
+          npm pkg set version="$VERSION"
+          # manifest.json 在模块包根；非模块包（sdk / installer / workbench）没有这个文件，跳过。
+          # 模块缺清单不会在这里静默溜走：模块 build 会先因读不到 manifest.json 而失败。
+          node --input-type=module <<'JS'
+          import { existsSync } from 'node:fs';
+          import { readFile, writeFile } from 'node:fs/promises';
+          import { join } from 'node:path';
+          const version = process.env.VERSION;
+          const path = join(process.cwd(), 'manifest.json');
+          if (!existsSync(path)) {
+            console.log(`无 manifest.json，跳过：${process.cwd()}`);
+            process.exit(0);
+          }
+          const manifest = JSON.parse(await readFile(path, 'utf8'));
+          manifest.version = version;
+          await writeFile(path, JSON.stringify(manifest, null, 2) + '\n');
+          console.log(`manifest.json version → ${version}`);
+          JS
 
       - run: pnpm -r build
 
@@ -276,6 +299,23 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           npm pkg set version="$VERSION" # 先注版本再构建：dist/build-info.json 读的是构建时的 package.json
+          # 包根 manifest.json 是安装侧认的真相（docs/modules.md §2/§3），与 package.json 同一值。
+          # 本 job 只跑模块（workbench 走另一个 step），所以缺 manifest.json 直接失败。
+          node --input-type=module <<'JS'
+          import { existsSync } from 'node:fs';
+          import { readFile, writeFile } from 'node:fs/promises';
+          import { join } from 'node:path';
+          const version = process.env.VERSION;
+          const path = join(process.cwd(), 'manifest.json');
+          if (!existsSync(path)) {
+            console.error(`::error::模块包缺 manifest.json（安装侧认的真相，docs/modules.md §2）：${process.cwd()}`);
+            process.exit(1);
+          }
+          const manifest = JSON.parse(await readFile(path, 'utf8'));
+          manifest.version = version;
+          await writeFile(path, JSON.stringify(manifest, null, 2) + '\n');
+          console.log(`manifest.json version → ${version}`);
+          JS
           pnpm build
           # 模块页前端（#429）：有 frontend 子包才需要构建——vite 产物直接落模块 assets/，
           # pack 进 tarball，镜像里才有页面可伺服。npm job 的 `pnpm -r build` 顺带建过，这里此前漏建。

@@ -33,25 +33,19 @@ async function makeBrokenModule(rootDir: string): Promise<void> {
   const dir = join(rootDir, 'app', 'modules', 'broken');
   await mkdir(join(dir, 'migrations', 'broken'), { recursive: true });
   await writeFile(
-    join(dir, 'manifest.yaml'),
-    [
-      'id: broken',
-      'route: /m/broken',
-      'runtimes:',
-      '  - worker',
-      'version: 0.1.0',
-      'description: 迁移失败定位夹具（#248）',
-      'permissions:',
-      '  - storage',
-      'storage:',
-      '  accepts:',
-      '    - core',
-      '  preferred: core',
-      'tables:',
-      '  - broken_seed',
-      '  - broken_box',
-      '',
-    ].join('\n'),
+    join(dir, 'manifest.json'),
+    `${JSON.stringify(
+      {
+        id: 'broken',
+        route: '/m/broken',
+        runtimes: ['worker'],
+        version: '0.1.0',
+        description: '迁移失败定位夹具（#248）',
+        permissions: ['storage'],
+      },
+      null,
+      2,
+    )}\n`,
   );
   // 最小 worker 入口（装配器在步骤②之前就会 esbuild 打包，夹具必须是可真打包的模块）
   await mkdir(join(dir, 'src'), { recursive: true });

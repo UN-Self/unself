@@ -185,6 +185,6 @@ shared 是**零隔离**的共享 modules 库。`chat_` 前缀与「禁跨模块�
 
 ### 入口与产物（`src/main.ts` / 构建 / 许可）
 
-- `src/main.ts`：`env.DB` 按握手信号二选一——显式 `MODULE_DB_DSN` 直接用 PG；否则先建自带 sqlite 保证本地单跑立刻可用，`connect-manifest` 兑现 `provisioned()` 后开 PG、跑 PG 迁移、把门面换绑过去（`UNSELF_PROVISION_TIMEOUT_MS` 缺省 10s，超时按 sqlite 单跑）。`manifest.yaml` 现在会随入口上报（DSN 只随这次往返下发）。迁移账本仍然是 `<模块>_migrations` 按文件名，两套目录各自独立记账。
+- `src/main.ts`：`env.DB` 按握手信号二选一——显式 `MODULE_DB_DSN` 直接用 PG；否则先建自带 sqlite 保证本地单跑立刻可用，`connect-manifest` 兑现 `provisioned()` 后开 PG、跑 PG 迁移、把门面换绑过去（`UNSELF_PROVISION_TIMEOUT_MS` 缺省 10s，超时按 sqlite 单跑）。包根 `manifest.json` 会随入口上报（DSN 只随这次往返下发）。迁移账本仍然是 `<模块>_migrations` 按文件名，两套目录各自独立记账。
 - `scripts/build.mjs`：`pg` 加进 `external`（与 `ws` 同理：bundle 进 ESM 会把 CJS 内建 `require` 一起裹进来）；`licenses/pg-LICENSE` 随包分发，`licenses/NOTICE` 补条目；`package.json` 依赖补 `pg`。
 - 未改动：`migrations/chat/*`（SQLite 形态，装配器与既有实例按文件名记账的那一套原样）、业务 SQL 的返回值形状、前端契约。

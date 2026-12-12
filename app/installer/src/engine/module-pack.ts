@@ -2,8 +2,9 @@
 /**
  * 模块打包器（docs/modules.md §2/§8 承诺的打包器，issue #269）。
  *
- * 输入：模块目录 —— 源码形态（`manifest.yaml` + `src/`，入口由 package.json main 决定）
- * 或已打包形态（包根已有 `manifest.json` + `worker.js`）。
+ * 输入：模块目录 —— 源码形态（包根 `manifest.json` + `src/`，入口由 package.json main 决定）
+ * 或已打包形态（包根已有 `manifest.json` + `worker.js`）。两者靠**包根有没有 `worker.js`** 区分：
+ * 有 = 已打包（原样收录）；无 = 源码形态（esbuild 从 package.json main 打包）。
  * 输出：
  * - `modulePackageFiles`：包根文件清单（相对路径 → 字节）；
  * - `packModuleDir`：`.tgz`（成员加 `package/` 前缀 = npm 形态，`extractTarball` 可直接解） + SRI。
@@ -14,7 +15,7 @@
  * worker 打包复用引擎 assemble 的 `moduleWorkerEntry` / `bundleModuleWorker`（不另写一套 esbuild 参数）。
  *
  * 入选文件（包根相对路径）：
- * - `manifest.json`（必需；源码形态由 manifest.yaml 单轨解析后序列化）
+ * - `manifest.json`（必需；包根清单是唯一入口，#426）
  * - `worker.js`（`runtimes ∋ worker`；源码形态走 esbuild bundle，已打包形态原样收录）
  * - `package.json`（**生成**，非收录作者源码目录里那份；issue #285 / 决策 #78：
  *   npm 只认「npm 布局」的 tarball——根目录 `package/package.json` 是 `npm publish` 的硬要求，
@@ -32,7 +33,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { cwd as processCwd } from 'node:process';
 import type { ModuleManifest } from '@unself/contracts';
-import { ModuleManifestSchema, manifestFromYamlText } from '@unself/contracts';
+import { ModuleManifestSchema } from '@unself/contracts';
 import { bundleModuleWorker, moduleWorkerEntry } from './assemble';
 import { sriFromBuffer } from './sources';
 import { writeTarball } from './tar-write';
@@ -44,7 +45,7 @@ export interface ModulePackageFile {
 }
 
 export interface ModulePackageInput {
-  /** 模块目录（绝对或相对；须含 manifest.yaml 或 manifest.json）。 */
+  /** 模块目录（绝对或相对；须含包根 manifest.json）。 */
   dir: string;
   /** 打包进度人话输出（缺省静默）。 */
   log?: (msg: string) => void;
@@ -118,22 +119,14 @@ export async function modulePackageFiles(
   const dir = resolvePath(input.dir);
   if (!existsSync(dir)) throw new Error(`模块目录不存在：${input.dir}`);
 
-  // manifest：优先包根 manifest.json（已打包形态），否则 manifest.yaml 单轨解析（@unself/contracts）
+  // manifest：只认包根 manifest.json（#426 单轨 JSON；包根清单是唯一入口）
   const files = new Map<string, Buffer>();
-  let manifest: ModuleManifest;
   const jsonPath = join(dir, 'manifest.json');
-  if (existsSync(jsonPath)) {
-    const manifestJson = await readFile(jsonPath, 'utf8');
-    manifest = ModuleManifestSchema.parse(JSON.parse(manifestJson));
-    files.set('manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'));
-  } else {
-    const yamlPath = join(dir, 'manifest.yaml');
-    if (!existsSync(yamlPath)) {
-      throw new Error(`模块目录缺 manifest：${dir}（需 manifest.json 或 manifest.yaml，docs/modules.md §2）`);
-    }
-    manifest = ModuleManifestSchema.parse(manifestFromYamlText(await readFile(yamlPath, 'utf8')) as Record<string, unknown>);
-    files.set('manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'));
+  if (!existsSync(jsonPath)) {
+    throw new Error(`模块目录缺 manifest.json：${dir}（包根清单，docs/modules.md §2）`);
   }
+  let manifest: ModuleManifest = ModuleManifestSchema.parse(JSON.parse(await readFile(jsonPath, 'utf8')));
+  files.set('manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'));
 
   // 版本覆盖（C8）：先落到 manifest，后续 packed manifest.json / package.json / tarball 文件名全部随之
   if (input.version !== undefined) {
