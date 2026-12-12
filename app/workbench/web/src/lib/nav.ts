@@ -9,7 +9,7 @@
 export interface ModuleMeta {
   id: string
   enabled: boolean
-  /** manifest icon 字段（Lucide 图标名，#1 契约；缺省/未知回退首字）。 */
+  /** manifest icon 字段原值（#1 契约，Lucide 图标名）；壳已不再读它（#443：图标由模块自带 favicon.svg，经 core 代理取）。保留只是为了不剥 /api/modules 的响应形状。 */
   icon?: string
 }
 
