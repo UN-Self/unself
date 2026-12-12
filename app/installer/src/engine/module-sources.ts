@@ -6,14 +6,13 @@
  *
  * **安全边界（硬，决策 #58）**：
  * - 远端来源一律已打包：tarball 直接解包，不走 npm install，包内脚本零执行；
- * - `file:` 与本地 `node_modules` 源码形态（仓库 workspace 符号链接）允许本地源码（本地构建）；
+ * - `file:` 与本地 `node_modules` 源码形态（仓库 workspace 符号链接，包根无 `worker.js`）允许本地源码（本地构建）；
  * - reuse 且哈希不匹配 → **拒绝安装**（决策 #60）。
  */
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve as resolvePath } from 'node:path';
 import {
-  manifestFromYamlText,
   MODULE_PERMISSIONS,
   ModuleManifestSchema,
   validateModulePackage,
@@ -30,11 +29,11 @@ export interface SourcedModule {
   source: string;
   /** 包根目录（磁盘绝对路径；装配器从这里取 worker/资产/迁移）。 */
   packageDir: string;
-  /** 包形态：packed = 预构建包（manifest.json + worker.js）；source = 源码目录（manifest.yaml，本地构建）。 */
+  /** 包形态：packed = 已打包（包根有 worker.js）；source = 源码目录（包根无 worker.js，本地构建）。 */
   form: 'packed' | 'source';
   /** 解析后的 manifest（契约 v1 对象）。 */
   manifest: ModuleManifest;
-  /** manifest.yaml / manifest.json 原文（注册表快照与 lock 哈希共用）。 */
+  /** 包根 manifest.json 原文（注册表快照与 lock 哈希共用）。 */
   manifestText: string;
   /** 包字节 SRI（sha512-…）；本地目录形态（npm 本地命中 / file:）无下载字节 → undefined。 */
   integrity?: string;
@@ -64,7 +63,7 @@ function lockRecordFrom(m: SourcedModule): LockFile['modules'][string] {
   };
 }
 
-/** manifest 的 JSON 对象形态（yaml 先转 candidate——manifestHash 与来源形态无关，只认内容）。 */
+/** manifest 的 JSON 对象形态（manifestHash 只看字段内容，与来源形态无关）。 */
 function manifestJsonOf(m: SourcedModule): ModuleManifest {
   return m.manifest;
 }
@@ -79,20 +78,14 @@ export { lockRecordFrom, manifestJsonOf };
  * 安装期硬拒而非静默忽略：静默丢未知能力 → 模块运行期调对应 Core API 莫名 403（#64 同源教训）。
  * 容错：permissions 非数组 / 无该字段 → 跳过（交由 schema/validate 常规报告）。
  */
-export function assertKnownPermissions(manifestText: string, json: boolean): void {
-  let rawPermissions: unknown;
-  if (json) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(manifestText) as unknown;
-    } catch {
-      return; // 非法 JSON 交由 schema 报告（错误更具体）
-    }
-    rawPermissions = (parsed as Record<string, unknown> | null)?.permissions;
-  } else {
-    // yaml：复用 contracts 的最小解析（与 schema 入口同一 candidate），拿不到 = 无该字段
-    rawPermissions = manifestFromYamlText(manifestText).permissions;
+export function assertKnownPermissions(manifestText: string): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(manifestText) as unknown;
+  } catch {
+    return; // 非法 JSON 交由 schema 报告（错误更具体）
   }
+  const rawPermissions = (parsed as Record<string, unknown> | null)?.permissions;
   if (!Array.isArray(rawPermissions)) return;
   const unknownList = rawPermissions.filter(
     (p): p is string => typeof p === 'string' && !(MODULE_PERMISSIONS as readonly string[]).includes(p),
@@ -106,25 +99,18 @@ export function assertKnownPermissions(manifestText: string, json: boolean): voi
 }
 
 /**
- * 解析 manifest：包根有 manifest.yaml → contracts YAML 轨；manifest.json → JSON 轨（#243 单轨解析）。
+ * 解析包根清单（只认 `manifest.json`，#426 单轨）。
  * 读后先过未知能力门禁（issue #269：schema 报错看不到能力名，前置检查点名；见 assertKnownPermissions）。
  */
 export async function readManifest(packageDir: string): Promise<{ manifest: ModuleManifest; text: string }> {
-  const yamlPath = join(packageDir, 'manifest.yaml');
   const jsonPath = join(packageDir, 'manifest.json');
-  if (existsSync(yamlPath)) {
-    const text = await readFile(yamlPath, 'utf8');
-    assertKnownPermissions(text, false);
-    const manifest = ModuleManifestSchema.parse(manifestFromYamlText(text) as Record<string, unknown>);
-    return { manifest, text };
+  if (!existsSync(jsonPath)) {
+    throw new Error(`包根缺 manifest.json（模块清单只在包根这一处）：${packageDir}`);
   }
-  if (existsSync(jsonPath)) {
-    const text = await readFile(jsonPath, 'utf8');
-    assertKnownPermissions(text, true);
-    const manifest = ModuleManifestSchema.parse(JSON.parse(text) as Record<string, unknown>);
-    return { manifest, text };
-  }
-  throw new Error(`包根缺 manifest（manifest.yaml / manifest.json 都没有）：${packageDir}`);
+  const text = await readFile(jsonPath, 'utf8');
+  assertKnownPermissions(text);
+  const manifest = ModuleManifestSchema.parse(JSON.parse(text) as Record<string, unknown>);
+  return { manifest, text };
 }
 
 /**
@@ -238,7 +224,7 @@ async function resolveOne(input: {
   const prev = item.previous;
   if (item.action === 'reuse' && prev) {
     const staged = join(stageRoot, 'package');
-    if (existsSync(join(staged, 'manifest.json')) || existsSync(join(staged, 'manifest.yaml'))) {
+    if (existsSync(join(staged, 'manifest.json'))) {
       const { manifest, text } = await readManifest(staged);
       // 完整性：lock 记录 vs 暂存包实际字节
       const failures = verifyReuse({ prev, manifest, staged });
@@ -252,7 +238,7 @@ async function resolveOne(input: {
         id: item.id,
         source,
         packageDir: staged,
-        form: existsSync(join(staged, 'manifest.json')) ? 'packed' : 'source',
+        form: existsSync(join(staged, 'worker.js')) ? 'packed' : 'source',
         manifest,
         manifestText: text,
         integrity: prev.integrity,
@@ -283,7 +269,8 @@ async function resolveOne(input: {
   if (kind === 'npm') {
     const parsed = parseSource(source);
     // 决策 #77 A 方案：本地 node_modules 有该包且版本匹配 → 直接用（零网络，不上 registry）。
-    // 本地形态可能是 npm 发布形态（manifest.json）或仓库 workspace 源码形态（manifest.yaml，符号链接）。
+    // 本地形态可能是 npm 发布形态（包根有 worker.js = packed）或仓库 workspace 源码形态
+    // （符号链接，包根无 worker.js = source）；两者清单都是包根 manifest.json。
     const local = resolveLocalNpmPackage({ pkg: parsed.pkg!, version: parsed.version, rootDir, log });
     if (local) {
       const { manifest, text } = await readManifest(local.dir);

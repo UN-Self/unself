@@ -54,12 +54,14 @@ describe('parseUnselfConfigText', () => {
 });
 
 describe('manifestId', () => {
-  it('从 manifest.yaml 取顶层 id', () => {
-    const yaml = '# SPDX\nid: hello\nroute: /m/hello\nversion: 0.1.0\n';
-    expect(manifestId(yaml)).toBe('hello');
+  it('从包根 manifest.json 取顶层 id', () => {
+    const json = '{"id":"hello","route":"/m/hello","version":"0.1.0"}';
+    expect(manifestId(json)).toBe('hello');
   });
-  it('缺 id 返回 null', () => {
+  it('缺 id / 非 JSON / 空文本 → null', () => {
+    expect(manifestId('{"route":"/m/x"}')).toBeNull();
     expect(manifestId('route: /m/x\n')).toBeNull();
+    expect(manifestId('')).toBeNull();
   });
 });
 

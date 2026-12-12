@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-/** Chat 发布产物：Node 宿主入口、Worker 入口和 manifest 快照（对齐 calendar 的产物形态）。
+/** Chat 发布产物：Node 宿主入口、Worker 入口（对齐 calendar 的产物形态）。
+ *
+ * 清单只留在包根（manifest.json）：本脚本只校验，不产副本。
  *
  * bundle 剥注释是打包常态：上游许可信息在源文件（逐字节搬运，SPDX 头齐全）与仓库
  * MIGRATION-NOTES.md 里；bundle 顶部横幅一行带过。随包分发 bundled 依赖的许可文本
@@ -7,9 +9,7 @@
  *
  * worker.js 是 CF 装配形态的自包含单文件：安装器对 npm 来源**只认预构建**（决策 #58/#60，
  * 重打包会改变字节），所以本产物取代原先「发布 191 个散文件、装配时现场打包」的形态。 */
-import { execFileSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
@@ -66,26 +66,12 @@ await build({
 mkdirSync(join(HERE, 'dist', 'licenses'), { recursive: true });
 cpSync(join(HERE, 'licenses'), join(HERE, 'dist', 'licenses'), { recursive: true });
 
-// ④ manifest 副本。@unself/contracts 的入口是无扩展名相对导入，node 原生解析不了，
-// 经 tsx 加载（Windows 上不能直接 spawn .mjs，须经 node 执行）。
-const require = createRequire(import.meta.url);
-const manifestStep = [
-  require.resolve('tsx/cli'),
-  '--eval',
-  [
-    "import { readFileSync, writeFileSync } from 'node:fs';",
-    "import { ModuleManifestSchema, manifestFromYamlText } from '@unself/contracts';",
-    "const manifest = ModuleManifestSchema.parse(manifestFromYamlText(readFileSync('manifest.yaml', 'utf8')));",
-    "writeFileSync('dist/manifest.json', JSON.stringify(manifest, null, 2) + '\\n');",
-    "console.log('▣ dist/manifest.json 就绪（manifest.yaml 副本，schema 已校验）');",
-  ].join('\n'),
-];
-try {
-  execFileSync(process.execPath, manifestStep, { cwd: HERE, stdio: 'inherit' });
-} catch (error) {
-  // execFileSync 的错误对象不带子进程输出（已走 inherit 打到终端）；只补一句定位再抛。
-  console.error('manifest.json 生成失败：见上方 tsx 输出（清单没过 ModuleManifestSchema）');
-  throw error;
-}
+// ④ 清单校验（#426）：包根 manifest.json 是唯一真相位置，产物里不再有副本。
+// 构建期过一遍 schema——坏清单打不出包，比运行时 fail-fast 更早。
+// 校验走 @unself/sdk：它把 @unself/contracts 的 ModuleManifestSchema 原样导出，且是已构建的
+// ESM 产物（本包 build 脚本先建 sdk），node 直接可载；contracts 源码是无扩展名相对导入的 TS，
+// node 原生解析不了。
+const { ModuleManifestSchema } = await import('@unself/sdk');
+ModuleManifestSchema.parse(JSON.parse(readFileSync(join(HERE, 'manifest.json'), 'utf8')));
 
-console.log('▣ chat 产物就绪：dist/main.js、dist/worker.js、dist/manifest.json、dist/licenses/');
+console.log('▣ chat 产物就绪：dist/main.js、dist/worker.js、dist/licenses/（manifest.json 已校验）');

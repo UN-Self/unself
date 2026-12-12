@@ -248,7 +248,10 @@ describe('#219 模块面断言参数化（验收第 5 条）', () => {
     for (const name of ['alpha', 'beta'] as const) {
       const dir = join(root, 'app', 'modules', name);
       await mkdir(dir, { recursive: true });
-      await writeFile(join(dir, 'manifest.yaml'), `id: ${name}\nroute: /m/${name}\nversion: 0.1.0\n`);
+      await writeFile(
+        join(dir, 'manifest.json'),
+        `${JSON.stringify({ id: name, route: `/m/${name}`, version: '0.1.0' }, null, 2)}\n`,
+      );
     }
     const refs = await discoverModules(root, ['beta'], [{ id: 'beta', source: 'file:./app/modules/beta' }]);
     expect(refs.map((m) => m.id)).toEqual(['beta']);

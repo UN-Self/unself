@@ -31,7 +31,7 @@ function prepareSql(sql, prefix = PREFIX) {
 }
 
 describe('CHAT_TABLES', () => {
-  it('与 manifest.yaml tables 一一对应（21 个逻辑表名，顺序一致）', () => {
+  it('与 migrations/chat 基线建表一一对应（21 个逻辑表名，顺序一致）', () => {
     expect(CHAT_TABLES).toEqual([
       'users',
       'channels',

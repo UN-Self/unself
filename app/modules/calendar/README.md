@@ -100,7 +100,7 @@ pnpm --filter @unself/calendar-frontend dev
 ```bash
 pnpm --filter @unself/calendar typecheck
 pnpm --filter @unself/calendar test
-pnpm --filter @unself/calendar build   # dist/main.js + dist/worker.js + dist/manifest.json
+pnpm --filter @unself/calendar build   # dist/main.js + dist/worker.js（manifest.json 在包根，只校验不产副本）
 ```
 
 ## 部署变量
@@ -108,3 +108,9 @@ pnpm --filter @unself/calendar build   # dist/main.js + dist/worker.js + dist/ma
 容器/装配态注入 `MODULE_ID`（实例 id，也是 token 的 aud）、`CORE_JWKS_JSON`、可选
 `CORE_ISSUER`。实例 id fail-closed：worker 态缺失时需认证接口一律 503 `module id not
 provisioned`，node 态缺失时启动即退出——不回退 `manifest.id`（契约 modules.md §8）。
+
+## 清单要点
+
+数据面直连专属库（装配态是专属 D1 绑定 `env.DB`，自部署换成自带 sqlite 或 core 下发的 PG
+schema 换绑），不经过 Core API 的 storage 代理。所以清单里不声明 `permissions`——没有要向
+平台申请的权限词，日程、订阅令牌、变更流水全在模块自己的库里。

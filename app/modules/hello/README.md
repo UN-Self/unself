@@ -62,3 +62,14 @@ docker compose up             # env_file 挂 .env，容器内跑同一个 bin
 
 包名 `@unself/hello` 即 #76 发布清单中的对外名；bin 名 `unself-hello` 仅为示例，
 模块作者自定（#111）。
+
+## 清单要点：`greeting` 配置项
+
+清单里声明了一项 `config`：`greeting`（问候语，`string`，必填）。
+
+- 显示与取值：模块页与 `GET /api/greeting` 读的是 core 保存的已存值，取值链
+  `values.greeting` → 声明里的 `default` → 兜底文案（`src/index.ts` 的 `greetingFromConfig`）。
+- 谁来改：由部署者在工作台「设置」里改，模块不自带配置表单。
+- 两处分开：清单只声明「有这个字段、什么类型、是否必填」；**值是另一处**，存在 core 的表
+  `module_registry.config_values`（core 迁移 `0015_registry_config_values`）。模块每次现场向
+  core 要，不往自己的库里落一份。

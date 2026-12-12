@@ -91,3 +91,9 @@ docker compose up --build -d
 3. 公钥不用手取：建连时随 connect-manifest 下发并自动装配（T0）；换钥 = core 侧换钥后重启 docs，重连即取新钥。`CORE_JWKS_JSON` 仅在需要覆盖下发值时才填（如自建注册地址形态）
 4. 起 docs（任一跑法）→ 工作台「测试连接」绿 → 保存
 5. 验证数据面：`GET <core>/m/docs/api/health` → `{"ok":true}`
+
+## 清单要点
+
+数据落点由模块自带 SQLite 自管：库文件自己建（`DOCS_DB_PATH`）、迁移自己跑（`migrations/`
+按文件名记账，账本 `unself_migrations_docs`）、导出与清除自己实现（`/life/export`、
+`/life/purge`）。core 不建、不碰、不迁、不删这份库——换 core 后端、换部署环境都不影响它。
