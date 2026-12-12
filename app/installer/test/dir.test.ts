@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createInstanceDir, deriveNamespace, instanceLayout, INSTANCE_DIR_NAME, loadInstance } from '../src/lib/dir';
+import { repoModuleVersion } from './helpers/repo-root';
 
 let root: string;
 
@@ -35,7 +36,9 @@ describe('createInstanceDir', () => {
     expect(config).toContain('SPDX-License-Identifier: AGPL-3.0-only');
     expect(config).toContain('"domain": ""');
     // #77：官方模块也写 npm 串（没有 official/builtin 特权来源）
-    expect(config).toContain('"modules": [{ "id": "hello", "source": "npm:@unself/hello@0.2.0" }]');
+    expect(config).toContain(
+      `"modules": [{ "id": "hello", "source": "npm:@unself/hello@${repoModuleVersion('hello')}" }]`,
+    );
     expect(config).toContain('"provider": "r2"');
     // #272：命名空间落成显式字段（从实例目录名派生）
     expect(config).toContain(`"namespace": "${deriveNamespace(root.split('/').pop() as string)}"`);

@@ -27,10 +27,12 @@ import { parseSource, resolveLocalNpmPackage, satisfiesVersionRange, sriFromBuff
 import { buildManifestSnapshot } from '../../src/engine/registry';
 import { writeTarball } from '../../src/engine/tar-write';
 import { platformUninstallPlan } from '@unself/contracts';
-import { findRepoRoot } from '../helpers/repo-root';
+import { findRepoRoot, repoModuleVersion } from '../helpers/repo-root';
 
 /** 仓库根（真实文件布局：app/modules/hello、app/modules/chat、模块 workspace 符号链接）。 */
 const ROOT = findRepoRoot();
+/** hello 的版本读模块自己（不写死——补位 bump 不会把断言染红）。 */
+const HELLO_VERSION = repoModuleVersion('hello');
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -43,8 +45,7 @@ async function tempDir(tag: string): Promise<string> {
 }
 
 /** 官方模块安装串（与安装器 dependencies 预装版本一致，见 app/installer/package.json）。 */
-const HELLO_SOURCE = 'npm:@unself/hello@^0.2.0';
-const HELLO_VERSION = '0.2.0';
+const HELLO_SOURCE = `npm:@unself/hello@^${HELLO_VERSION}`;
 
 /** 写一个「npm 发布形态」包到 <rootDir>/node_modules/<pkg>（包根 manifest.json）。 */
 async function writePackedPackage(input: {
@@ -122,14 +123,16 @@ describe('#284 B2：npm: 本地命中 = 零网络', () => {
 
   it('本地版本不匹配 → 落到 registry（不是静默用旧版本）', async () => {
     const out = await tempDir('b2-mismatch');
+    // 用一个本地永远不可能有的版本（不写 0.3.0 这种「下一个版本」，否则模块 bump 到那里就从红变绿）
+    const MISSING_VERSION = '999.0.0';
     const boom = (): never => {
-      throw new Error('SENTINEL：本地 0.2.0 不满足 0.3.0，必须走 registry');
+      throw new Error(`SENTINEL：本地 ${HELLO_VERSION} 不满足 ${MISSING_VERSION}，必须走 registry`);
     };
     await expect(
       resolveSources({
         rootDir: ROOT,
         outDir: out,
-        entries: [{ id: 'hello', source: 'npm:@unself/hello@0.3.0' }],
+        entries: [{ id: 'hello', source: `npm:@unself/hello@${MISSING_VERSION}` }],
         lock: emptyLock(),
         confirmed: true,
         fetchers: { npm: boom, download: boom, github: boom },

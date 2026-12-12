@@ -16,11 +16,12 @@ import { sriFromBuffer } from '../../src/engine/sources';
 import { makeCfRestFake } from './helpers/cf-rest-fake';
 import { makeFakeRepoRoot, workbenchDirOf } from './helpers/fake-repo';
 import { RestClient, d1List } from '../../src/engine/rest';
-import { findRepoRoot } from '../helpers/repo-root';
+import { findRepoRoot, repoModuleVersion } from '../helpers/repo-root';
 
 const REPO_ROOT = findRepoRoot();
-// 工作区 @unself/hello 现为 v0.2.0（registry 已有多个 0.1.x → ^0.1.0 会走 registry，不再本地命中）
-const HELLO_SOURCE = 'npm:@unself/hello@^0.2.0';
+// 工作区 @unself/hello 的当前版本（读模块 package.json，不写死）
+const HELLO_VERSION = repoModuleVersion('hello');
+const HELLO_SOURCE = `npm:@unself/hello@^${HELLO_VERSION}`;
 
 const FIXED_JWKS = JSON.stringify({
   keys: [
@@ -125,7 +126,7 @@ describe('#284 B1/B4：npm 本地命中 与 同内容 tarball 的安装结果逐
     const manifestA = JSON.parse(rowA!.manifest_json) as Record<string, unknown>;
     expect(manifestA.permissions).toEqual(['storage']);
     expect(manifestA.id).toBe('hello');
-    expect(manifestA.version).toBe('0.2.0');
+    expect(manifestA.version).toBe(HELLO_VERSION);
     // PR #421：快照无 storage/tables（落点随 core 走，不进 manifest）
     expect(manifestA).not.toHaveProperty('storage');
     expect(manifestA).not.toHaveProperty('tables');

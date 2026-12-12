@@ -14,10 +14,12 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseArgs, run, type RunOptions } from '../src/cli';
 import { instanceLayout } from '../src/lib/dir';
-import { findRepoRoot } from './helpers/repo-root';
+import { findRepoRoot, repoModuleVersion } from './helpers/repo-root';
 
 const REPO_ROOT = findRepoRoot();
 const HELLO_DIR = join(REPO_ROOT, 'app/modules/hello');
+/** 模块自己的版本号（读模块 package.json，不写死——见 helpers/repo-root）。 */
+const HELLO_VERSION = repoModuleVersion('hello');
 
 let home: string;
 let cwd: string;
@@ -65,11 +67,11 @@ describe('#269 unself module pack', () => {
     await run(o);
     expect(o.exitCode()).toBe(0);
     const text = out.join('\n');
-    expect(text).toContain('已打包模块：hello v0.2.0');
+    expect(text).toContain(`已打包模块：hello v${HELLO_VERSION}`);
     expect(text).toContain('integrity：sha512-');
     expect(text).toContain('manifest.json');
     expect(text).toContain('worker.js');
-    expect(existsSync(join(cwd, 'hello-0.2.0.tgz'))).toBe(true);
+    expect(existsSync(join(cwd, `hello-${HELLO_VERSION}.tgz`))).toBe(true);
   }, 60_000);
 
   it('--version 覆盖版本（C8）：tarball 文件名与打印版本随之', async () => {
@@ -84,8 +86,8 @@ describe('#269 unself module pack', () => {
     const o = opts(['module', 'pack', HELLO_DIR, '--out', cwd, '--name', '@acme/unself-hello']);
     await run(o);
     expect(o.exitCode()).toBe(0);
-    expect(out.join('\n')).toContain('已打包模块：hello v0.2.0');
-    expect(existsSync(join(cwd, 'hello-0.2.0.tgz'))).toBe(true);
+    expect(out.join('\n')).toContain(`已打包模块：hello v${HELLO_VERSION}`);
+    expect(existsSync(join(cwd, `hello-${HELLO_VERSION}.tgz`))).toBe(true);
   }, 60_000);
 
   it('目录缺 manifest → 退出码 1 + 人话错误', async () => {
@@ -119,7 +121,7 @@ describe('#269 unself module add', () => {
       modules: Record<string, { source: string; version: string; manifestHash: string; contractVersion: string }>;
     };
     expect(config).toContain(`"source":"file:${HELLO_DIR}"`);
-    expect(lock.modules.hello).toMatchObject({ source: `file:${HELLO_DIR}`, version: '0.2.0' });
+    expect(lock.modules.hello).toMatchObject({ source: `file:${HELLO_DIR}`, version: HELLO_VERSION });
     expect(lock.modules.hello!.manifestHash).toMatch(/^[a-f0-9]{64}$/);
     expect(lock.modules.hello!.contractVersion).toMatch(/^\d+\.\d+$/);
 

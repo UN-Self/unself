@@ -18,10 +18,13 @@ import { runNineSteps } from '../../src/engine/steps';
 import { SourceDriftError } from '../../src/engine/module-sources';
 import { makeCfRestFake } from './helpers/cf-rest-fake';
 import { RestClient } from '../../src/engine/rest/client';
-import { findRepoRoot } from '../helpers/repo-root';
+import { findRepoRoot, repoModuleVersion } from '../helpers/repo-root';
 import { cleanupTempWorkbenches, tempWorkbenchDir } from './helpers/fake-repo';
 
 const ROOT = findRepoRoot();
+/** hello 的安装串与版本（读模块自己，不写死——补位 bump 不会把断言染红）。 */
+const HELLO_SOURCE = `npm:@unself/hello@^${repoModuleVersion('hello')}`;
+const HELLO_VERSION = repoModuleVersion('hello');
 
 // 平台产物夹具（临时合成，测试不依赖仓库 app/workbench 已构建）
 const WB = await tempWorkbenchDir();
@@ -194,7 +197,7 @@ async function runWithSource(opts: {
     client: new RestClient({ token: 't', fetchImpl: fake.fetchImpl }),
     configOverride: {
       domain: '',
-      modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }, { id: 'todo', source: opts.source }],
+      modules: [{ id: 'hello', source: HELLO_SOURCE }, { id: 'todo', source: opts.source }],
       storage: { provider: 'r2', bucket: 'unself-storage' },
     },
     http: SMOKE_OK,
@@ -223,8 +226,8 @@ describe('#245 验收：来源安装 × 装配器路径（runNineSteps）', () =
     expect(todo.contractVersion).toBe('1.0');
     // 官方模块也进 lock（决策 #60/#77：写 npm 串，没有 builtin 合成来源）
     const hello = lock.modules.hello!;
-    expect(hello.source).toBe('npm:@unself/hello@^0.2.0');
-    expect(hello.version).toBe("0.2.0");
+    expect(hello.source).toBe(HELLO_SOURCE);
+    expect(hello.version).toBe(HELLO_VERSION);
     // 摘要含 todo
     expect(summary.modules.map((m) => m.id)).toContain('todo');
   });
@@ -273,7 +276,7 @@ describe('#245 验收：来源安装 × 装配器路径（runNineSteps）', () =
       client: new RestClient({ token: 't', fetchImpl: fake2.fetchImpl }),
       configOverride: {
         domain: '',
-        modules: [{ id: 'hello', source: 'npm:@unself/hello@^0.2.0' }, { id: 'todo', source: 'npm:unself-todo@1.2.0' }],
+        modules: [{ id: 'hello', source: HELLO_SOURCE }, { id: 'todo', source: 'npm:unself-todo@1.2.0' }],
         storage: { provider: 'r2', bucket: 'unself-storage' },
       },
       http: SMOKE_OK,

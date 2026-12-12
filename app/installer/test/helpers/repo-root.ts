@@ -7,7 +7,7 @@
  * 行为测试不该输在目录位置上——所以向上找 `pnpm-workspace.yaml`（仓库的稳定标记），
  * 目录怎么搬、包怎么改名都不影响。
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,3 +26,16 @@ export function findRepoRoot(fromDir: string = dirname(fileURLToPath(import.meta
 
 /** 本测试进程所在的仓库根（探针一次，后续复用）。 */
 export const REPO_ROOT = findRepoRoot();
+
+/**
+ * 仓库内官方模块的当前版本号（读 `app/modules/<id>/package.json`，与 manifest.yaml 同步）。
+ *
+ * 为什么不用字面量：模块版本按 SemVer 随发版推进，测试里写死 `0.2.0` 会让每一次补位
+ * bump 都把十几处断言染红——版本是模块自己的数据，测试该读它，不该抄它。
+ */
+export function repoModuleVersion(id: string): string {
+  const pkgPath = join(REPO_ROOT, 'app', 'modules', id, 'package.json');
+  const version = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string }).version;
+  if (!version) throw new Error(`模块 ${id} 的 package.json 缺 version：${pkgPath}`);
+  return version;
+}

@@ -14,9 +14,11 @@ import { manifestFromYamlText, ModuleManifestSchema } from '@unself/contracts';
 import { extractTarball } from '../../src/engine/sources';
 import { modulePackageFiles, packModuleDir } from '../../src/engine/module-pack';
 import { writeTarball } from '../../src/engine/tar-write';
-import { findRepoRoot } from '../helpers/repo-root';
+import { findRepoRoot, repoModuleVersion } from '../helpers/repo-root';
 
 const REPO_ROOT = findRepoRoot();
+/** hello 的版本读模块自己（不写死——补位 bump 不会把断言染红）。 */
+const HELLO_VERSION = repoModuleVersion('hello');
 
 let work: string;
 let longNameDir: string;
@@ -279,8 +281,8 @@ describe('#285 生成的 package.json（npm 发布形态）', () => {
 
   it('不传 --version：沿用 manifest 里的版本（C8 行为不变）', async () => {
     const r = await packModuleDir({ dir: helloDir(), outDir: join(work, 'out-noversion') });
-    expect(r.tarballPath.endsWith('hello-0.2.0.tgz')).toBe(true);
-    expect(r.manifest.version).toBe("0.2.0");
+    expect(r.tarballPath.endsWith(`hello-${HELLO_VERSION}.tgz`)).toBe(true);
+    expect(r.manifest.version).toBe(HELLO_VERSION);
   });
 
   it('非法 --version / --name 人话报错', async () => {
