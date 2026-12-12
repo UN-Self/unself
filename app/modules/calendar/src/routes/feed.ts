@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Context } from 'hono';
 import { requireAuth, type AppEnv } from '../auth';
-import { isFeedTokenValid, replaceFeedToken, revokeFeedToken } from '../feed/tokens';
+import { isFeedTokenValid, replaceFeedToken, revokeFeedToken, userIdFromFeedToken } from '../feed/tokens';
 import { listFeedEvents } from '../feed/events';
 import { FeedDataError, serializeFeed } from '../feed/serialize';
 
@@ -29,12 +29,19 @@ export async function deleteFeedToken(c: Context<AppEnv>): Promise<Response> {
 export async function getFeed(c: Context<AppEnv>): Promise<Response> {
   c.header('Cache-Control', 'no-store');
   const filename = c.req.param('filename') ?? '';
-  if (!filename.endsWith('.ics') || !await isFeedTokenValid(c.env.DB, filename.slice(0, -4))) {
-    return c.notFound();
-  }
+  if (!filename.endsWith('.ics')) return c.notFound();
+  const token = filename.slice(0, -4);
+  if (!await isFeedTokenValid(c.env.DB, token)) return c.notFound();
+  const userId = await userIdFromFeedToken(c.env.DB, token);
+  if (!userId) return c.notFound();
   // 逐条隔离（review 附加项）：一条坏数据只跳过那一条（warn 留痕），不再整份 500。
   // 序列化仍整份跑一遍：单条预检通过但拼装层（如时区块）出错时照常 500。
-  const rows = await listFeedEvents(c.env.DB);
+  const rows = (await listFeedEvents(c.env.DB, userId)).map((row) =>
+    // 划线态（删除/取消/被替换）对外一律是「已取消」：第三方日历据此把它划掉
+    row.deleted_at !== null || row.status === 'replaced' || row.status === 'cancelled'
+      ? { ...row, status: 'cancelled' }
+      : row,
+  );
   const good: typeof rows = [];
   for (const row of rows) {
     try {

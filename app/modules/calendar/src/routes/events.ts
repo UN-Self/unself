@@ -1,33 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Context } from 'hono';
 import { requireAuth, type AppEnv } from '../auth';
+import { newId } from '../ids';
 import {
+  deleteShare,
   findEvent,
-  findLatestActorName,
+  findOwnDuplicate,
+  findShare,
   insertChange,
   insertEvent,
+  insertShareIfAbsent,
+  listSharesOfEvent,
+  markReplaced,
   softDeleteEvent,
-  updateEventConditional,
 } from '../events/store';
-import { validateCreate, validateDelete, validatePatch } from '../events/validate';
-import { rowToEvent } from '../types';
+import { validateCreate, validatePatch, type ColumnPatch } from '../events/validate';
+import { rowToEvent, type EventRow } from '../types';
 
-/** PATCH 顺序固定：验 token → 查记录（软删 404）→ 校验 → 条件更新 → 写流水。任何登录成员都能改（团队单一日历，#363），改动一律落流水留痕。 */
+/**
+ * 写入语义（0.5.0，每人独立日历）：
+ * - 发布：去重后落库（同标题同时段我这边已有就不再建一条）；
+ * - 改：发布者改 = 发一条新事件，旧的那条标成 replaced 并指过去，被邀请的人收到新的待同意；
+ * - 删：发布者删 = 软删（被邀请人那条变划线）；参与者删 = 只删自己那条关系。
+ */
 
-/** 21 位 URL-safe id，字符集与接口文档的 nanoid 口径一致。 */
-function newChangeId(): string {
-  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
-  const bytes = crypto.getRandomValues(new Uint8Array(21));
-  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+/** 无字段变化的补丁：不新建事件，回当前这条。 */
+function unchanged(c: Context<AppEnv>, row: EventRow): Response {
+  return c.json({ event: rowToEvent(row) });
 }
 
-/** 409 统一体：当前 event、version 与最近改动人，前端据此显示撞车人。 */
-async function conflict(c: Context<AppEnv>, event: ReturnType<typeof rowToEvent>): Promise<Response> {
-  const actorName = await findLatestActorName(c.env.DB, event.id);
-  return c.json({ error: 'version_conflict', event, version: event.version, actorName }, 409);
-}
-
-/** 新建：验 token → 校验 → 落库（version=1）→ 写 created 流水 → 201 回完整日程。 */
+/** 新建：验 token → 校验 → 去重 → 落库（version=1）→ 写 created 流水 → 201。 */
 export async function createEvent(c: Context<AppEnv>): Promise<Response> {
   const blocked = await requireAuth(c);
   if (blocked) return blocked;
@@ -47,146 +49,63 @@ export async function createEvent(c: Context<AppEnv>): Promise<Response> {
       : c.json({ error: result.error, field: result.field }, 400);
   }
 
+  const values = result.values;
+  const allDay = values.allDay ? 1 : 0;
+
+  // 去重口径：只在我自己的日历里比（每人独立日历），判定键 = 标题 + 起止 + 全天。
+  const duplicate = await findOwnDuplicate(c.env.DB, claims.sub, {
+    title: values.title,
+    start_at: values.startAt,
+    end_at: values.endAt,
+    all_day: allDay,
+  });
+  if (duplicate) {
+    return c.json({ event: rowToEvent(duplicate), duplicate: true });
+  }
+
   const now = Date.now();
-  const id = newChangeId();
+  const id = newId();
   const row = {
     id,
     uid: `${id}@unself`,
-    title: result.values.title,
-    description: result.values.description,
-    location: result.values.location,
-    start_at: result.values.startAt,
-    end_at: result.values.endAt,
-    all_day: result.values.allDay ? 1 : 0,
-    timezone: result.values.timezone,
+    title: values.title,
+    description: values.description,
+    location: values.location,
+    start_at: values.startAt,
+    end_at: values.endAt,
+    all_day: allDay,
+    timezone: values.timezone,
     organizer_id: claims.sub,
-    response_state: result.values.responseState,
-    rrule: result.values.rrule,
-    status: result.values.status,
+    response_state: values.responseState,
+    rrule: values.rrule,
+    status: values.status,
     version: 1,
     created_at: now,
     updated_at: now,
     deleted_at: null,
-  };
+    share_token: null,
+    replaced_by: null,
+  } satisfies EventRow;
 
   await insertEvent(c.env.DB, row);
-
-  // 流水独立写：失败不影响主表（同 PATCH 的取舍）
-  try {
-    await insertChange(
-      c.env.DB,
-      {
-        id: newChangeId(),
-        eventId: id,
-        actorId: claims.sub,
-        actorName: claims.name ?? claims.sub,
-        fromVersion: 0,
-        toVersion: 1,
-        changedFields: ['created'],
-      },
-      now,
-    );
-  } catch {
-    // 有意留空：下一次修改会写入新的记录
-  }
+  await writeChange(c, row.id, claims.sub, claims.name ?? claims.sub, 0, 1, ['created'], now);
 
   const created = await findEvent(c.env.DB, id);
-  return c.json({ event: rowToEvent(created ?? (row as never)) }, 201);
-}
-
-/** 编辑：完整日程改完保存。见 validatePatch 的字段规则。 */
-export async function patchEvent(c: Context<AppEnv>): Promise<Response> {  const blocked = await requireAuth(c);
-  if (blocked) return blocked;
-  const claims = c.get('claims');
-  const id = c.req.param('id') ?? '';
-
-  const row = await findEvent(c.env.DB, id);
-  if (!row || row.deleted_at !== null) {
-    return c.json({ error: 'not_found' }, 404);
-  }
-
-  let raw: unknown;
-  try {
-    raw = await c.req.json();
-  } catch {
-    return c.json({ error: 'body_must_be_json' }, 400);
-  }
-
-  const result = validatePatch(raw, row);
-  if (!result.ok) {
-    return result.field === undefined
-      ? c.json({ error: result.error }, 400)
-      : c.json({ error: result.error, field: result.field }, 400);
-  }
-
-  const before = rowToEvent(row);
-
-  // 无字段变化时不写库不写流水；但版本已过期必须报 409，否则前端会把旧视图当成保存成功。
-  if (result.changedFields.length === 0) {
-    if (result.patch.baseVersion !== row.version) {
-      const latest = (await findEvent(c.env.DB, id)) ?? row;
-      return await conflict(c, rowToEvent(latest));
-    }
-    return c.json({ event: before, version: before.version });
-  }
-
-  const now = Date.now();
-  const changed = await updateEventConditional(
-    c.env.DB,
-    row.id,
-    result.patch.baseVersion,
-    result.columns,
-    now,
-  );
-
-  if (changed === 0) {
-    // 版本对不上或已被删除：重新查一次区分 404 与 409
-    const latest = await findEvent(c.env.DB, id);
-    if (!latest || latest.deleted_at !== null) {
-      return c.json({ error: 'not_found' }, 404);
-    }
-    const event = rowToEvent(latest);
-    return await conflict(c, event);
-  }
-
-  // 变更记录是独立 INSERT：写失败也不影响主表正确性，只少一条提示记录
-  try {
-    await insertChange(
-      c.env.DB,
-      {
-        id: newChangeId(),
-        eventId: row.id,
-        actorId: claims.sub,
-        actorName: claims.name ?? claims.sub,
-        fromVersion: before.version,
-        toVersion: before.version + 1,
-        changedFields: result.changedFields,
-      },
-      now,
-    );
-  } catch {
-    // 有意留空：下一次修改会写入新的记录
-  }
-
-  const updated = await findEvent(c.env.DB, id);
-  const event = updated
-    ? rowToEvent(updated)
-    : { ...result.next, version: before.version + 1, updatedAt: now };
-  return c.json({ event, version: event.version });
+  return c.json({ event: rowToEvent(created ?? row) }, 201);
 }
 
 /**
- * DELETE 顺序与 PATCH 一致：验 token → 查记录（软删 404，不泄露存在性）→ 判组织者 → 校验 →
- * 条件软删 → 写流水。先判组织者再校验，否则非组织者能从 400 的差别探出请求体形状。
+ * 改期 = 发布新事件。只有发布者能改（参与者不能，要改只能联系发布者）。
+ * 旧行取代后不再可写（404），被邀请人的关系复制成新事件上的 pending（要重新点同意）。
  */
-export async function deleteEvent(c: Context<AppEnv>): Promise<Response> {
+export async function patchEvent(c: Context<AppEnv>): Promise<Response> {
   const blocked = await requireAuth(c);
   if (blocked) return blocked;
   const claims = c.get('claims');
   const id = c.req.param('id') ?? '';
 
   const row = await findEvent(c.env.DB, id);
-  if (!row || row.deleted_at !== null) {
+  if (!row || row.deleted_at !== null || row.status === 'replaced') {
     return c.json({ error: 'not_found' }, 404);
   }
   if (row.organizer_id !== claims.sub) {
@@ -200,56 +119,147 @@ export async function deleteEvent(c: Context<AppEnv>): Promise<Response> {
     return c.json({ error: 'body_must_be_json' }, 400);
   }
 
-  const result = validateDelete(raw);
-  if (!result.ok) {
-    return result.field === undefined
-      ? c.json({ error: result.error }, 400)
-      : c.json({ error: result.error, field: result.field }, 400);
+  // 补丁规则沿用 validatePatch（只认可编辑字段、不认只读字段），但不吃版本号：
+  // 这里不是覆盖同一条记录，而是发一条新事件。
+  const checked = validatePatch(raw, row);
+  if (!checked.ok) {
+    return checked.field === undefined
+      ? c.json({ error: checked.error }, 400)
+      : c.json({ error: checked.error, field: checked.field }, 400);
+  }
+  if (checked.changedFields.length === 0) {
+    return unchanged(c, row);
   }
 
+  const next = checked.next;
   const now = Date.now();
-  const changed = await softDeleteEvent(c.env.DB, row.id, result.baseVersion, now);
+  const newEventId = newId();
+  const created: EventRow = {
+    id: newEventId,
+    uid: `${newEventId}@unself`,
+    title: next.title,
+    description: next.description,
+    location: next.location,
+    start_at: next.startAt,
+    end_at: next.endAt,
+    all_day: next.allDay ? 1 : 0,
+    timezone: next.timezone,
+    organizer_id: row.organizer_id,
+    response_state: next.responseState,
+    rrule: next.rrule,
+    status: next.status === 'replaced' ? 'confirmed' : next.status,
+    version: 1,
+    created_at: now,
+    updated_at: now,
+    deleted_at: null,
+    share_token: null,
+    replaced_by: null,
+  };
 
-  if (changed === 0) {
-    // 版本对不上或已被别人删掉：重新查一次区分 404 与 409
-    const latest = await findEvent(c.env.DB, id);
-    if (!latest || latest.deleted_at !== null) {
-      return c.json({ error: 'not_found' }, 404);
+  // 先落新行再取代旧行：中间失败最多多出一条新事件，不会出现「旧的没了、新的也没建」。
+  await insertEvent(c.env.DB, created);
+  const replaced = await markReplaced(c.env.DB, row.id, newEventId, now);
+  if (replaced === 0) {
+    return c.json({ error: 'not_found' }, 404);
+  }
+
+  // 关系搬家：待同意与已接受的人都改挂到新事件上重新表态；拒绝过的不再打扰。
+  for (const share of await listSharesOfEvent(c.env.DB, row.id)) {
+    if (share.state !== 'declined') {
+      await insertShareIfAbsent(c.env.DB, newEventId, share.user_id, now);
     }
-    return await conflict(c, rowToEvent(latest));
   }
 
-  // 删除也要进变更流：别人的前端在下次进页面／切可见／保存／手动刷新时拉流才能看到这条已经消失
-  try {
-    await insertChange(
-      c.env.DB,
-      {
-        id: newChangeId(),
-        eventId: row.id,
-        actorId: claims.sub,
-        actorName: claims.name ?? claims.sub,
-        fromVersion: row.version,
-        toVersion: row.version + 1,
-        changedFields: ['deleted'],
-      },
-      now,
-    );
-  } catch {
-    // 有意留空：主表已删成功，少一条提示不影响正确性
-  }
+  await writeChange(c, newEventId, claims.sub, claims.name ?? claims.sub, 0, 1, ['created'], now);
+  await writeChange(
+    c,
+    row.id,
+    claims.sub,
+    claims.name ?? claims.sub,
+    row.version,
+    row.version,
+    ['replaced'],
+    now,
+  );
 
-  return c.json({ ok: true, id: row.id, version: row.version + 1 });
+  const saved = await findEvent(c.env.DB, newEventId);
+  return c.json({ event: rowToEvent(saved ?? created), previousId: row.id }, 201);
 }
 
-/** 详情读接口：归模块自有，变更流只给 eventId，撞车对比要拿完整日程；软删一律 404，口径同 PATCH。 */
-export async function getEvent(c: Context<AppEnv>): Promise<Response> {
+/**
+ * 删除的两种语义：
+ * - 我发布的 → 软删，我这边消失，被邀请的人那条变划线；
+ * - 别人分享给我、我接受了的 → 只删我这边的参与关系，物件行不动。
+ */
+export async function deleteEvent(c: Context<AppEnv>): Promise<Response> {
   const blocked = await requireAuth(c);
   if (blocked) return blocked;
+  const claims = c.get('claims');
   const id = c.req.param('id') ?? '';
 
   const row = await findEvent(c.env.DB, id);
-  if (!row || row.deleted_at !== null) {
-    return c.json({ error: 'not_found' }, 404);
+  if (!row) return c.json({ error: 'not_found' }, 404);
+
+  if (row.organizer_id === claims.sub) {
+    if (row.deleted_at !== null) return c.json({ error: 'not_found' }, 404);
+    const now = Date.now();
+    await softDeleteEvent(c.env.DB, row.id, row.version, now);
+    await writeChange(
+      c,
+      row.id,
+      claims.sub,
+      claims.name ?? claims.sub,
+      row.version,
+      row.version + 1,
+      ['deleted'],
+      now,
+    );
+    return c.json({ ok: true, id: row.id });
+  }
+
+  const share = await findShare(c.env.DB, id, claims.sub);
+  if (!share) return c.json({ error: 'not_found' }, 404);
+  await deleteShare(c.env.DB, id, claims.sub);
+  return c.json({ ok: true, id: row.id, detached: true });
+}
+
+/** 详情读接口：只有发布者与被邀请过的人看得到，其余一律 404（不泄露存在性）。 */
+export async function getEvent(c: Context<AppEnv>): Promise<Response> {
+  const blocked = await requireAuth(c);
+  if (blocked) return blocked;
+  const claims = c.get('claims');
+  const id = c.req.param('id') ?? '';
+
+  const row = await findEvent(c.env.DB, id);
+  if (!row) return c.json({ error: 'not_found' }, 404);
+  if (row.organizer_id !== claims.sub) {
+    const share = await findShare(c.env.DB, id, claims.sub);
+    if (!share) return c.json({ error: 'not_found' }, 404);
   }
   return c.json({ event: rowToEvent(row) });
 }
+
+/** 变更流水独立写：失败不回滚主表（同旧口径）。 */
+async function writeChange(
+  c: Context<AppEnv>,
+  eventId: string,
+  actorId: string,
+  actorName: string,
+  fromVersion: number,
+  toVersion: number,
+  changedFields: string[],
+  now: number,
+): Promise<void> {
+  try {
+    await insertChange(
+      c.env.DB,
+      { id: newId(), eventId, actorId, actorName, fromVersion, toVersion, changedFields },
+      now,
+    );
+  } catch {
+    // 有意留空：下一次变更会写入新的记录
+  }
+}
+
+/** validatePatch 导出的列补丁在别处也用（保持引用不漂）。 */
+export type { ColumnPatch };

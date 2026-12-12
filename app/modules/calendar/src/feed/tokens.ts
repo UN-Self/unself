@@ -32,3 +32,11 @@ export async function isFeedTokenValid(db: D1Database, token: string): Promise<b
     .bind(hash).first<{ user_id: string }>();
   return row !== null;
 }
+
+/** 令牌 → 用户：0.5.0 起导出的是「我自己的日历」，必须知道令牌属于谁。 */
+export async function userIdFromFeedToken(db: D1Database, token: string): Promise<string | null> {
+  const hash = await hashFeedToken(token);
+  const row = await db.prepare('SELECT user_id FROM calendar_feed_tokens WHERE token_hash = ?')
+    .bind(hash).first<{ user_id: string }>();
+  return row?.user_id ?? null;
+}

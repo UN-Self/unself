@@ -10,7 +10,11 @@ import {
   type CalendarTestDb,
 } from './calendar-test-factory.ts';
 
-/** DELETE /api/events/:id 路由级集成测试：软删 404 口径、baseVersion 并发令牌、组织者限制、deleted 流水。 */
+/**
+ * DELETE /api/events/:id 路由级集成测试。
+ * 语义（0.5.0，每人独立日历）：发布者删 = 软删（别人那条变划线）；参与者删 = 只摘自己那条关系。
+ * 请求体不再解析，baseVersion 并发令牌与 409 这一整类已不存在。
+ */
 
 let db: CalendarTestDb;
 let env: Record<string, unknown>;
@@ -24,19 +28,24 @@ afterEach(() => {
   db.close();
 });
 
-async function deleteEvent(
-  id: string,
-  body: unknown,
-  headers: Record<string, string>,
-): Promise<Response> {
+async function deleteEvent(id: string, headers: Record<string, string>): Promise<Response> {
   return await app.request(
     `https://calendar.example/api/events/${id}`,
-    {
-      method: 'DELETE',
-      headers: { 'content-type': 'application/json', ...headers },
-      body: JSON.stringify(body),
-    },
+    { method: 'DELETE', headers },
     env,
+  );
+}
+
+/** 直插一条参与关系（accepted 才进「我接受的日历」）。 */
+function seedShare(eventId: string, userId: string, state: string): void {
+  db.run(
+    `INSERT INTO calendar_event_shares (event_id, user_id, state, invited_at, responded_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    eventId,
+    userId,
+    state,
+    1_700_000_000_000,
+    state === 'pending' ? null : 1_700_000_000_100,
   );
 }
 
@@ -48,7 +57,7 @@ describe('DELETE 认证：缺 MODULE_ID → 503 module id not provisioned', () =
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
     seedEvent(db, { id: 'evt_uncfg_del', organizerId: 'u_a', version: 2 });
 
-    const res = await deleteEvent('evt_uncfg_del', { baseVersion: 2 }, authHeaders(token));
+    const res = await deleteEvent('evt_uncfg_del', authHeaders(token));
     expect(res.status).toBe(503);
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe('module id not provisioned');
@@ -62,17 +71,15 @@ describe('DELETE 认证：缺 MODULE_ID → 503 module id not provisioned', () =
 });
 
 describe('DELETE /api/events/:id 正常路径', () => {
-  it('创建者带当前版本删除 → 200，主表软删且版本 +1', async () => {
+  it('发布者删除 → 200 {ok,id}，主表软删且版本 +1', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
 
-    const res = await deleteEvent('evt_1', { baseVersion: 3 }, authHeaders(token));
+    const res = await deleteEvent('evt_1', authHeaders(token));
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { ok: boolean; id: string; version: number };
-    expect(body.ok).toBe(true);
-    expect(body.id).toBe('evt_1');
-    expect(body.version).toBe(4);
+    const body = (await res.json()) as { ok: boolean; id: string; detached?: boolean };
+    expect(body).toEqual({ ok: true, id: 'evt_1' });
 
     const row = db.first<{ version: number; deleted_at: number | null }>(
       'SELECT version, deleted_at FROM calendar_events WHERE id = ?',
@@ -87,7 +94,7 @@ describe('DELETE /api/events/:id 正常路径', () => {
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
 
-    await deleteEvent('evt_1', { baseVersion: 3 }, authHeaders(token));
+    await deleteEvent('evt_1', authHeaders(token));
     const changes = db.query<{ changed_fields: string; actor_id: string; actor_name: string; to_version: number }>(
       'SELECT changed_fields, actor_id, actor_name, to_version FROM calendar_event_changes',
     );
@@ -98,25 +105,24 @@ describe('DELETE /api/events/:id 正常路径', () => {
     expect(changes[0]!.to_version).toBe(4);
   });
 
-  it('软删之后：GET 与 PATCH 一律 404，列表口径同详情', async () => {
+  it('软删之后：PATCH → 404，流水只留那条 deleted', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
-    await deleteEvent('evt_1', { baseVersion: 3 }, authHeaders(token));
-
-    const get = await app.request('https://calendar.example/api/events/evt_1', { headers: authHeaders(token) }, env);
-    expect(get.status).toBe(404);
+    await deleteEvent('evt_1', authHeaders(token));
 
     const patch = await app.request(
       'https://calendar.example/api/events/evt_1',
       {
         method: 'PATCH',
         headers: { 'content-type': 'application/json', ...authHeaders(token) },
-        body: JSON.stringify({ title: '诈尸改标题', baseVersion: 4 }),
+        body: JSON.stringify({ title: '诈尸改标题' }),
       },
       env,
     );
     expect(patch.status).toBe(404);
+    // 没落新事件
+    expect(db.query('SELECT * FROM calendar_events')).toHaveLength(1);
 
     const changes = await app.request('https://calendar.example/api/events/changes', { headers: authHeaders(token) }, env);
     expect(changes.status).toBe(200);
@@ -126,37 +132,49 @@ describe('DELETE /api/events/:id 正常路径', () => {
     expect(list.changes[0]!.changedFields).toEqual(['deleted']);
   });
 
-  it('已删再删 → 404（不泄露存在性，与 GET/PATCH 同口径）', async () => {
+  it('已删再删 → 404（不泄露存在性，与 PATCH 同口径）', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
-    await deleteEvent('evt_1', { baseVersion: 3 }, authHeaders(token));
+    await deleteEvent('evt_1', authHeaders(token));
 
-    const res = await deleteEvent('evt_1', { baseVersion: 4 }, authHeaders(token));
+    const res = await deleteEvent('evt_1', authHeaders(token));
     expect(res.status).toBe(404);
     expect(db.query('SELECT * FROM calendar_event_changes')).toHaveLength(1);
   });
-});
 
-describe('DELETE 400：校验拒绝', () => {
-  it.each([
-    ['版本缺失', {}, 'baseVersion_required', 'baseVersion'],
-    ['版本非整数', { baseVersion: '3' }, 'baseVersion_invalid', 'baseVersion'],
-    ['版本为零', { baseVersion: 0 }, 'baseVersion_invalid', 'baseVersion'],
-    ['未知字段', { baseVersion: 3, title: '删日程不该带业务字段' }, 'unknown_field', 'title'],
-  ])('%s → 400', async (_name, body, error, field) => {
+  it('别人分享给我、我接受过 → 200 {detached:true}，只删我这行关系，事件行不动', async () => {
     const { makeToken } = await mintSetup(env);
-    const token = await makeToken({ sub: 'u_a' });
+    const token = await makeToken({ sub: 'u_b', name: '黄二' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
+    seedShare('evt_1', 'u_b', 'accepted');
+    seedShare('evt_1', 'u_c', 'accepted');
 
-    const res = await deleteEvent('evt_1', body, authHeaders(token));
-    expect(res.status).toBe(400);
-    const payload = (await res.json()) as { error: string; field?: string };
-    expect(payload.error).toBe(error);
-    expect(payload.field).toBe(field);
+    const res = await deleteEvent('evt_1', authHeaders(token));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: boolean; id: string; detached: boolean };
+    expect(body).toEqual({ ok: true, id: 'evt_1', detached: true });
+
+    // 我这条关系没了，别人的还在
+    expect(
+      db.first('SELECT * FROM calendar_event_shares WHERE event_id = ? AND user_id = ?', 'evt_1', 'u_b'),
+    ).toBeNull();
+    expect(
+      db.first('SELECT * FROM calendar_event_shares WHERE event_id = ? AND user_id = ?', 'evt_1', 'u_c'),
+    ).not.toBeNull();
+
+    // 事件行原样：没软删、版本不动
+    const row = db.first<{ deleted_at: number | null; version: number }>(
+      'SELECT deleted_at, version FROM calendar_events WHERE id = ?',
+      'evt_1',
+    );
+    expect(row?.deleted_at).toBeNull();
+    expect(row?.version).toBe(3);
+    // 摘自己的关系不写删除流水（流水归物件行）
+    expect(db.query('SELECT * FROM calendar_event_changes')).toHaveLength(0);
   });
 
-  it('请求体不是 JSON → 400', async () => {
+  it('请求体不是 JSON → 仍 200（删除不再解析请求体，旧的 baseVersion 校验整类已删）', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
@@ -170,66 +188,25 @@ describe('DELETE 400：校验拒绝', () => {
       },
       env,
     );
-    expect(res.status).toBe(400);
-  });
-});
-
-describe('DELETE 409：版本冲突', () => {
-  it('旧版本号删除 → 409 且带回当前 event 与 version，主表未删、不写流水', async () => {
-    const { makeToken } = await mintSetup(env);
-    const token = await makeToken({ sub: 'u_a' });
-    seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3, title: '周会' });
-
-    // 别人先改成 v4
-    db.run('UPDATE calendar_events SET version = 4 WHERE id = ?', 'evt_1');
-
-    const res = await deleteEvent('evt_1', { baseVersion: 3 }, authHeaders(token));
-    expect(res.status).toBe(409);
-    const body = (await res.json()) as { error: string; event: { title: string; version: number }; version: number };
-    expect(body.error).toBe('version_conflict');
-    expect(body.version).toBe(4);
-    expect(body.event.title).toBe('周会');
-
+    expect(res.status).toBe(200);
     const row = db.first<{ deleted_at: number | null }>(
       'SELECT deleted_at FROM calendar_events WHERE id = ?',
       'evt_1',
     );
-    expect(row?.deleted_at).toBeNull();
-    expect(db.query('SELECT * FROM calendar_event_changes')).toHaveLength(0);
-  });
-
-  it('两人同时删同一条：恰好一个 200，另一个被拒，删除只成功一次', async () => {
-    const { makeToken } = await mintSetup(env);
-    const a = await makeToken({ sub: 'u_a', name: '黄一' });
-    const b = await makeToken({ sub: 'u_a', name: '黄一' });
-    seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
-
-    const [resA, resB] = await Promise.all([
-      deleteEvent('evt_1', { baseVersion: 3 }, authHeaders(a)),
-      deleteEvent('evt_1', { baseVersion: 3 }, authHeaders(b)),
-    ]);
-    // 同步适配器串行执行时第二个请求预检即见已删 → 404；真并发下落在条件 UPDATE → 409。两者都阻止二次删除
-    const statuses = [resA.status, resB.status].sort((x, y) => x - y);
-    expect(statuses[0]).toBe(200);
-    expect([404, 409]).toContain(statuses[1]);
-
-    const changes = db.query<{ changed_fields: string }>(
-      'SELECT changed_fields FROM calendar_event_changes',
-    );
-    expect(changes).toHaveLength(1);
-    expect(JSON.parse(changes[0]!.changed_fields)).toEqual(['deleted']);
+    expect(row?.deleted_at).not.toBeNull();
   });
 });
 
 describe('DELETE 权限 / 404 / 401', () => {
-  // #363 把编辑开放到全体成员，但删除保持组织者限定：软删不可逆，权限收窄一档
-  it('非创建者 → 403，主表未删、不写流水', async () => {
+  it('既不是发布者、也没有关系 → 404，主表未删、不写流水', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_b', name: '黄二' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
 
-    const res = await deleteEvent('evt_1', { baseVersion: 3 }, authHeaders(token));
-    expect(res.status).toBe(403);
+    const res = await deleteEvent('evt_1', authHeaders(token));
+    expect(res.status).toBe(404);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe('not_found');
 
     const row = db.first<{ deleted_at: number | null; version: number }>(
       'SELECT deleted_at, version FROM calendar_events WHERE id = ?',
@@ -244,7 +221,7 @@ describe('DELETE 权限 / 404 / 401', () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a' });
 
-    const res = await deleteEvent('evt_missing', { baseVersion: 3 }, authHeaders(token));
+    const res = await deleteEvent('evt_missing', authHeaders(token));
     expect(res.status).toBe(404);
   });
 
@@ -252,7 +229,7 @@ describe('DELETE 权限 / 404 / 401', () => {
     await mintSetup(env);
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
 
-    const res = await deleteEvent('evt_1', { baseVersion: 3 }, {});
+    const res = await deleteEvent('evt_1', {});
     expect(res.status).toBe(401);
   });
 });

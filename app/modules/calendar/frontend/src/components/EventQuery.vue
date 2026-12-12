@@ -1,23 +1,34 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
 import 'temporal-polyfill/global'
-import { CalendarDays, MoreHorizontal, Pencil, Plus, Search, X } from 'lucide-vue-next'
-import { onBeforeUnmount, onMounted, ref } from 'vue'
-import ConflictDialog from './ConflictDialog.vue'
+import {
+  CalendarDays,
+  Check,
+  Link2,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-vue-next'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import EventCalendar from './EventCalendar.vue'
 import EventEditorDialog from './EventEditorDialog.vue'
 import ICalSubscription from './ICalSubscription.vue'
-import type { CalendarEvent } from '../../../src/types'
+import InviteDialog from './InviteDialog.vue'
 import {
   ApiError,
   AuthExpiredError,
-  VersionConflictError,
+  deleteEvent,
   fetchEvent,
-  fetchEventOccurrences,
-  patchEvent,
+  listEvents,
+  respondEventInvite,
+  shareEvent,
+  type CalendarEvent,
+  type CalendarItem,
 } from '../lib/api'
-import { draftToPayload, type Draft } from '../lib/draft'
-import type { EventOccurrence } from '../lib/query-api'
 
 /** 页面时区：浏览器本地时区；识别不出来按 UTC，不写死某个城市。 */
 const QUERY_ZONE = (() => {
@@ -28,7 +39,10 @@ const QUERY_ZONE = (() => {
   }
 })()
 
-const events = ref<EventOccurrence[]>([])
+/** 一条日程在界面上的四种身份：我发的 / 待同意 / 已接受别人分享 / 划线。 */
+type ItemKind = 'owner' | 'pending' | 'accepted' | 'struck'
+
+const items = ref<CalendarItem[]>([])
 const status = ref<'loading' | 'ready' | 'failed' | 'expired'>('loading')
 const queryError = ref('查询日程失败，请重试。')
 const keyword = ref('')
@@ -41,12 +55,14 @@ const editor = ref<
   | { mode: 'edit'; event: CalendarEvent }
   | null
 >(null)
-/** 撞车：等服务端最新值 + 我那版草稿，由人在「同意对方的 / 保留我的」之间选。 */
-const conflict = ref<{ latest: CalendarEvent; actorName: string | null; draft: Draft } | null>(null)
+const inviteOpen = ref(false)
 
-const selected = ref<EventOccurrence | null>(null)
+const selected = ref<CalendarItem | null>(null)
 const detail = ref<CalendarEvent | null>(null)
-const detailStatus = ref<'loading' | 'ready' | 'failed' | 'expired'>('ready')
+const shareUrl = ref('')
+const shareInput = ref<HTMLInputElement | null>(null)
+const actionBusy = ref(false)
+const actionError = ref('')
 
 let requestId = 0
 let detailRequestId = 0
@@ -56,7 +72,7 @@ const timeFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: QUERY_ZONE, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
 })
 
-function formatTime(item: EventOccurrence): string {
+function formatTime(item: CalendarItem): string {
   if (item.event.allDay) {
     const dateOf = (ms: number) => Temporal.Instant.fromEpochMilliseconds(ms)
       .toZonedDateTimeISO(item.event.timezone).toPlainDate().toString()
@@ -67,14 +83,23 @@ function formatTime(item: EventOccurrence): string {
   return timeFormat.formatRange(item.occurrenceStartAt, item.occurrenceEndAt)
 }
 
+/** 划线优先，其次看是不是别人分享的、我接受了没有。 */
+function kindOf(item: CalendarItem): ItemKind {
+  if (item.struck) return 'struck'
+  if (item.relation === 'shared') return item.shareState === 'accepted' ? 'accepted' : 'pending'
+  return 'owner'
+}
+
+const selectedKind = ref<ItemKind>('owner')
+
 async function runQuery(): Promise<void> {
   if (!lastRange) return
   const id = ++requestId
   status.value = 'loading'
   try {
-    const result = await fetchEventOccurrences({ ...lastRange, keyword: keyword.value.trim() || undefined })
+    const result = await listEvents({ ...lastRange, keyword: keyword.value.trim() || undefined })
     if (id !== requestId) return
-    events.value = result.events
+    items.value = result.events
     status.value = 'ready'
   } catch (error) {
     if (id !== requestId) return
@@ -88,19 +113,20 @@ function onRange(range: { from: number; to: number }): void {
   void runQuery()
 }
 
-async function select(item: EventOccurrence): Promise<void> {
+async function select(item: CalendarItem): Promise<void> {
   const id = ++detailRequestId
   selected.value = item
-  detail.value = null
-  detailStatus.value = 'loading'
+  selectedKind.value = kindOf(item)
+  detail.value = item.event
+  shareUrl.value = ''
+  actionError.value = ''
+  // 列表里那份已经够显示；再取一次是为了拿到最新的改动，取不到（已删/已替换）就留在列表那份
   try {
-    const event = await fetchEvent(item.eventId)
+    const fresh = await fetchEvent(item.eventId)
     if (id !== detailRequestId) return
-    detail.value = event
-    detailStatus.value = 'ready'
-  } catch (error) {
-    if (id !== detailRequestId) return
-    detailStatus.value = error instanceof AuthExpiredError ? 'expired' : 'failed'
+    detail.value = fresh
+  } catch {
+    /* 401 由列表的登录过期提示统一处理，其它情况列表那份就是全部信息 */
   }
 }
 
@@ -120,51 +146,85 @@ function openEdit(): void {
   editor.value = { mode: 'edit', event: detail.value }
 }
 
+function openInvite(): void {
+  if (!selected.value) return
+  inviteOpen.value = true
+}
+
 async function onSaved(): Promise<void> {
   editor.value = null
   closeDetail()
   await runQuery()
 }
 
-async function onDeleted(): Promise<void> {
-  editor.value = null
-  closeDetail()
-  await runQuery()
+async function onInvited(): Promise<void> {
+  inviteOpen.value = false
 }
 
-/** 409：先把弹窗收掉，让人在对比面板上做决定。 */
-function onConflict(payload: { latest: CalendarEvent; actorName: string | null; draft: Draft }): void {
-  editor.value = null
-  conflict.value = payload
-}
-
-/** 同意对方的：丢掉我的草稿，界面直接用服务端最新值。 */
-async function acceptTheirs(): Promise<void> {
-  conflict.value = null
-  closeDetail()
-  await runQuery()
-}
-
-/** 保留我的：拿服务端最新版本号重提交同一份草稿。 */
-async function keepMine(): Promise<void> {
-  const pending = conflict.value
-  if (!pending) return
-  const payload = draftToPayload(pending.draft, pending.latest.timezone)
-  if (!payload) {
-    conflict.value = null
+function fail(error: unknown): void {
+  if (error instanceof AuthExpiredError) {
+    status.value = 'expired'
     return
   }
+  actionError.value = error instanceof ApiError && error.code === 'forbidden'
+    ? '没有权限改这条日程'
+    : '操作失败，请重试'
+}
+
+/** 待同意：接受或拒绝。接受后刷新列表（变成正常共享条目），拒绝后从日历消失。 */
+async function respond(state: 'accepted' | 'declined'): Promise<void> {
+  const item = selected.value
+  if (!item) return
+  actionBusy.value = true
+  actionError.value = ''
   try {
-    await patchEvent(pending.latest.id, { ...payload, baseVersion: pending.latest.version })
-    conflict.value = null
+    await respondEventInvite(item.eventId, state)
     closeDetail()
     await runQuery()
-  } catch (err) {
-    if (err instanceof VersionConflictError) {
-      conflict.value = { latest: err.event, actorName: err.actorName, draft: pending.draft }
-      return
+  } catch (error) {
+    fail(error)
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+/** 删除：自己发的 → 对方那边变划线；别人分享的 → 只摘掉自己这条。 */
+async function remove(): Promise<void> {
+  const item = selected.value
+  if (!item) return
+  actionBusy.value = true
+  actionError.value = ''
+  try {
+    await deleteEvent(item.eventId)
+    closeDetail()
+    await runQuery()
+  } catch (error) {
+    fail(error)
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+async function copyShare(): Promise<void> {
+  const item = selected.value
+  if (!item) return
+  actionBusy.value = true
+  actionError.value = ''
+  try {
+    const { url } = await shareEvent(item.eventId)
+    shareUrl.value = url
+    try {
+      await navigator.clipboard.writeText(url)
+    } catch {
+      // 自动复制失败就把链接亮出来让人手选
+      await nextTick()
+      shareInput.value?.focus()
+      shareInput.value?.select()
     }
-    conflict.value = null
+  } catch (error) {
+    fail(error)
+  } finally {
+    actionBusy.value = false
   }
 }
 
@@ -172,6 +232,12 @@ function closeDetail(): void {
   ++detailRequestId
   selected.value = null
   detail.value = null
+  shareUrl.value = ''
+  actionError.value = ''
+}
+
+function selectShareInput(): void {
+  shareInput.value?.select()
 }
 
 let keywordTimer: ReturnType<typeof setTimeout> | null = null
@@ -236,36 +302,75 @@ onBeforeUnmount(() => {
 
     <div class="canvas">
       <EventCalendar
-        :events="events"
+        :events="items"
         :timezone="QUERY_ZONE"
         @select="select"
         @range="onRange"
         @slot="openCreate"
       />
 
-      <aside v-if="selected" class="card" aria-label="日程详情">
+      <aside v-if="selected && detail" class="card" aria-label="日程详情">
         <button type="button" class="close" aria-label="关闭" @click="closeDetail">
           <X :size="16" aria-hidden="true" />
         </button>
-        <p v-if="detailStatus === 'loading'" class="card-note">正在加载…</p>
-        <p v-else-if="detailStatus === 'expired'" class="card-note err">登录已过期，请重新登录。</p>
-        <p v-else-if="detailStatus === 'failed'" class="card-note err">加载日程详情失败。</p>
-        <template v-else-if="detail">
-          <h2 class="card-title">{{ detail.title }}</h2>
-          <p class="card-line">
-            <CalendarDays :size="14" aria-hidden="true" />
-            <span>{{ selected ? formatTime(selected) : '' }}</span>
-          </p>
-          <p v-if="detail.location" class="card-line">{{ detail.location }}</p>
-          <p v-if="detail.description" class="card-body">{{ detail.description }}</p>
-          <p v-else class="card-note">没有描述</p>
-          <div class="card-actions">
+        <h2 class="card-title" :class="{ struck: selectedKind === 'struck' }">{{ detail.title }}</h2>
+        <p class="card-line">
+          <CalendarDays :size="14" aria-hidden="true" />
+          <span>{{ selected ? formatTime(selected) : '' }}</span>
+        </p>
+        <p v-if="detail.location" class="card-line">{{ detail.location }}</p>
+        <p v-if="detail.description" class="card-body">{{ detail.description }}</p>
+
+        <div v-if="shareUrl" class="share">
+          <input
+            ref="shareInput"
+            :value="shareUrl"
+            aria-label="分享链接"
+            readonly
+            autocomplete="off"
+            spellcheck="false"
+            @focus="selectShareInput"
+          />
+        </div>
+
+        <p v-if="actionError" class="card-note err" role="alert">{{ actionError }}</p>
+
+        <div class="card-actions">
+          <template v-if="selectedKind === 'owner'">
             <button type="button" class="card-button" @click="openEdit">
               <Pencil :size="14" aria-hidden="true" />
               编辑
             </button>
-          </div>
-        </template>
+            <button type="button" class="card-button" @click="openInvite">
+              <UserPlus :size="14" aria-hidden="true" />
+              邀请
+            </button>
+            <button type="button" class="card-button" :disabled="actionBusy" @click="copyShare">
+              <Link2 :size="14" aria-hidden="true" />
+              复制链接
+            </button>
+            <button type="button" class="card-button danger" :disabled="actionBusy" @click="remove">
+              <Trash2 :size="14" aria-hidden="true" />
+              删除
+            </button>
+          </template>
+          <template v-else-if="selectedKind === 'pending'">
+            <button type="button" class="card-button" :disabled="actionBusy" @click="respond('accepted')">
+              <Check :size="14" aria-hidden="true" />
+              接受
+            </button>
+            <button type="button" class="card-button danger" :disabled="actionBusy" @click="respond('declined')">
+              <X :size="14" aria-hidden="true" />
+              拒绝
+            </button>
+          </template>
+          <template v-else>
+            <button type="button" class="card-button danger" :disabled="actionBusy" @click="remove">
+              <Trash2 :size="14" aria-hidden="true" />
+              删除
+            </button>
+          </template>
+        </div>
       </aside>
     </div>
 
@@ -278,20 +383,15 @@ onBeforeUnmount(() => {
       :timezone="QUERY_ZONE"
       @close="editor = null"
       @saved="onSaved"
-      @deleted="onDeleted"
-      @conflict="onConflict"
       @auth-expired="status = 'expired'"
     />
 
-    <ConflictDialog
-      v-if="conflict"
-      :latest="conflict.latest"
-      :actor-name="conflict.actorName"
-      :draft="conflict.draft"
-      :timezone="conflict.latest.timezone"
-      @accept-theirs="acceptTheirs"
-      @keep-mine="keepMine"
-      @close="conflict = null"
+    <InviteDialog
+      v-if="inviteOpen && selected"
+      :event-id="selected.eventId"
+      @close="inviteOpen = false"
+      @invited="onInvited"
+      @auth-expired="status = 'expired'"
     />
   </div>
 </template>
@@ -471,6 +571,11 @@ onBeforeUnmount(() => {
   color: var(--unself-color-text);
 }
 
+.card-title.struck {
+  color: var(--unself-color-text-tertiary);
+  text-decoration: line-through;
+}
+
 .card-line {
   display: flex;
   align-items: center;
@@ -494,8 +599,24 @@ onBeforeUnmount(() => {
   color: var(--unself-color-text-tertiary);
 }
 
+.share { margin-block-start: var(--unself-space-3); }
+
+.share input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  font: inherit;
+  font-size: var(--unself-font-size-xs);
+  color: var(--unself-color-text-secondary);
+  background: var(--unself-color-bg);
+  border: 1px solid var(--unself-color-border);
+  border-radius: var(--unself-radius-md);
+  padding: var(--unself-space-1) var(--unself-space-2);
+  cursor: text;
+}
+
 .card-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--unself-space-2);
   margin-block-start: var(--unself-space-4);
 }
@@ -516,6 +637,7 @@ onBeforeUnmount(() => {
 }
 
 .card-button:hover { background: var(--unself-color-surface-hover); }
+.card-button:disabled { opacity: 0.6; cursor: default; }
 .card-button.danger { color: var(--unself-color-danger); }
 .card-button.danger:hover { background: var(--unself-color-danger-soft); }
 
@@ -527,6 +649,6 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .search, .icon-button { transition: none; }
+  .search, .icon-button, .new-button, .card-button { transition: none; }
 }
 </style>
