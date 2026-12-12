@@ -213,6 +213,12 @@ flowchart LR
 - **健康检查与生命周期**：`GET /api/health`；`GET /life/export`、`POST /life/purge`——模块生命周期端点（备份导出与模块侧清除）。卸载由平台删专属资源（见 [architecture.md](architecture.md)），不经这些端点。
 - **反连宿主**：`@unself/sdk/host`，env `UNSELF_CORE_URL` + `UNSELF_MODULE_KEY`，可选 `UNSELF_MODULE_ADDR`；不读 `.env` 文件，加载归调用方。
 - **env 与执行上下文是注入的**：模块写 `(request, env, ctx)`，CF 由平台注入，自部署由 host 注入（`moduleEnv.durableObjects` / `moduleEnv.alarms`，见 `@unself/sdk/host` 的类型定义）。
+- **入口**：`@unself/sdk/host` 只给反连宿主（`startDialHome`、`serveSdkAssetsFrom`、隧道帧类型）与 DO 替身（`createDurableObjectRuntime`、`createMemoryAlarmStore` 及其类型）。数据库面拆成三个子路径：
+  - `@unself/sdk/host/sqlite`：`createSqliteD1` 与 `SqliteD1*` 类型
+  - `@unself/sdk/host/pg`：`createPostgresD1` 与 `Pg*` / `PostgresD1*` 类型
+  - `@unself/sdk/host/migrations`：`applyModuleMigrations` / `readModuleMigrations` 与 `ModuleMigration*` 类型
+
+  分开是因为 `pg` 是 CJS，打进 bundle 就炸：不碰数据库的模块只 import `@unself/sdk/host`，不会被牵连。用了 PG 的模块自己把 `pg` 标 external，并在 `dependencies` 里声明。
 - **实例 id**：注册时定死，落注册表，`/m/<id>/`、隧道分片、`aud`、存储记账、审计全用它。模块不得硬编码自己的 id：反连由握手响应 `{ id }` 下发（host 负责交给模块），CF 部署态不需要知道。
 - **入站路径**：直连和反连对模块不可见——模块只实现普通 HTTP 处理（见第 4.1 节）。
 

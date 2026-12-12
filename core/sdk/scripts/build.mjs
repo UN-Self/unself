@@ -2,9 +2,13 @@
 /**
  * `@unself/sdk` 可发布产物构建（issue #283）。
  *
- * 一次构建产出四类文件（全部随包发布，`files: ["dist"]`）：
+ * 一次构建产出这些文件（全部随包发布，`files: ["dist"]`）：
  *   dist/index.js          —— 包入口（ESM，`@unself/contracts` 与 zod 已内联，`jose` 保持 external）
  *   dist/index.d.ts (+链)  —— 类型声明（自包含，不引用 `@unself/contracts`，见 contract-types.ts）
+ *   dist/host.js           —— node 宿主入口（`@unself/sdk/host`，只 external `ws`）
+ *   dist/sqlite-d1.js      —— sqlite D1 适配器（`@unself/sdk/host/sqlite`，无外部依赖）
+ *   dist/pg-d1.js          —— PG D1 适配器（`@unself/sdk/host/pg`，external `pg`）
+ *   dist/d1-migrations.js  —— 迁移记账（`@unself/sdk/host/migrations`，无外部依赖）
  *   dist/module-sdk.esm.js —— 浏览器侧 ESM 资产（平台注入；自包含，含 jose）
  *   dist/module-sdk.js     —— 浏览器侧 IIFE 资产（历史兼容，全局名 __unselfSDK）
  *
@@ -61,20 +65,34 @@ async function main() {
     external: ['jose'],
   });
 
-  // 1.5 node 宿主运行时（#110 @unself/sdk/host）：独立入口，**不进**包入口/浏览器 bundle
-  // （node:http 内建只在 platform=node 下外部化）。与 index.js 同为发布产物。
+  // 1.5 node 宿主运行时（#110）：四个独立入口，**都不进**包入口/浏览器 bundle
+  // （node:http / node:sqlite 内建只在 platform=node 下外部化）。四份同为发布产物，
+  // 对应 `@unself/sdk/host` 与它的三个数据库子路径（host/sqlite、host/pg、host/migrations）。
+  //
+  // 为什么必须拆成四个（不能当一个 host 打包）：
+  // - `pg` 是 CJS 包（自带可选原生 pg-native 分支），esbuild 无法对它做树摇：只要某个入口
+  //   的依赖图碰到它，整包就被塞进产物。数据库三件套都挂在 host 上时，不用库的模块
+  //   （hello、docs）引 `@unself/sdk/host` 也会被拖上一份 pg——体积白涨，还得声明依赖。
+  // - 拆开后自己的依赖自己带：host 只要 `ws`，sqlite 与迁移是纯 node 内建（无外部依赖），
+  //   pg 入口只给真用 PG 的模块。
   // `ws` 保持 external（#382 模块侧 DO 替身的 upgrade 桥接）：它是真运行期依赖，
   // 内联会把它的可选原生依赖（bufferutil / utf-8-validate）拖进产物。
-  // `pg` 同理 external（#422 PG→D1 适配器）：CJS 包 + 可选的原生 pg-native 分支，内联即坏。
-  await build({
-    ...common,
-    entryPoints: ['src/host.ts'],
-    outfile: join(STAGING, 'host.js'),
-    format: 'esm',
-    platform: 'node',
-    target: 'es2022',
-    external: ['ws', 'pg'],
-  });
+  for (const [entry, outfile, external] of [
+    ['src/host.ts', 'host.js', ['ws']],
+    ['src/sqlite-d1.ts', 'sqlite-d1.js', []],
+    ['src/pg-d1.ts', 'pg-d1.js', ['pg']],
+    ['src/d1-migrations.ts', 'd1-migrations.js', []],
+  ]) {
+    await build({
+      ...common,
+      entryPoints: [entry],
+      outfile: join(STAGING, outfile),
+      format: 'esm',
+      platform: 'node',
+      target: 'es2022',
+      external,
+    });
+  }
 
   // 2. 浏览器侧资产：完全自包含（含 jose）——平台注入时不依赖 npm 运行期。
   await build({

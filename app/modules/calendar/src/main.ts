@@ -22,12 +22,9 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  applyModuleMigrations,
-  createSqliteD1,
-  readModuleMigrations,
-  startDialHome,
-} from '@unself/sdk/host';
+import { startDialHome } from '@unself/sdk/host';
+import { createSqliteD1 } from '@unself/sdk/host/sqlite';
+import { applyModuleMigrations, readModuleMigrations } from '@unself/sdk/host/migrations';
 
 import app from './index.js';
 import type { Bindings } from './auth.js';

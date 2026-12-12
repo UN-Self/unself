@@ -1,6 +1,6 @@
 {
   "name": "@unself/sdk",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "unself 模块 SDK：模块页/模块 worker 与 core 的握手、token 验签、存储代理与主题契约客户端",
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -20,6 +20,18 @@
     "./host": {
       "types": "./dist/host.d.ts",
       "import": "./dist/host.js"
+    },
+    "./host/sqlite": {
+      "types": "./dist/sqlite-d1.d.ts",
+      "import": "./dist/sqlite-d1.js"
+    },
+    "./host/pg": {
+      "types": "./dist/pg-d1.d.ts",
+      "import": "./dist/pg-d1.js"
+    },
+    "./host/migrations": {
+      "types": "./dist/d1-migrations.d.ts",
+      "import": "./dist/d1-migrations.js"
     }
   },
   "main": "./dist/index.js",
