@@ -10,26 +10,11 @@
  * 这样「联调时才发现语义不对」的坑，在这里就撞掉。
  */
 import { DocsApiError, type DocsApi } from './docs-api'
-import type { Doc, DocDraft, DocRole, SaveRequest, SaveResult } from './docs-types'
+import type { CommentsApi, DocComment } from './docs-comments-api'
+import type { CreateDocRequest, Doc, DocDraft, DocRole, SaveRequest, SaveResult } from './docs-types'
 
-/** 评论行：deletedAt 非空即软删占位（表契约 docs_document_comments.deleted_at）。 */
-export interface DocComment {
-  id: string
-  docId: string
-  authorId: string
-  authorName: string
-  body: string
-  createdAt: string
-  deletedAt?: string | null
-}
-
-export interface CommentsApi {
-  /** 时间线按 created_at 升序；软删行带 deletedAt 返回（占位防跳变，见评论契约提案）。 */
-  listComments(docId: string): Promise<DocComment[]>
-  addComment(docId: string, body: string): Promise<DocComment>
-  /** 软删：打 deleted_at 标记，行不消失。 */
-  deleteComment(docId: string, commentId: string): Promise<void>
-}
+// 类型定义在 docs-comments-api.ts（HTTP 边界）；这里 re-export 保持既有 import 路径不破
+export type { CommentsApi, DocComment } from './docs-comments-api'
 
 /** mock 额外暴露的「夹具开关」，只在原型/测试里用，不属于 DocsApi。 */
 export interface MockDocsApi extends DocsApi {
@@ -101,6 +86,22 @@ export function createMockDocsApi(seed: Doc = SEED): MockDocsApi {
         updatedAt: nowIso(),
       }
       return { ok: true, doc: { ...doc } }
+    },
+
+    /** D19 幂等新建：同 id 返回现有行（200 语义）；新 id 建 version=1 的行（201 语义）。 */
+    async createDoc(request: CreateDocRequest): Promise<Doc> {
+      if (request.id === doc.id) return { ...doc }
+      doc = {
+        id: request.id,
+        title: request.title,
+        content: request.content,
+        ownerId: doc.ownerId,
+        version: 1,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+        role: 'owner',
+      }
+      return { ...doc }
     },
 
     remoteSave(patch: Partial<DocDraft>): Doc {

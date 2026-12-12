@@ -9,17 +9,19 @@ import UButton from '@unself/ui/button'
 import type { CommentsApi, DocComment } from '../lib/docs-api-mock'
 
 /**
- * D10 评论面板（加分项，主线验收通过后再上）。
+ * D10/D18 评论侧栏。
  *
- * 现状说明：评论的 REST 端点还没进 D5 的契约表（后端只建了 docs_document_comments 表），
- * 所以这里**只用注入的 CommentsApi**，路径与形状都留在 lib 里一处可改。
- * 表结构已经确定：id / doc_id / author_id / body / created_at / deleted_at（软删）。
+ * 契约真值：issue #448（原文同步 `docs/modules.md`）——评论端点已进 REST 路由表，
+ * viewer 也能发评论；删除权在「评论作者 或 文档 owner」（API 侧裁决，这里只做界面映射）。
+ * 表结构：id / doc_id / author_id / body / created_at / deleted_at（软删）。
  */
 const props = defineProps<{
   docId: string
   api: CommentsApi
-  /** 当前用户 id：删除按钮只在自己的评论上出现（API 侧仍有裁决，这只是界面映射）。 */
+  /** 当前用户 id：自己的评论可删。 */
   meId: string
+  /** 当前用户是文档 owner：任何评论都可删（官网口径：作者或 owner）。 */
+  canDeleteAll?: boolean
   /** 从编辑器带过来的「引用所选」文本；null/空表示没有引用。 */
   quote?: string | null
 }>()
@@ -49,7 +51,7 @@ async function load(id: string): Promise<void> {
   try {
     comments.value = await props.api.listComments(id)
   } catch {
-    error.value = '评论加载失败，接口可能还没上线（D5）。'
+    error.value = '评论加载失败，请稍后重试。'
   } finally {
     loading.value = false
   }
@@ -61,8 +63,10 @@ watch(
   (next) => void load(next),
 )
 
+/** 删除权：自己的评论，或（文档 owner 时的）任何评论。软删行不再显示删除。 */
 function canDelete(comment: DocComment): boolean {
-  return comment.authorId === props.meId && comment.deletedAt == null
+  if (comment.deletedAt != null) return false
+  return comment.authorId === props.meId || props.canDeleteAll === true
 }
 
 async function submit(): Promise<void> {

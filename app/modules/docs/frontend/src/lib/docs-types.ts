@@ -38,6 +38,26 @@ export interface SaveRequest {
   baseVersion: number
 }
 
+/**
+ * POST /api/docs 的请求体（D19 新建幂等，issue #448 契约）。
+ *
+ * `id` 是客户端生成的稳定 id（crypto.randomUUID）：同 id 同 owner → 200 返回现有文档，
+ * 同 id 不同 owner → 409。这样「请求发出去了但响应丢了」的重试不会建出两条记录。
+ */
+export interface CreateDocRequest {
+  id: string
+  title: string
+  content: string
+}
+
+/** 本地草稿版本号：未入库的文档一律 version=0（服务端行从 1 起）。 */
+export const DRAFT_VERSION = 0
+
+/** 是否本地草稿（新建后尚未首次保存）。 */
+export function isDraftDoc(doc: Pick<Doc, 'version'>): boolean {
+  return doc.version === DRAFT_VERSION
+}
+
 /** 保存结果：200 与 409 是两种正常返回，不是异常。 */
 export type SaveResult =
   | { ok: true; doc: Doc }

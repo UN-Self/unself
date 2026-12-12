@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DocsApiError, createHttpDocsApi } from '../src/lib/docs-api'
+import { createHttpCommentsApi } from '../src/lib/docs-comments-api'
 import type { Doc } from '../src/lib/docs-types'
 
 const DOC: Doc = {
@@ -169,5 +170,105 @@ describe('PUT /api/docs/:id（保存）', () => {
     }))
     const api = createHttpDocsApi({ getToken: () => 'tok_1' })
     await expect(api.saveDoc(REQUEST)).rejects.toMatchObject({ code: 'unknown', status: 502 })
+  })
+})
+
+describe('POST /api/docs（D19 幂等新建）', () => {
+  const CREATE = { id: 'client-uuid-1', title: '未命名文档', content: '' }
+
+  it('POST 路径 + 请求体带稳定客户端 id', async () => {
+    stubFetch(() => json(201, { ...DOC, id: 'client-uuid-1', version: 1 }))
+    const api = createHttpDocsApi({ getToken: () => 'tok_1' })
+    await api.createDoc(CREATE)
+
+    const init = calls[0]!.init!
+    expect(calls[0]!.url).toBe('./api/docs')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body as string)).toEqual({
+      id: 'client-uuid-1',
+      title: '未命名文档',
+      content: '',
+    })
+  })
+
+  it('201 首次创建 → 返回文档行', async () => {
+    const created = { ...DOC, id: 'client-uuid-1', version: 1 }
+    stubFetch(() => json(201, created))
+    const api = createHttpDocsApi({ getToken: () => 'tok_1' })
+    expect(await api.createDoc(CREATE)).toEqual(created)
+  })
+
+  it('200 幂等命中 → 正常返回现有行，不抛', async () => {
+    const existing = { ...DOC, id: 'client-uuid-1', version: 5 }
+    stubFetch(() => json(200, existing))
+    const api = createHttpDocsApi({ getToken: () => 'tok_1' })
+    expect(await api.createDoc(CREATE)).toEqual(existing)
+  })
+
+  it('409 同 id 不同 owner → version_conflict', async () => {
+    stubFetch(() => json(409, { error: 'version_conflict' }))
+    const api = createHttpDocsApi({ getToken: () => 'tok_1' })
+    await expect(api.createDoc(CREATE)).rejects.toMatchObject({
+      code: 'version_conflict',
+      status: 409,
+    })
+  })
+})
+
+describe('评论端点（D18 官方契约）', () => {
+  const COMMENT = {
+    id: 'c_1',
+    docId: 'doc_1',
+    authorId: 'u_2',
+    authorName: '某人',
+    body: '评论正文',
+    createdAt: '2026-12-11T10:00:00.000Z',
+    deletedAt: null,
+  }
+
+  it('列表：GET /api/docs/:id/comments，解析 items', async () => {
+    stubFetch(() => json(200, { items: [COMMENT] }))
+    const api = createHttpCommentsApi({ getToken: () => 'tok_1' })
+    const list = await api.listComments('doc_1')
+
+    expect(calls[0]!.url).toBe('./api/docs/doc_1/comments')
+    expect(list).toHaveLength(1)
+    expect(list[0]!.authorId).toBe('u_2')
+  })
+
+  it('发表：POST 同一路径，体是 { body }', async () => {
+    stubFetch(() => json(201, COMMENT))
+    const api = createHttpCommentsApi({ getToken: () => 'tok_1' })
+    await api.addComment('doc_1', '评论正文')
+
+    const init = calls[0]!.init!
+    expect(calls[0]!.url).toBe('./api/docs/doc_1/comments')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body as string)).toEqual({ body: '评论正文' })
+  })
+
+  it('删除：DELETE /api/docs/:id/comments/:cid', async () => {
+    stubFetch(() => json(204, {}))
+    const api = createHttpCommentsApi({ getToken: () => 'tok_1' })
+    await api.deleteComment('doc_1', 'c/1')
+
+    expect(calls[0]!.url).toBe('./api/docs/doc_1/comments/c%2F1')
+    expect(calls[0]!.init!.method).toBe('DELETE')
+  })
+
+  it('软删行带 deletedAt 原样返回（占位由界面渲染）', async () => {
+    stubFetch(() => json(200, { items: [{ ...COMMENT, deletedAt: '2026-12-11T11:00:00.000Z' }] }))
+    const api = createHttpCommentsApi({ getToken: () => 'tok_1' })
+    const list = await api.listComments('doc_1')
+    expect(list[0]!.deletedAt).toBe('2026-12-11T11:00:00.000Z')
+  })
+
+  it('403 删别人的评论（非作者非 owner）→ forbidden', async () => {
+    stubFetch(() => json(403, { error: 'forbidden' }))
+    const api = createHttpCommentsApi({ getToken: () => 'tok_1' })
+    await expect(api.deleteComment('doc_1', 'c_1')).rejects.toMatchObject({
+      code: 'forbidden',
+      status: 403,
+    })
   })
 })
