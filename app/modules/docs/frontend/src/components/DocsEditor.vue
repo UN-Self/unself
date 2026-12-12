@@ -220,6 +220,18 @@ function highlightSelection(update: ViewUpdate): void {
   update.view.dispatch({ effects: setSelectionHighlight.of(decoration) })
 }
 
+/** 预览态选区（D18）：渲染后的文字同样可选中评论。点按钮的 mousedown 会清掉原生选区，
+ * 所以在 mouseup 先存进 selectedText 缓存，quoteSelection 用缓存值兜底。 */
+function capturePreviewSelection(): void {
+  const selection = globalThis.getSelection?.()
+  selectedText.value = (selection?.toString() ?? '').trim()
+}
+
+// 编辑 ⇄ 预览切换时换一个选区世界，旧缓存作废，避免把 A 模式的选区评到 B 模式
+watch(showingPreview, () => {
+  selectedText.value = ''
+})
+
 /** 当前选区的文本（实时读，不依赖缓存值）。 */
 function currentSelection(): string {
   const range = view?.state.selection.main
@@ -234,7 +246,12 @@ function quoteSelection(): void {
 }
 
 /** 供壳层调用：窄屏从抽屉入口进评论时，把当前选区带成引用（D18 移动端）。 */
-defineExpose({ takeSelection: currentSelection })
+/** 壳层返回确认用（D20）：保存中或仍有未保存改动才算「会丢东西」。 */
+function hasUnsaved(): boolean {
+  return editor.saving.value || editor.dirty.value
+}
+
+defineExpose({ takeSelection: currentSelection, hasUnsaved })
 </script>
 
 <template>
@@ -317,7 +334,13 @@ defineExpose({ takeSelection: currentSelection })
       <div ref="host" v-show="!showingPreview" class="cm-host" data-test="cm-host"></div>
       <!-- 安全：唯一来源 renderMarkdown（markdown-it html:false + DOMPurify 白名单） -->
       <!-- eslint-disable-next-line vue/no-v-html -->
-      <article v-if="showingPreview" class="preview" data-test="preview" v-html="html"></article>
+      <article
+        v-if="showingPreview"
+        class="preview"
+        data-test="preview"
+        @mouseup="capturePreviewSelection"
+        v-html="html"
+      ></article>
     </div>
 
     <ConflictDialog
