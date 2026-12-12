@@ -84,6 +84,17 @@ async function writeCount(store: ModuleStorage, value: number): Promise<void> {
 
 const app = new Hono<{ Bindings: Bindings; Variables: { claims: ModuleTokenClaims } }>();
 
+/** 模块图标（#443）：模块自包含——壳按 /m/hello/favicon.svg 取，即本 worker 根下的 /favicon.svg。
+ *  字形 = Lucide inbox（lucide-static v0.544.0，ISC）。stroke 写死颜色：单独打开时也是深色字形。 */
+const FAVICON_SVG = `<!-- @license lucide-static v0.544.0 - ISC -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#111827" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+  <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+</svg>
+`;
+
+app.get('/favicon.svg', (c) => c.body(FAVICON_SVG, 200, { 'content-type': 'image/svg+xml' }));
+
 /** 模块页：身份行（claims 姓名/邮箱）+ 计数 + [+1] 并排；样式只取 tokens。
  *  页面内 fetch/import 全部用相对路径（不帶前导 /）：同一路径制下模块同时挂载在
  *  /m/<id>/（部署）与开发期根路径，根相对路径只在后者成立——相对路径两处皆可（#14）。 */
@@ -94,6 +105,7 @@ app.get('/', (c) => {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>hello</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <style>
     /* 令牌唯一来源 = 壳注入 style#unself-tokens（§6.5.5 通道 A：同源 iframe 直注）
      * 与 SDK 通道 B（ready 握手 postMessage 下发 tokens）——页面只引用 --unself- 前缀

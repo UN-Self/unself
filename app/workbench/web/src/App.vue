@@ -11,7 +11,7 @@ import { resolveLanding } from './lib/landing'
 import { buildNav, isHostView, type NavItem } from './lib/nav'
 import { fetchEnabledModules, type ApiError, type RegistryModule } from './lib/registry-api'
 import { fetchMe, logout, type SessionUser } from './lib/session-api'
-import { moduleInitial, resolveModuleIcon } from './lib/module-icon'
+import { moduleIconUrl, moduleInitial } from './lib/module-icon'
 import { useLayerFocus } from './lib/use-layer-focus'
 
 /**
@@ -137,9 +137,19 @@ async function onLogout() {
   window.location.assign('/login')
 }
 
-function navIcon(item: NavItem) {
-  if (item.id === 'workspace') return LayoutDashboard
-  return resolveModuleIcon(item.icon)
+/**
+ * 模块图标（#443）：模块自带 /m/<id>/favicon.svg，壳只拼地址不做映射；
+ * 加载失败（404/坏图）记进失败集合，该模块改渲染首字，不留空白位。
+ * 「工作台」不是模块，没有自己的图标，仍用壳内的 LayoutDashboard。
+ */
+const iconsFailed = ref<Set<string>>(new Set())
+
+function showModuleIcon(item: NavItem): boolean {
+  return item.id !== 'workspace' && !iconsFailed.value.has(item.id)
+}
+
+function onModuleIconError(item: NavItem) {
+  iconsFailed.value.add(item.id)
 }
 
 function navInitial(item: NavItem) {
@@ -174,11 +184,14 @@ function onTabClick(item: NavItem) {
           :class="{ 'shell-nav-item-active': selectedId === item.id }"
           @click="onModuleNavClick(item.id)"
         >
-          <component
-            :is="navIcon(item)"
-            v-if="navIcon(item)"
-            :size="16"
+          <LayoutDashboard v-if="item.id === 'workspace'" :size="16" aria-hidden="true" />
+          <img
+            v-else-if="showModuleIcon(item)"
+            class="shell-nav-icon"
+            :src="moduleIconUrl(item.id)"
+            alt=""
             aria-hidden="true"
+            @error="onModuleIconError(item)"
           />
           <span v-else class="shell-nav-initial" aria-hidden="true">{{ navInitial(item) }}</span>
           <span class="shell-nav-label">{{ item.label }}</span>
@@ -273,7 +286,14 @@ function onTabClick(item: NavItem) {
         @click="onTabClick(item)"
       >
         <User v-if="item.id === ME_TAB.id" :size="20" aria-hidden="true" />
-        <component :is="navIcon(item)" v-else-if="navIcon(item)" :size="20" aria-hidden="true" />
+        <img
+          v-else-if="showModuleIcon(item)"
+          class="shell-tab-icon"
+          :src="moduleIconUrl(item.id)"
+          alt=""
+          aria-hidden="true"
+          @error="onModuleIconError(item)"
+        />
         <span v-else class="shell-tab-initial" aria-hidden="true">{{ navInitial(item) }}</span>
         <span class="shell-tab-label">{{ item.label }}</span>
       </button>
@@ -413,6 +433,11 @@ function onTabClick(item: NavItem) {
   background: var(--unself-color-surface-active);
   color: var(--unself-color-text);
   font-weight: 500;
+}
+.shell-nav-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
 }
 .shell-nav-initial,
 .shell-user-avatar,
@@ -628,6 +653,10 @@ function onTabClick(item: NavItem) {
   .shell-tab-initial {
     width: 18px;
     height: 18px;
+  }
+  .shell-tab-icon {
+    width: 20px;
+    height: 20px;
   }
 }
 

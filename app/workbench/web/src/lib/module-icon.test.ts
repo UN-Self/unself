@@ -1,23 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest'
-import { Inbox, Video } from 'lucide-vue-next'
 
-import { moduleInitial, resolveModuleIcon } from './module-icon'
+import { moduleIconUrl, moduleInitial } from './module-icon'
 
-describe('模块图标解析（#12 白名单映射）', () => {
-  it('白名单内映射到 Lucide 组件', () => {
-    expect(resolveModuleIcon('inbox')).toBe(Inbox)
-    expect(resolveModuleIcon('meet')).toBe(Video)
+describe('模块图标地址（#443 模块自带 favicon.svg）', () => {
+  it('同源 /m/<id>/favicon.svg', () => {
+    expect(moduleIconUrl('hello')).toBe('/m/hello/favicon.svg')
+    expect(moduleIconUrl('calendar')).toBe('/m/calendar/favicon.svg')
   })
 
-  it('未知图标名回退 null（渲染层回退模块名首字）', () => {
-    expect(resolveModuleIcon('nonexistent-icon')).toBeNull()
-  })
-
-  it('缺省 icon 回退 null', () => {
-    expect(resolveModuleIcon(undefined)).toBeNull()
-    expect(resolveModuleIcon(null)).toBeNull()
-    expect(resolveModuleIcon('')).toBeNull()
+  it('id 走 encodeURIComponent 再拼路径', () => {
+    expect(moduleIconUrl('a b/c')).toBe('/m/a%20b%2Fc/favicon.svg')
   })
 })
 
