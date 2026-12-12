@@ -25,6 +25,10 @@ import {
   type WizardState,
 } from '../src/web/state';
 import { addModuleToConfigText, readModulesArray } from '../src/lib/config-edit';
+import { repoModuleVersion } from './helpers/repo-root';
+
+/** 官方模块 hello 的安装串（版本读模块自己，不写死——补位 bump 不会把断言染红）。 */
+const HELLO_SOURCE = `npm:@unself/hello@${repoModuleVersion('hello')}`;
 
 const HINT: WizardEnvHint = { hasEnvToken: false, oauthUsable: true, needsTotalTls: false, ci: false };
 const TOKEN = `1${'a'.repeat(39)}`; // 老格式：40 位字母数字，首字符是数字（#269 不再拦）
@@ -210,7 +214,7 @@ describe('#269 ③ 来源入口（向导）', () => {
       for (let i = 0; i < 50 && captures.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
       expect(captures).toHaveLength(1);
       expect(captures[0]!.modules).toEqual([
-        { id: 'hello', source: 'npm:@unself/hello@0.2.0' },
+        { id: 'hello', source: HELLO_SOURCE },
         { id: 'todo', source: PREVIEW.source },
       ]);
       expect(captures[0]!.yes).toBe(true);
@@ -334,10 +338,10 @@ describe('#269 状态机纯函数', () => {
     const added = addModule(s, { ...PREVIEW }).state;
     // #77：一律对象条目（官方模块写 npm 串，来源模块写原串）
     expect(deployModules(added)).toEqual([
-      { id: 'hello', source: 'npm:@unself/hello@0.2.0' },
+      { id: 'hello', source: HELLO_SOURCE },
       { id: 'todo', source: PREVIEW.source },
     ]);
-    expect(deployModules({ ...added, modules: ['hello'] })).toEqual([{ id: 'hello', source: 'npm:@unself/hello@0.2.0' }]);
+    expect(deployModules({ ...added, modules: ['hello'] })).toEqual([{ id: 'hello', source: HELLO_SOURCE }]);
   });
 });
 
