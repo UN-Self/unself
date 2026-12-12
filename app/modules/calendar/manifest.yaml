@@ -9,7 +9,7 @@ route: /m/calendar
 runtimes:
   - worker
   - node
-version: 0.3.1
+version: 0.4.0
 description: 团队日历（日程查询、重复展开与 iCal 订阅）
 # 直连专属 D1，不走 Core API 的 storage 代理，因此不声明 permissions
 # storage 字段已删（PR #421）：数据落点由 core 按部署环境提供（docs/modules.md §4.2），不是安装选项。
