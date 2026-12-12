@@ -29,6 +29,33 @@ import { createModuleSDK, resolveShellOrigin } from './sdk/module-sdk.esm.js';
 import { createCoreApiStorage, verifyModuleToken } from '@unself/sdk';
 ```
 
+## node 宿主入口（`@unself/sdk/host` 与三个数据库子路径）
+
+自部署形态的模块入口从这四个子路径取东西。**四个入口分开打包**，各自只带自己的运行期依赖：
+
+| 入口 | 内容 | external | 产物 |
+|---|---|---|---|
+| `@unself/sdk/host` | `startDialHome`、`serveSdkAssetsFrom`、隧道帧类型，以及 `createDurableObjectRuntime`、`createMemoryAlarmStore` 与 DO 替身类型 | `ws` | `dist/host.js` |
+| `@unself/sdk/host/sqlite` | `createSqliteD1` + `SqliteD1*` 类型 | 无 | `dist/sqlite-d1.js` |
+| `@unself/sdk/host/pg` | `createPostgresD1` + `Pg*` / `PostgresD1*` 类型 | `pg` | `dist/pg-d1.js` |
+| `@unself/sdk/host/migrations` | `applyModuleMigrations`、`readModuleMigrations` + `ModuleMigration*` 类型 | 无 | `dist/d1-migrations.js` |
+
+**不用数据库的模块只 import `@unself/sdk/host`**（hello、docs 这类）：
+
+```ts
+import { startDialHome } from '@unself/sdk/host';
+```
+
+为什么要分开：`pg` 是 CJS 包，esbuild 对它树摇不掉——数据库适配器都挂在 `host` 上时，不碰库的模块也会被拖上一份 `pg`。看到 DSN 才用库的模块按需取：
+
+```ts
+import { createPostgresD1 } from '@unself/sdk/host/pg';
+import { createSqliteD1 } from '@unself/sdk/host/sqlite';
+import { applyModuleMigrations } from '@unself/sdk/host/migrations';
+```
+
+旧版 `@unself/sdk/host` 上的数据库再导出已删除（没有兼容层，0.5 → 0.6 属破坏性变更）。
+
 ## verifyModuleToken（模块后端验签，§5.2 B 方案）
 
 ```ts

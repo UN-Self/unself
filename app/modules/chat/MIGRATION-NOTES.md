@@ -157,7 +157,7 @@ shared 是**零隔离**的共享 modules 库。`chat_` 前缀与「禁跨模块�
 
 ## #422 平台库双跑（unself 集成层）
 
-自托管形态的数据落点随 core 走（docs/modules.md §4.2）：core 是 PG 后端时，模块在 core 开的**专属 schema + 专属角色**里跑；core 是 sqlite 后端或没配 core 时，模块落自带 sqlite 文件。**业务代码两边同一份**——模块只写 D1，`env.DB` 由 `@unself/sdk` 的两个适配器换绑（`createSqliteD1` / `createPostgresD1`）。
+自托管形态的数据落点随 core 走（docs/modules.md §4.2）：core 是 PG 后端时，模块在 core 开的**专属 schema + 专属角色**里跑；core 是 sqlite 后端或没配 core 时，模块落自带 sqlite 文件。**业务代码两边同一份**——模块只写 D1，`env.DB` 由两个适配器换绑：`@unself/sdk/host/sqlite` 的 `createSqliteD1`、`@unself/sdk/host/pg` 的 `createPostgresD1`。
 
 ### 新增文件（均为 unself 集成层）
 

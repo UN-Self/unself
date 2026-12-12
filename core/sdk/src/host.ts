@@ -15,9 +15,11 @@
  * - MODULE_ID      实例 id（锁 aud / 分存储子域）
  * - CORE_JWKS_JSON  验签公钥 JWKS（DO 与 handler 共享同一份 env：模块 DO 内的验签面
  *                  （如 chat 的 core-auth）也读它，不写进 moduleEnv 就会在 DO 侧 503）
- * - MODULE_DB_DSN  专属库连接串：非空 = 自托管 PG 专属 schema（`createPostgresD1`），
- *                  缺失 = sqlite 落点（`createSqliteD1` / 自带库）。二选一靠
- *                  `handle.provisioned()` 等一次（见 DialHomeHandle）。
+ * - MODULE_DB_DSN  专属库连接串：非空 = 自托管 PG 专属 schema（`@unself/sdk/host/pg` 的
+ *                  `createPostgresD1`），缺失 = sqlite 落点（`@unself/sdk/host/sqlite` 的
+ *                  `createSqliteD1` / 自带库）。二选一靠 `handle.provisioned()` 等一次（见
+ *                  DialHomeHandle）。数据库适配器**不在本入口**：本文件只留反连宿主与 DO 替身，
+ *                  不用库的模块不会因本入口把 `pg` 拖进产物。
  *
  * 契约纪律：本模块**只认进程 env，不读任何 .env 文件**——文件加载是调用方（`tsx
  * --env-file`、docker env_file、systemd EnvironmentFile）的事，kit 保持干净边界。
@@ -54,40 +56,10 @@ import {
 
 // DO 替身的公开面（模块作者在 node 入口声明 durableObjects 时需要这些类型；
 // `createDurableObjectRuntime` 供不走 dial-home 的宿主直接复用）。
+// 数据库适配器不在本入口（#382 sqlite / #422 PG / 迁移记账）：它们各有独立子路径
+// （`@unself/sdk/host/sqlite`、`/host/pg`、`/host/migrations`）。`pg` 是 CJS 包、树摇不掉，
+// 留在本入口就会把不用数据库的模块（hello、docs）也拖上一份。
 export { createDurableObjectRuntime, createMemoryAlarmStore } from './do-runtime.js';
-// 模块存储绑定：sqlite（#382）与 PostgreSQL（#422）两个落点，同一个 D1 形状。
-// 迁移执行面（按文件名记账）两种方言共用一份：db 自带 dialect 标记，模块不区分。
-export { createSqliteD1 } from './sqlite-d1.js';
-export { createPostgresD1 } from './pg-d1.js';
-export { applyModuleMigrations, readModuleMigrations } from './d1-migrations.js';
-export type {
-  SqliteD1,
-  SqliteD1Database,
-  SqliteD1Meta,
-  SqliteD1Options,
-  SqliteD1PreparedStatement,
-  SqliteD1Result,
-  SqliteD1RunResult,
-} from './sqlite-d1.js';
-export type {
-  PgClientLike,
-  PgPoolLike,
-  PgQueryableLike,
-  PgQueryResultLike,
-  PostgresD1,
-  PostgresD1Database,
-  PostgresD1Meta,
-  PostgresD1Options,
-  PostgresD1PreparedStatement,
-  PostgresD1Result,
-  PostgresD1RunResult,
-} from './pg-d1.js';
-export type {
-  ModuleMigrationDialect,
-  ModuleMigrationFile,
-  ModuleMigrationReport,
-  ModuleMigrationTarget,
-} from './d1-migrations.js';
 export type {
   AlarmStore,
   DurableObjectBindings,
@@ -261,7 +233,8 @@ export interface DialHomeHandle {
    *   没传 manifest（不上报）、core 明确回 null（sqlite 后端）；
    * - 上报失败不算兑现：与 jwks 同理等下次重连再报——不猜平台后端，否则模块会锁死
    *   在错的那一侧（真 DSN 来晚一步就只有 sqlite 库了）。
-   * 模块入口据此二选一：有 DSN 用 `createPostgresD1`，没有就 `createSqliteD1`。
+   * 模块入口据此二选一：有 DSN 用 `@unself/sdk/host/pg` 的 `createPostgresD1`，没有就用
+   * `@unself/sdk/host/sqlite` 的 `createSqliteD1`。
    */
   provisioned: () => Promise<ProvisionedResources>;
   /**
