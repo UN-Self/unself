@@ -285,3 +285,109 @@ export function diffFields(before: CalendarEvent, after: CalendarEvent): string[
 function sameValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
+
+export type CreateValidateResult =
+  | {
+      ok: true
+      values: {
+        title: string
+        description: string | null
+        location: string | null
+        startAt: number
+        endAt: number
+        allDay: boolean
+        timezone: string
+        status: EventStatus
+        responseState: ResponseState | null
+        rrule: string | null
+      }
+    }
+  | { ok: false; error: string; field?: string };
+
+/**
+ * 校验 POST 请求体（新建日程）。
+ * 与 PATCH 同一套字段规则，差别是标题/开始/结束/时区必填，且这里没有并发令牌。
+ * 不拦同时间段重叠：一个上午开两个会本来就是常态（#363 团队单一日历口径）。
+ */
+export function validateCreate(raw: unknown): CreateValidateResult {
+  if (!isPlainObject(raw)) return fail('body_must_be_object') as CreateValidateResult;
+
+  const allowed = new Set<string>(EDITABLE_FIELDS as readonly string[]);
+  for (const key of Object.keys(raw)) {
+    if (READONLY_FIELDS.includes(key as (typeof READONLY_FIELDS)[number])) {
+      return fail('readonly_field', key) as CreateValidateResult;
+    }
+    if (!allowed.has(key)) return fail('unknown_field', key) as CreateValidateResult;
+  }
+
+  const title = raw.title;
+  if (typeof title !== 'string') return fail('title_must_be_string', 'title') as CreateValidateResult;
+  const trimmedTitle = title.trim();
+  if (trimmedTitle.length < 1) return fail('title_required', 'title') as CreateValidateResult;
+  if (trimmedTitle.length > MAX_TITLE_LENGTH) return fail('title_too_long', 'title') as CreateValidateResult;
+
+  if (!isInteger(raw.startAt)) return fail('startAt_must_be_integer_ms', 'startAt') as CreateValidateResult;
+  if (!isInteger(raw.endAt)) return fail('endAt_must_be_integer_ms', 'endAt') as CreateValidateResult;
+  const startAt = raw.startAt as number;
+  const endAt = raw.endAt as number;
+  if (startAt >= endAt) return fail('start_must_be_before_end', 'startAt') as CreateValidateResult;
+
+  const timezone = raw.timezone;
+  if (typeof timezone !== 'string' || !isValidTimezone(timezone)) {
+    return fail('timezone_invalid', 'timezone') as CreateValidateResult;
+  }
+
+  const allDay = raw.allDay ?? false;
+  if (typeof allDay !== 'boolean') return fail('allDay_must_be_boolean', 'allDay') as CreateValidateResult;
+
+  const optionalText = (field: 'description' | 'location' | 'rrule'): string | null | undefined => {
+    if (!(field in raw)) return undefined;
+    const value = raw[field];
+    if (value === null) return null;
+    if (typeof value !== 'string') return undefined;
+    return value;
+  };
+  const description = optionalText('description');
+  if ('description' in raw && description === undefined) {
+    return fail('description_must_be_string_or_null', 'description') as CreateValidateResult;
+  }
+  const location = optionalText('location');
+  if ('location' in raw && location === undefined) {
+    return fail('location_must_be_string_or_null', 'location') as CreateValidateResult;
+  }
+  const rrule = optionalText('rrule');
+  if ('rrule' in raw && rrule === undefined) {
+    return fail('rrule_must_be_string_or_null', 'rrule') as CreateValidateResult;
+  }
+  if (typeof rrule === 'string' && !isValidRecurrence(rrule)) {
+    return fail('rrule_invalid', 'rrule') as CreateValidateResult;
+  }
+
+  const status = raw.status ?? 'confirmed';
+  if (typeof status !== 'string' || !EVENT_STATUSES.includes(status as EventStatus)) {
+    return fail('status_invalid', 'status') as CreateValidateResult;
+  }
+
+  const responseState = raw.responseState ?? null;
+  if (responseState !== null) {
+    if (typeof responseState !== 'string' || !RESPONSE_STATES.includes(responseState as ResponseState)) {
+      return fail('responseState_invalid', 'responseState') as CreateValidateResult;
+    }
+  }
+
+  return {
+    ok: true,
+    values: {
+      title: trimmedTitle,
+      description: description ?? null,
+      location: location ?? null,
+      startAt,
+      endAt,
+      allDay,
+      timezone,
+      status: status as EventStatus,
+      responseState: responseState as ResponseState | null,
+      rrule: rrule ?? null,
+    },
+  };
+}

@@ -55,12 +55,12 @@ async function copy(): Promise<void> {
 
 <template>
   <section aria-labelledby="ical-heading">
-    <h3 id="ical-heading">iCal 订阅</h3>
-    <p>生成新链接会使旧链接失效。完整链接仅在生成后显示，请及时复制。</p>
+    <h2 id="ical-heading" class="menu-title">iCal 订阅</h2>
+    <p class="menu-note">生成新链接会使旧链接失效；完整链接只在生成后显示一次。</p>
     <div class="actions">
       <button type="button" :disabled="busy" @click="update('generate')">生成链接</button>
       <button v-if="url" type="button" :disabled="busy" @click="copy">复制链接</button>
-      <button type="button" :disabled="busy" @click="update('revoke')">撤销订阅</button>
+      <button type="button" class="quiet" :disabled="busy" @click="update('revoke')">撤销订阅</button>
     </div>
     <input
       v-if="url"
@@ -71,11 +71,25 @@ async function copy(): Promise<void> {
       autocomplete="off"
       spellcheck="false"
     />
-    <p v-if="message" :role="failed ? 'alert' : 'status'">{{ message }}</p>
+    <p v-if="message" :role="failed ? 'alert' : 'status'" class="menu-note">{{ message }}</p>
   </section>
 </template>
 
 <style scoped>
+.menu-title {
+  margin: 0 0 var(--unself-space-1);
+  font-size: var(--unself-font-size-base);
+  font-weight: 600;
+  color: var(--unself-color-text);
+}
+
+.menu-note {
+  margin: 0 0 var(--unself-space-3);
+  font-size: var(--unself-font-size-xs);
+  line-height: 1.5;
+  color: var(--unself-color-text-tertiary);
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
@@ -85,15 +99,27 @@ async function copy(): Promise<void> {
 
 button, input {
   font: inherit;
+  font-size: var(--unself-font-size-sm);
   color: var(--unself-color-text);
   background: var(--unself-color-surface);
   border: 1px solid var(--unself-color-border);
   border-radius: var(--unself-radius-md);
-  padding: var(--unself-space-1) var(--unself-space-2);
+  padding: var(--unself-space-1) var(--unself-space-3);
+  cursor: pointer;
 }
+
+button:hover { background: var(--unself-color-surface-hover); }
+
+button.quiet {
+  color: var(--unself-color-text-secondary);
+  border-color: transparent;
+}
+
+button.quiet:hover { color: var(--unself-color-danger); }
 
 input {
   box-sizing: border-box;
   inline-size: 100%;
+  cursor: text;
 }
 </style>

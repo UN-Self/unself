@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { instanceIdFrom, type AppEnv } from './auth';
 import { exportData, purgeData } from './life';
 import { listChanges } from './routes/changes';
-import { getEvent, deleteEvent, patchEvent } from './routes/events';
+import { createEvent, deleteEvent, getEvent, patchEvent } from './routes/events';
 import { listEvents } from './routes/event-query';
 import { createFeedToken, deleteFeedToken, getFeed } from './routes/feed';
 
@@ -26,6 +26,7 @@ app.get('/api/health', (c) => c.json({ ok: true, service: 'module-calendar' }));
 /** 顺序要紧：/changes 必须先于 /:id 注册，否则 changes 会被当成一个 id。 */
 app.get('/api/events/changes', listChanges);
 app.get('/api/events', listEvents);
+app.post('/api/events', createEvent);
 app.get('/api/events/:id', getEvent);
 app.patch('/api/events/:id', patchEvent);
 app.delete('/api/events/:id', deleteEvent);

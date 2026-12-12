@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@schedule-x/calendar": "^4.9.2",
+    "@schedule-x/calendar-controls": "4.9.2",
     "@schedule-x/events-service": "^4.9.2",
     "@schedule-x/scroll-controller": "4.9.2",
     "@schedule-x/theme-default": "^4.9.2",

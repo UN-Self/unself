@@ -5,10 +5,11 @@ import {
   findEvent,
   findLatestActorName,
   insertChange,
+  insertEvent,
   softDeleteEvent,
   updateEventConditional,
 } from '../events/store';
-import { validateDelete, validatePatch } from '../events/validate';
+import { validateCreate, validateDelete, validatePatch } from '../events/validate';
 import { rowToEvent } from '../types';
 
 /** PATCH 顺序固定：验 token → 查记录（软删 404）→ 校验 → 条件更新 → 写流水。任何登录成员都能改（团队单一日历，#363），改动一律落流水留痕。 */
@@ -26,6 +27,74 @@ async function conflict(c: Context<AppEnv>, event: ReturnType<typeof rowToEvent>
   return c.json({ error: 'version_conflict', event, version: event.version, actorName }, 409);
 }
 
+/** 新建：验 token → 校验 → 落库（version=1）→ 写 created 流水 → 201 回完整日程。 */
+export async function createEvent(c: Context<AppEnv>): Promise<Response> {
+  const blocked = await requireAuth(c);
+  if (blocked) return blocked;
+  const claims = c.get('claims');
+
+  let raw: unknown;
+  try {
+    raw = await c.req.json();
+  } catch {
+    return c.json({ error: 'body_must_be_json' }, 400);
+  }
+
+  const result = validateCreate(raw);
+  if (!result.ok) {
+    return result.field === undefined
+      ? c.json({ error: result.error }, 400)
+      : c.json({ error: result.error, field: result.field }, 400);
+  }
+
+  const now = Date.now();
+  const id = newChangeId();
+  const row = {
+    id,
+    uid: `${id}@unself`,
+    title: result.values.title,
+    description: result.values.description,
+    location: result.values.location,
+    start_at: result.values.startAt,
+    end_at: result.values.endAt,
+    all_day: result.values.allDay ? 1 : 0,
+    timezone: result.values.timezone,
+    organizer_id: claims.sub,
+    response_state: result.values.responseState,
+    rrule: result.values.rrule,
+    status: result.values.status,
+    version: 1,
+    created_at: now,
+    updated_at: now,
+    deleted_at: null,
+  };
+
+  await insertEvent(c.env.DB, row);
+
+  // 流水独立写：失败不影响主表（同 PATCH 的取舍）
+  try {
+    await insertChange(
+      c.env.DB,
+      {
+        id: newChangeId(),
+        eventId: id,
+        actorId: claims.sub,
+        actorName: claims.name ?? claims.sub,
+        fromVersion: 0,
+        toVersion: 1,
+        changedFields: ['created'],
+      },
+      now,
+    );
+  } catch {
+    // 有意留空：下一次修改会写入新的记录
+  }
+
+  const created = await findEvent(c.env.DB, id);
+  return c.json({ event: rowToEvent(created ?? (row as never)) }, 201);
+}
+
+/** 编辑：完整日程改完保存。见 validatePatch 的字段规则。 */
 export async function patchEvent(c: Context<AppEnv>): Promise<Response> {  const blocked = await requireAuth(c);
   if (blocked) return blocked;
   const claims = c.get('claims');
