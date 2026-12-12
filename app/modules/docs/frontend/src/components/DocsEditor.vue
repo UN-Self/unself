@@ -12,27 +12,48 @@ import ConflictDialog from './ConflictDialog.vue'
 import type { DocsApi } from '../lib/docs-api'
 import type { ConflictChoice } from '../lib/docs-editor-state'
 import { renderMarkdown } from '../lib/docs-markdown'
-import type { Doc } from '../lib/docs-types'
+import { isDraftDoc, type Doc } from '../lib/docs-types'
 import { useDocsEditor } from '../lib/use-docs-editor'
 
 /**
  * D9 编辑器：CodeMirror 6（只开 Markdown 模式）+ 只读预览 + 保存/冲突链路。
  * 逻辑全在 lib/（纯函数 + composable），本文件只负责挂载与转发事件。
+ *
+ * D20（issue #448）：页头换行与移动端收纳、标题可编辑提示、默认预览（新建例外）、
+ * 只读隐藏写操作、编辑/预览同栏宽——五条都是本文件的表现层与初始态调整。
  */
 const props = defineProps<{
   doc: Doc
   api: DocsApi
+  /** 显式要求以编辑态打开（新建草稿）；默认按 doc 是否为草稿自动判断。 */
+  startInEdit?: boolean
 }>()
 
-const emit = defineEmits<{ quote: [text: string] }>()
+const emit = defineEmits<{
+  quote: [text: string]
+  /** 本地草稿首次落库成功（D19）：上层更新真实行与列表。 */
+  created: [doc: Doc]
+}>()
 
-const editor = useDocsEditor({ doc: props.doc, api: props.api })
+const editor = useDocsEditor({
+  doc: props.doc,
+  api: props.api,
+  onCreated: (doc) => emit('created', doc),
+})
 const { state, editable, saveable, saving, conflictOpen, errorMessage, charCount, delta, dirty } = editor
 
-const preview = ref(false)
+/** 默认预览；新建草稿例外（新建即写，issue #448 D20）。 */
+function defaultPreview(doc: Doc): boolean {
+  return !(props.startInEdit === true || isDraftDoc(doc))
+}
+
+const preview = ref(defaultPreview(props.doc))
 const host = ref<HTMLDivElement | null>(null)
 /** 当前选中的正文文本（空串 = 没选）；供「评论所选」用。 */
 const selectedText = ref('')
+
+/** 只读时强制以预览呈现（写操作已隐藏，编辑态没有意义）。 */
+const showingPreview = computed(() => preview.value || !editable.value)
 
 const html = computed(() => renderMarkdown(state.value.draft.content))
 
@@ -71,7 +92,14 @@ const selectionHighlightField = StateField.define<DecorationSet>({
 
 let view: EditorView | null = null
 
-/** 编辑区的表现层：只用语义令牌，禁裸色值（docs/modules.md 的前端硬规矩）。 */
+/**
+ * 编辑区的表现层：只用语义令牌，禁裸色值（docs/modules.md 的前端硬规矩）。
+ *
+ * D20「编辑/预览同栏宽」：预览是 46rem 居中阅读栏（padding 由 .preview 提供）；
+ * 这里把正文列也压到 46rem 并由 .cm-scroller 提供同样的横向内距，
+ * 两态切换时正文的横向位置不跳。行号随之隐藏——预览没有行号，保留会破坏对齐，
+ * 且 Markdown 写作不依赖行号。
+ */
 const theme = EditorView.theme({
   '&': {
     height: '100%',
@@ -85,16 +113,21 @@ const theme = EditorView.theme({
     backgroundColor: 'var(--unself-color-primary-soft)',
   },
   '.cm-cursor': { borderLeftColor: 'var(--unself-color-primary)' },
-  '.cm-scroller': { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', lineHeight: '1.7' },
-  '.cm-content': { padding: 'var(--unself-space-4) 0', caretColor: 'var(--unself-color-primary)' },
-  '.cm-gutters': {
-    backgroundColor: 'var(--unself-color-bg)',
-    color: 'var(--unself-color-text-tertiary)',
-    border: 'none',
-    paddingRight: 'var(--unself-space-2)',
+  // 行高与预览的 1.75 对齐，切换时不产生纵向跳动
+  '.cm-scroller': {
+    padding: '0 var(--unself-space-6)',
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+    lineHeight: '1.75',
   },
+  // 正文列 = 46rem（内容宽度），横向 padding 0（内距由 scroller 提供），与 .preview 对齐
+  '.cm-content': {
+    maxWidth: '46rem',
+    margin: '0 auto',
+    padding: 'var(--unself-space-6) 0',
+    caretColor: 'var(--unself-color-primary)',
+  },
+  '.cm-gutters': { display: 'none' },
   '.cm-activeLine': { backgroundColor: 'var(--unself-color-surface-active)' },
-  '.cm-activeLineGutter': { backgroundColor: 'var(--unself-color-surface-active)' },
 })
 
 onMounted(() => {
@@ -146,16 +179,21 @@ watch(
   },
 )
 
-// 角色变化（切 viewer）→ 直接锁编辑区
+// 角色变化（切 viewer）→ 直接锁编辑区，并以预览呈现（D20：只读隐藏写操作）
 watch(editable, (next) => {
   view?.dispatch({ effects: editableCompartment.reconfigure(EditorView.editable.of(next)) })
+  if (!next) preview.value = true
 })
 
-// 换文档：重建状态并刷新编辑器内容
+// 换文档：重建状态、重置默认模式（新建草稿进编辑态，其余进预览态）。
+// 同一 id 的行更新（如草稿落库后 version 0→1）不重置——内层 applySaved 已同步 base，
+// 保持当前编辑/预览模式，别在保存成功的一瞬间把用户弹回预览。
 watch(
   () => props.doc,
-  (next) => {
+  (next, prev) => {
+    if (prev !== undefined && next.id === prev.id) return
     editor.reset(next)
+    preview.value = defaultPreview(next)
   },
 )
 
@@ -182,65 +220,107 @@ function highlightSelection(update: ViewUpdate): void {
   update.view.dispatch({ effects: setSelectionHighlight.of(decoration) })
 }
 
-/** 把编辑器里选中的文字交给评论侧栏（D10 引用所选）。点击瞬间实时读选区，不依赖缓存值。 */
-function quoteSelection(): void {
+/** 预览态选区（D18）：渲染后的文字同样可选中评论。点按钮的 mousedown 会清掉原生选区，
+ * 所以在 mouseup 先存进 selectedText 缓存，quoteSelection 用缓存值兜底。 */
+function capturePreviewSelection(): void {
+  const selection = globalThis.getSelection?.()
+  selectedText.value = (selection?.toString() ?? '').trim()
+}
+
+// 编辑 ⇄ 预览切换时换一个选区世界，旧缓存作废，避免把 A 模式的选区评到 B 模式
+watch(showingPreview, () => {
+  selectedText.value = ''
+})
+
+/** 当前选区的文本（实时读，不依赖缓存值）。 */
+function currentSelection(): string {
   const range = view?.state.selection.main
-  const live = range === undefined ? '' : (view?.state.sliceDoc(range.from, range.to) ?? '')
-  const text = (live !== '' ? live : selectedText.value).trim()
+  if (range === undefined) return ''
+  return (view?.state.sliceDoc(range.from, range.to) ?? '').trim()
+}
+
+/** 把编辑器里选中的文字交给评论侧栏（D10 引用所选）。 */
+function quoteSelection(): void {
+  const text = currentSelection() !== '' ? currentSelection() : selectedText.value.trim()
   if (text !== '') emit('quote', text)
 }
+
+/** 供壳层调用：窄屏从抽屉入口进评论时，把当前选区带成引用（D18 移动端）。 */
+/** 壳层返回确认用（D20）：保存中或仍有未保存改动才算「会丢东西」。 */
+function hasUnsaved(): boolean {
+  return editor.saving.value || editor.dirty.value
+}
+
+defineExpose({ takeSelection: currentSelection, hasUnsaved })
 </script>
 
 <template>
   <section class="doc-editor">
+    <!-- 页头两段式（D20）：标题段与操作段分开，窄屏各自成行、按钮不收缩 -->
     <header class="bar">
-      <!-- 导航按钮由 App 注入（返回列表属于壳的视图切换，不进编辑器逻辑） -->
-      <slot name="leading" />
+      <div class="bar-top">
+        <!-- 导航按钮由 App 注入（返回列表属于壳的视图切换，不进编辑器逻辑） -->
+        <slot name="leading" />
 
-      <input
-        class="title-input"
-        type="text"
-        placeholder="未命名文档"
-        :value="state.draft.title"
-        :readonly="!editable"
-        aria-label="文档标题"
-        @input="editor.setTitle(($event.target as HTMLInputElement).value)"
-      />
+        <input
+          class="title-input"
+          type="text"
+          placeholder="未命名文档"
+          :value="state.draft.title"
+          :readonly="!editable"
+          aria-label="文档标题"
+          :title="editable ? '点击可修改文档标题' : undefined"
+          @input="editor.setTitle(($event.target as HTMLInputElement).value)"
+        />
 
-      <span class="meta">v{{ state.base.version }} · {{ roleText }} · {{ charCount }} 字</span>
+        <span class="meta">
+          {{ state.base.version === 0 ? '草稿' : `v${state.base.version}` }} · {{ roleText }} ·
+          {{ charCount }} 字
+        </span>
 
-      <span class="status" :data-tone="statusTone" data-test="save-status">{{ statusText }}</span>
+        <span class="status" :data-tone="statusTone" data-test="save-status">{{ statusText }}</span>
+      </div>
 
-      <UButton
-        variant="outline"
-        size="sm"
-        data-test="comment-selection"
-        :disabled="selectedText.trim() === ''"
-        title="先在正文里选中一段文字，再点这里，右侧评论框会带上引用"
-        @click="quoteSelection"
-      >
-        评论所选
-      </UButton>
+      <div class="bar-actions">
+        <!-- 只读时隐藏全部写操作（D20）：以预览呈现，不摆一排禁用按钮 -->
+        <UButton
+          v-if="editable"
+          variant="outline"
+          size="sm"
+          class="only-wide"
+          data-test="comment-selection"
+          :disabled="selectedText.trim() === ''"
+          title="先在正文里选中一段文字，再点这里，右侧评论框会带上引用"
+          @click="quoteSelection"
+        >
+          评论所选
+        </UButton>
 
-      <UButton
-        variant="outline"
-        size="sm"
-        data-test="toggle-preview"
-        :title="preview ? '回到 Markdown 编辑' : '渲染 Markdown 看排版效果'"
-        @click="preview = !preview"
-      >
-        {{ preview ? '编辑' : '预览' }}
-      </UButton>
+        <UButton
+          v-if="editable"
+          variant="outline"
+          size="sm"
+          data-test="toggle-preview"
+          :title="preview ? '回到 Markdown 编辑' : '渲染 Markdown 看排版效果'"
+          @click="preview = !preview"
+        >
+          {{ preview ? '编辑' : '预览' }}
+        </UButton>
 
-      <UButton
-        size="sm"
-        data-test="save"
-        :disabled="!saveable"
-        title="把当前修改存到服务端（快捷键 Cmd/Ctrl+S）"
-        @click="editor.save()"
-      >
-        {{ saving ? '保存中…' : '保存' }}
-      </UButton>
+        <UButton
+          v-if="editable"
+          size="sm"
+          data-test="save"
+          :disabled="!saveable"
+          title="把当前修改存到服务端（快捷键 Cmd/Ctrl+S）"
+          @click="editor.save()"
+        >
+          {{ saving ? '保存中…' : '保存' }}
+        </UButton>
+
+        <!-- 壳层注入的补充操作（如窄屏的评论抽屉入口） -->
+        <slot name="actions" />
+      </div>
     </header>
 
     <p v-if="errorMessage" class="notice bad" role="alert" data-test="save-error">
@@ -251,10 +331,16 @@ function quoteSelection(): void {
     </p>
 
     <div class="body">
-      <div ref="host" v-show="!preview" class="cm-host" data-test="cm-host"></div>
+      <div ref="host" v-show="!showingPreview" class="cm-host" data-test="cm-host"></div>
       <!-- 安全：唯一来源 renderMarkdown（markdown-it html:false + DOMPurify 白名单） -->
       <!-- eslint-disable-next-line vue/no-v-html -->
-      <article v-if="preview" class="preview" data-test="preview" v-html="html"></article>
+      <article
+        v-if="showingPreview"
+        class="preview"
+        data-test="preview"
+        @mouseup="capturePreviewSelection"
+        v-html="html"
+      ></article>
     </div>
 
     <ConflictDialog
@@ -280,32 +366,66 @@ function quoteSelection(): void {
   overflow: hidden;
 }
 
+/* 页头：两段式，放不下时自动换行（D20 移动端收纳的骨架） */
 .bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--unself-space-3);
+  gap: var(--unself-space-2) var(--unself-space-3);
   padding: var(--unself-space-3) var(--unself-space-4);
   border-bottom: 1px solid var(--unself-color-border);
   background: var(--unself-color-bg);
 }
 
-.title-input {
-  flex: 1;
+.bar-top {
+  display: flex;
+  align-items: center;
+  gap: var(--unself-space-3);
+  flex: 1 1 100%;
   min-width: 0;
+}
+
+/* 标题：独占一行里伸缩，但保底可读宽度（390px 下不再被压成 16px） */
+.title-input {
+  flex: 1 1 auto;
+  min-width: 8rem;
   font-size: var(--unself-font-size-lg);
   font-weight: 600;
   color: var(--unself-color-text);
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   padding: var(--unself-space-1) var(--unself-space-2);
   border-radius: var(--unself-radius-sm);
+  cursor: text;
+}
+/* D20：标题看起来必须像"能改的"——悬停给浅底与边框，聚焦给焦点环 */
+.title-input:hover:not([readonly]) {
+  background: var(--unself-color-surface-active);
+  border-color: var(--unself-color-border);
 }
 .title-input:focus-visible {
   outline: none;
+  background: var(--unself-color-surface);
   box-shadow: var(--unself-focus-ring);
+}
+.title-input[readonly] {
+  cursor: default;
 }
 .title-input::placeholder {
   color: var(--unself-color-text-tertiary);
+}
+
+/* 操作段：独占一行、右对齐、按钮不收缩（窄屏换行而不是被挤扁） */
+.bar-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--unself-space-2);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.bar-actions :deep(button) {
+  white-space: nowrap;
 }
 
 .meta {
@@ -420,5 +540,21 @@ function quoteSelection(): void {
   border: 1px solid var(--unself-color-border);
   padding: var(--unself-space-2);
   text-align: left;
+}
+
+/* 窄屏收纳（D20）：次要信息与次要按钮让位给标题和主操作 */
+@media (max-width: 640px) {
+  .meta {
+    display: none;
+  }
+  .only-wide {
+    display: none;
+  }
+  .bar {
+    padding: var(--unself-space-2) var(--unself-space-3);
+  }
+  .title-input {
+    font-size: var(--unself-font-size-base);
+  }
 }
 </style>

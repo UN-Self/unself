@@ -140,6 +140,28 @@ describe('评论面板（D10）', () => {
     expect(wrapper.find('[data-test="comment-delete-theirs"]').exists()).toBe(false)
   })
 
+  it('文档 owner 可以删任何人的评论（官方口径：作者或 owner）', async () => {
+    const api = createMockCommentsApi([
+      makeComment({ id: 'theirs', authorId: 'u_2', authorName: '别人' }),
+    ])
+    const wrapper = mount(CommentPanel, {
+      props: { docId: 'doc_1', api, meId: 'u_1', canDeleteAll: true },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="comment-delete-theirs"]').exists()).toBe(true)
+  })
+
+  it('非 owner 删除他人的评论仍然不可见（界面映射不越权）', async () => {
+    const api = createMockCommentsApi([makeComment({ id: 'theirs', authorId: 'u_2' })])
+    const wrapper = mount(CommentPanel, {
+      props: { docId: 'doc_1', api, meId: 'u_1', canDeleteAll: false },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="comment-delete-theirs"]').exists()).toBe(false)
+  })
+
   it('删除是软删：占位文案出现，行不消失，按钮不再出现', async () => {
     const { wrapper } = mountComments({ seed: [makeComment({ id: 'mine' })], meId: 'u_1' })
     await flushPromises()

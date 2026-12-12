@@ -23,11 +23,16 @@ import {
   type ConflictChoice,
   type EditorState,
 } from './docs-editor-state'
-import { errorText, type Doc, type DocErrorCode, type SaveRequest } from './docs-types'
+import { errorText, DRAFT_VERSION, type Doc, type DocErrorCode, type SaveRequest } from './docs-types'
 
 export interface UseDocsEditorOptions {
   doc: Doc
   api: DocsApi
+  /**
+   * 本地草稿首次落库成功时回调（D19）：上层据此把草稿换成服务端行、
+   * 并把新文档插进列表（幂等命中时也会回调，上层按 id 去重）。
+   */
+  onCreated?: (doc: Doc) => void
 }
 
 export interface UseDocsEditor {
@@ -54,11 +59,43 @@ export function useDocsEditor(options: UseDocsEditorOptions): UseDocsEditor {
   const api = options.api
 
   async function send(request: SaveRequest): Promise<void> {
+    // D19 草稿首存：服务端还没有这一行，PUT 会 404；改走 POST 幂等创建
+    if (state.value.base.version === DRAFT_VERSION) {
+      await createThenSave(request)
+      return
+    }
     try {
       const result = await api.saveDoc(request)
       state.value = result.ok
         ? applySaved(state.value, result.doc)
         : applyConflict(state.value, result.current)
+    } catch (error) {
+      const code = error instanceof DocsApiError ? (error.code as DocErrorCode) : ('unknown' as DocErrorCode)
+      state.value = applyError(state.value, code)
+    }
+  }
+
+  /**
+   * 首次落库：POST 带客户端稳定 id。
+   *
+   * - 内容与本次草稿一致 → 这次保存已完成（新建或幂等命中，都算同步成功）；
+   * - 不一致 → 是幂等命中：服务端行来自更早一次保存，本地草稿在其后又改过。
+   *   以返回行为 base 接上乐观锁，再 PUT 一次把本地内容写上去（不会静默丢稿）。
+   */
+  async function createThenSave(request: SaveRequest): Promise<void> {
+    try {
+      const created = await api.createDoc({
+        id: request.id,
+        title: request.title,
+        content: request.content,
+      })
+      options.onCreated?.(created)
+      if (created.title === request.title && created.content === request.content) {
+        state.value = applySaved(state.value, created)
+        return
+      }
+      state.value = applySaved(state.value, created)
+      await send({ ...request, baseVersion: created.version })
     } catch (error) {
       const code = error instanceof DocsApiError ? (error.code as DocErrorCode) : ('unknown' as DocErrorCode)
       state.value = applyError(state.value, code)
