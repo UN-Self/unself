@@ -1,49 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 /**
- * 模块图标（#12，§6.5 图标规范）：
- * manifest icon 字段存 Lucide 图标名（^[a-z0-9-]+$，#1 契约），
- * 壳白名单映射到 lucide-vue-next 组件渲染；缺省/未知回退模块名首字。
- * 禁止 emoji。
+ * 模块图标（#443）：图标归模块自己——每个模块产物根自带的 `favicon.svg` 就是它在壳里的样子，
+ * 壳从同源路径 `/m/<id>/favicon.svg` 取（直连走 zone 路由，反连走隧道转发，同源故不动 CSP）。
+ * 取不到（加载失败）回退模块名首字。manifest 的 `icon` 字段仍留在契约里，但壳不再读它。
  */
-import {
-  Inbox,
-  MessageCircle,
-  Calendar,
-  KanbanSquare,
-  FileText,
-  Video,
-  GitBranch,
-  Mail,
-  HardDrive,
-  LayoutGrid,
-  type LucideIcon,
-} from 'lucide-vue-next'
-
-/** 壳内置白名单：常用的第一方/三方模块图标名 → Lucide 组件。 */
-const ICON_WHITELIST: Record<string, LucideIcon> = {
-  inbox: Inbox,
-  chat: MessageCircle,
-  message: MessageCircle,
-  calendar: Calendar,
-  board: KanbanSquare,
-  kanban: KanbanSquare,
-  doc: FileText,
-  document: FileText,
-  file: FileText,
-  meet: Video,
-  meeting: Video,
-  video: Video,
-  git: GitBranch,
-  mail: Mail,
-  storage: HardDrive,
-  grid: LayoutGrid,
-}
-
-/** 解析 manifest icon 名 → Lucide 组件；未知/缺省返回 null（渲染层回退首字）。 */
-export function resolveModuleIcon(icon: string | null | undefined): LucideIcon | null {
-  if (!icon) return null
-  return ICON_WHITELIST[icon] ?? null
+export function moduleIconUrl(moduleId: string): string {
+  return `/m/${encodeURIComponent(moduleId)}/favicon.svg`
 }
 
 /** 回退字符：模块名（id）首字，转大写展示。 */
