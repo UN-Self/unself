@@ -36,6 +36,19 @@ function feedTokenOf(feedPath: string): string {
   return feedPath.replace(/^api\/feed\//, '').replace(/\.ics$/, '');
 }
 
+/** 直插一条参与关系：accepted 才进「我自己的日历」。 */
+function seedShare(eventId: string, userId: string, state: string): void {
+  db.run(
+    `INSERT INTO calendar_event_shares (event_id, user_id, state, invited_at, responded_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    eventId,
+    userId,
+    state,
+    1_700_000_000_000,
+    state === 'pending' ? null : 1_700_000_000_100,
+  );
+}
+
 describe('POST /api/feed-token', () => {
   it('生成 → feedPath 指向订阅地址，库中只存令牌哈希', async () => {
     env.MODULE_ID = 'cal-prod-1';
@@ -89,6 +102,39 @@ describe('GET /api/feed/:token.ics', () => {
     const ics = await res.text();
     expect(ics).toContain('BEGIN:VCALENDAR');
     expect(ics).toContain('周会');
+  });
+
+  it('只导我自己的日历：我接受的在、待同意的不在、划线态写 STATUS:CANCELLED', async () => {
+    // 我自己的
+    seedEvent(db, { id: 'evt_own', organizerId: 'u_a', title: '我发起的' });
+    // 别人分享给我且我接受了
+    seedEvent(db, { id: 'evt_shared', organizerId: 'u_b', title: '别人分享的' });
+    seedShare('evt_shared', 'u_a', 'accepted');
+    // 别人分享给我、我还没表态
+    seedEvent(db, { id: 'evt_pending', organizerId: 'u_b', title: '待同意的' });
+    seedShare('evt_pending', 'u_a', 'pending');
+    // 别人分享给我、我接受了，但发布者已软删 → 写 CANCELLED
+    seedEvent(db, {
+      id: 'evt_shared_gone',
+      organizerId: 'u_b',
+      title: '被取消的',
+      startAt: 1_700_002_000_000,
+      endAt: 1_700_002_600_000,
+      deletedAt: 1_700_003_000_000,
+    });
+    seedShare('evt_shared_gone', 'u_a', 'accepted');
+
+    const { feedPath } = await createToken();
+    const res = await app.request(`https://calendar.example/${feedPath}`, {}, env);
+    expect(res.status).toBe(200);
+    const ics = await res.text();
+
+    expect(ics).toContain('我发起的');
+    expect(ics).toContain('别人分享的');
+    expect(ics).not.toContain('待同意的');
+    // 划线那条仍导出（第三方日历据此划掉），状态统一成 CANCELLED
+    expect(ics).toContain('被取消的');
+    expect(ics).toContain('STATUS:CANCELLED');
   });
 
   it('坏令牌 / 非 .ics → 404，不暴露存在性', async () => {

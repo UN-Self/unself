@@ -5,9 +5,16 @@
 /** 标题长度上限（校验口径，前后端同源）。 */
 export const MAX_TITLE_LENGTH = 200;
 
-/** 日程状态：confirmed 正常、tentative 待定、cancelled 取消但保留。 */
-export const EVENT_STATUSES = ['confirmed', 'tentative', 'cancelled'] as const;
+/** 日程状态：confirmed 正常、tentative 待定、cancelled 取消但保留、replaced 已被改期替换（0.5.0）。 */
+export const EVENT_STATUSES = ['confirmed', 'tentative', 'cancelled', 'replaced'] as const;
 export type EventStatus = (typeof EVENT_STATUSES)[number];
+
+/** 参与/订阅状态（邀请与分享链接都落这张表）：pending 待同意、accepted 接受、declined 拒绝。 */
+export const SHARE_STATES = ['pending', 'accepted', 'declined'] as const;
+export type ShareState = (typeof SHARE_STATES)[number];
+
+/** 我和一条事件的关系：owner 我发布的、shared 别人分享给我且我接受了。 */
+export type CalendarRelation = 'owner' | 'shared';
 
 /** 参与者响应状态（iCalendar PARTSTAT 语义）。 */
 export const RESPONSE_STATES = ['needs-action', 'accepted', 'tentative', 'declined'] as const;
@@ -32,6 +39,19 @@ export interface EventRow {
   created_at: number;
   updated_at: number;
   deleted_at: number | null;
+  /** 0.5.0：分享令牌（仅发布者能取；唯一）。 */
+  share_token: string | null;
+  /** 0.5.0：被改期替换后的指针（指向新事件 id）。 */
+  replaced_by: string | null;
+}
+
+/** 参与/订阅关系行（calendar_event_shares）。 */
+export interface ShareRow {
+  event_id: string;
+  user_id: string;
+  state: ShareState;
+  invited_at: number;
+  responded_at: number | null;
 }
 
 /** 变更流水行（calendar_event_changes）。 */
@@ -65,6 +85,8 @@ export interface CalendarEvent {
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
+  /** 被改期替换成了哪条（null = 没被替换）。 */
+  replacedBy: string | null;
 }
 
 /** 对外的变更形状（GET /api/events/changes 的元素）。 */
@@ -117,6 +139,19 @@ export interface VersionConflict extends ApiError {
   version: number;
 }
 
+/**
+ * 整数列的取值归一：PG 的 BIGINT 经驱动回来是字符串（int8 超出 JS 安全整数范围才该走字符串，
+ * 毫秒时间戳远在安全范围内），SQLite 回来是数字。这里统一成数字，避免下游拿到 "1797757200000"。
+ */
+export function toMs(value: unknown): number {
+  return typeof value === 'number' ? value : Number(value);
+}
+
+/** 软删时间等可空列：null 保留 null。 */
+export function toMsOrNull(value: unknown): number | null {
+  return value === null || value === undefined ? null : toMs(value);
+}
+
 /** 把一行数据库记录映射成对外形状。 */
 export function rowToEvent(row: EventRow): CalendarEvent {
   return {
@@ -125,17 +160,18 @@ export function rowToEvent(row: EventRow): CalendarEvent {
     title: row.title,
     description: row.description,
     location: row.location,
-    startAt: row.start_at,
-    endAt: row.end_at,
+    startAt: toMs(row.start_at),
+    endAt: toMs(row.end_at),
     allDay: row.all_day !== 0,
     timezone: row.timezone,
     organizerId: row.organizer_id,
     responseState: (row.response_state as ResponseState | null) ?? null,
     rrule: row.rrule,
     status: row.status as EventStatus,
-    version: row.version,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    deletedAt: row.deleted_at,
+    version: toMs(row.version),
+    createdAt: toMs(row.created_at),
+    updatedAt: toMs(row.updated_at),
+    deletedAt: toMsOrNull(row.deleted_at),
+    replacedBy: row.replaced_by ?? null,
   };
 }

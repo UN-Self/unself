@@ -1,14 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { RRule } from 'rrule';
 import { isValidRecurrence } from './validate';
-import { rowToEvent, type CalendarEvent, type EventRow } from '../types';
+import {
+  rowToEvent,
+  toMs,
+  toMsOrNull,
+  type CalendarEvent,
+  type CalendarRelation,
+  type EventRow,
+  type ShareState,
+} from '../types';
 
 export interface EventOccurrence {
   eventId: string;
   occurrenceStartAt: number;
   occurrenceEndAt: number;
+  /** 'owner' 我发布的；'shared' 别人分享给我且我接受了。 */
+  relation: CalendarRelation;
+  /** 共享条目的我的态度（owner 为 null）。 */
+  shareState: ShareState | null;
+  /** 划线态：发布者删了 / 改期替换了 / 取消了——能看详情，动作只剩删除。 */
+  struck: boolean;
   event: CalendarEvent;
 }
+
+/** 查询行：事件列 + 关系两列（UNION 两支带出来的）。 */
+type CalendarRow = EventRow & { relation: string; share_state: string | null };
 
 export class QueryError extends Error {}
 
@@ -28,31 +45,57 @@ function localToUtc(clock: number, timezone: string): number {
   return result;
 }
 
-/** 所有日程共用同一个窗口、关键词与软删除规则。 */
-export async function queryEvents(db: D1Database, from: number, to: number, keyword: string): Promise<EventOccurrence[]> {
-  const rows = await db.prepare(`SELECT * FROM calendar_events
-    WHERE deleted_at IS NULL AND status != 'cancelled' AND start_at < ?
-      AND (rrule IS NOT NULL OR end_at > ?)
-      AND instr(title, ?) > 0`).bind(to, from, keyword).all<EventRow>();
+/** 关键词判定的方言差：SQLite 用 `instr`，PG 用 `strpos`（两边都返回命中位置，0 = 未命中）。
+ *  绑定对象自带 `dialect` 标记（core/sdk 的 sqlite/pg 适配器都有），拿不到时按 SQLite 处理。*/
+function keywordHit(db: D1Database, column = 'title'): string {
+  const dialect = (db as unknown as { dialect?: string }).dialect;
+  return dialect === 'postgres' ? `strpos(${column}, ?) > 0` : `instr(${column}, ?) > 0`;
+}
+
+/** 划线判定：别人分享给我、而发布者已经删/改期/取消掉的那条。 */
+function isStruck(row: CalendarRow): boolean {
+  if (row.relation === 'owner') return row.status === 'cancelled';
+  return (
+    toMsOrNull(row.deleted_at) !== null ||
+    row.status === 'replaced' ||
+    row.status === 'cancelled'
+  );
+}
+
+/** 把行按 RRULE 展开成窗口内的发生项（两支查询共用）。 */
+function expandRows(rows: CalendarRow[], from: number, to: number): EventOccurrence[] {
   const occurrences: EventOccurrence[] = [];
-  for (const row of rows.results) {
+  for (const row of rows) {
     const event = rowToEvent(row);
+    const relation: CalendarRelation = row.relation === 'shared' ? 'shared' : 'owner';
+    const shareState = (row.share_state as ShareState | null) ?? null;
+    const struck = isStruck(row);
     const append = (start: number, end: number) => {
       if (start < to && end > from) {
-        occurrences.push({ eventId: row.id, occurrenceStartAt: start, occurrenceEndAt: end, event });
+        occurrences.push({
+          eventId: row.id,
+          occurrenceStartAt: start,
+          occurrenceEndAt: end,
+          relation,
+          shareState,
+          struck,
+          event,
+        });
         if (occurrences.length > 500) throw new QueryError('too_many_events');
       }
     };
+    const rowStart = toMs(row.start_at);
+    const rowEnd = toMs(row.end_at);
     if (!row.rrule) {
-      append(row.start_at, row.end_at);
+      append(rowStart, rowEnd);
       continue;
     }
     try {
       if (!isValidRecurrence(row.rrule)) throw new Error('invalid rule');
       const options = RRule.parseString(row.rrule);
-      const startClock = localClock(row.start_at, row.timezone);
-      const localDuration = localClock(row.end_at, row.timezone) - startClock;
-      const duration = row.end_at - row.start_at;
+      const startClock = localClock(rowStart, row.timezone);
+      const localDuration = localClock(rowEnd, row.timezone) - startClock;
+      const duration = rowEnd - rowStart;
       // RRULE 只计算本地钟面，避免其 TZID 实现依赖运行机器的时区。
       // UNTIL 是 UTC 时刻，在转换回真实时刻后再判断。
       const until = options.until?.getTime();
@@ -81,4 +124,36 @@ export async function queryEvents(db: D1Database, from: number, to: number, keyw
   }
   occurrences.sort((a, b) => a.occurrenceStartAt - b.occurrenceStartAt || (a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0));
   return occurrences;
+}
+
+/**
+ * 我的日历（0.5.0）：我发布的 ∪ 我接受了的。
+ * - 我发布的：软删/被替换的不出现；取消的仍出现但标划线。
+ * - 接受的：发布者删了、改期替换了、取消了都要出现（标划线），否则参与者那边会凭空少一条；
+ * - 待同意的邀请也出现（`shareState='pending'`，前端画半透明），否则收不到邀请的样子。
+ */
+export async function queryMyCalendar(
+  db: D1Database,
+  userId: string,
+  from: number,
+  to: number,
+  keyword: string,
+): Promise<EventOccurrence[]> {
+  const hit = keywordHit(db, 'e.title');
+  const rows = await db
+    .prepare(
+      `SELECT e.*, 'owner' AS relation, NULL AS share_state
+         FROM calendar_events e
+        WHERE e.organizer_id = ? AND e.deleted_at IS NULL AND e.status != 'replaced'
+          AND e.start_at < ? AND (e.rrule IS NOT NULL OR e.end_at > ?) AND ${hit}
+       UNION ALL
+       SELECT e.*, 'shared' AS relation, s.state AS share_state
+         FROM calendar_events e
+         JOIN calendar_event_shares s ON s.event_id = e.id
+        WHERE s.user_id = ? AND s.state IN ('accepted', 'pending')
+          AND e.start_at < ? AND (e.rrule IS NOT NULL OR e.end_at > ?) AND ${hit}`,
+    )
+    .bind(userId, to, from, keyword, userId, to, from, keyword)
+    .all<CalendarRow>();
+  return expandRows(rows.results, from, to);
 }

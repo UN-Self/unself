@@ -8,16 +8,17 @@ import { createEventsServicePlugin } from '@schedule-x/events-service'
 import { ScheduleXCalendar } from '@schedule-x/vue'
 import { ChevronLeft, ChevronRight } from 'lucide-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
-import type { EventOccurrence } from '../lib/query-api'
+import type { CalendarItem } from '../lib/api'
+import DateField from './DateField.vue'
 
 /**
  * 月/周/日视图本体 + 工具条。
  * 工具条只留四件东西：今天、前后翻页、当前区间、视图切换——每一件都不用解释。
  * 网格与滚动由 Schedule-X 负责，配色接到平台令牌，不自己画皮。
  */
-const props = defineProps<{ events: EventOccurrence[]; timezone: string }>()
+const props = defineProps<{ events: CalendarItem[]; timezone: string }>()
 const emit = defineEmits<{
-  select: [occurrence: EventOccurrence]
+  select: [item: CalendarItem]
   range: [range: { from: number; to: number }]
   slot: [span: { startAt: number; endAt: number }]
 }>()
@@ -57,7 +58,7 @@ const ZH_CN = {
 
 const controls = createCalendarControlsPlugin()
 const eventsService = createEventsServicePlugin()
-const occurrencesById = new Map<string, EventOccurrence>()
+const itemsById = new Map<string, CalendarItem>()
 
 const today = (): Temporal.PlainDate => globalThis.Temporal.Now.plainDateISO(props.timezone)
 const view = ref<CalendarView>('month')
@@ -95,6 +96,15 @@ const calendar = createCalendar({
         onContainer: 'var(--unself-color-text)',
       },
     },
+    // 划线态（发布者删了 / 改期替换了）颜色退一档，标题另加删除线
+    struck: {
+      colorName: 'struck',
+      lightColors: {
+        main: 'var(--unself-color-border)',
+        container: 'var(--unself-color-surface-active)',
+        onContainer: 'var(--unself-color-text-tertiary)',
+      },
+    },
   },
   callbacks: {
     onSelectedDateUpdate(date) {
@@ -114,8 +124,8 @@ const calendar = createCalendar({
       emit('slot', { startAt, endAt: startAt + 3_600_000 })
     },
     onEventClick(event) {
-      const occurrence = occurrencesById.get(String(event.id))
-      if (occurrence) emit('select', occurrence)
+      const item = itemsById.get(String(event.id))
+      if (item) emit('select', item)
     },
   },
 }, [eventsService, controls])
@@ -161,25 +171,32 @@ function shift(direction: number): void {
   controls.setDate(anchor.value)
 }
 
-function onPickDate(event: Event): void {
-  const value = (event.target as HTMLInputElement).value
+function onPickDate(value: string): void {
   if (!value) return
   anchor.value = Temporal.PlainDate.from(value)
   controls.setDate(anchor.value)
 }
 
-watch(() => props.events, occurrences => {
-  occurrencesById.clear()
-  eventsService.set(occurrences.map(item => {
+watch(() => props.events, items => {
+  itemsById.clear()
+  eventsService.set(items.map(item => {
     const id = `${item.eventId}-${item.occurrenceStartAt}`
-    occurrencesById.set(id, item)
+    itemsById.set(id, item)
     const zoned = (ms: number) => globalThis.Temporal.Instant.fromEpochMilliseconds(ms)
       .toZonedDateTimeISO(props.timezone)
     const dateOf = (ms: number, timezone: string) => globalThis.Temporal.Instant
       .fromEpochMilliseconds(ms).toZonedDateTimeISO(timezone).toPlainDate()
+    // 三种状态靠视觉区分：待同意半透明、已接受与普通条目一样、划线换配色 + 删除线
+    const pending = item.relation === 'shared' && !item.struck && item.shareState !== 'accepted'
     return {
       id,
-      calendarId: 'schedule',
+      calendarId: item.struck ? 'struck' : 'schedule',
+      _options: {
+        additionalClasses: [
+          ...(item.struck ? ['is-struck'] : []),
+          ...(pending ? ['is-pending'] : []),
+        ],
+      },
       title: item.event.title,
       start: item.event.allDay ? dateOf(item.occurrenceStartAt, item.event.timezone) : zoned(item.occurrenceStartAt),
       // Schedule-X 的全天区间含末日
@@ -203,15 +220,11 @@ watch(() => props.events, occurrences => {
           <ChevronRight :size="16" aria-hidden="true" />
         </button>
       </div>
-      <label class="heading">
-        <span>{{ heading }}</span>
-        <input
-          type="date"
-          :value="anchor.toString()"
-          aria-label="选择日期"
-          @change="onPickDate"
-        />
-      </label>
+      <div class="heading">
+        <DateField :model-value="anchor.toString()" :timezone="timezone" @update:model-value="onPickDate">
+          {{ heading }}
+        </DateField>
+      </div>
       <div class="views" role="group" aria-label="视图">
         <button
           v-for="item in (['month', 'week', 'day'] as CalendarView[])"
@@ -280,23 +293,13 @@ watch(() => props.events, occurrences => {
 
 .heading {
   position: relative;
+  display: flex;
+  align-items: center;
   margin-inline-start: var(--unself-space-2);
   font-size: var(--unself-font-size-lg);
   font-weight: 600;
   color: var(--unself-color-text);
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-
-.heading:hover { color: var(--unself-color-primary); }
-
-/* 原生日期输入盖在整个标题上：点标题即选日期，不额外造一个按钮 */
-.heading input {
-  position: absolute;
-  inset: 0;
-  inline-size: 100%;
-  opacity: 0;
-  cursor: pointer;
 }
 
 .views {
@@ -397,6 +400,15 @@ watch(() => props.events, occurrences => {
   border: 0;
   border-radius: var(--unself-radius-sm);
   padding-inline: var(--unself-space-1);
+}
+
+/* 待同意：整条半透明，一眼看出来还没接 */
+.grid :deep(.sx__event.is-pending) { opacity: 0.55; }
+
+/* 划线：标题加删除线，颜色由 struck 那套配色退一档 */
+.grid :deep(.sx__event.is-struck .sx__time-grid-event-title),
+.grid :deep(.sx__event.is-struck .sx__date-grid-event-text) {
+  text-decoration: line-through;
 }
 
 .grid :deep(.sx__month-grid-day.sx__saturday),
