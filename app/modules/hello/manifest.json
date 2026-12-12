@@ -1,0 +1,20 @@
+{
+  "id": "hello",
+  "route": "/m/hello",
+  "runtimes": [
+    "worker"
+  ],
+  "version": "0.2.0",
+  "description": "hello world 演示模块（SDK 存储计数器）",
+  "permissions": [
+    "storage"
+  ],
+  "config": [
+    {
+      "key": "greeting",
+      "label": "问候语",
+      "type": "string",
+      "required": true
+    }
+  ]
+}

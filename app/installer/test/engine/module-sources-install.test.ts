@@ -126,16 +126,18 @@ async function writeLocalModule(root: string): Promise<void> {
   const dir = join(root, 'my-todo');
   await mkdir(join(dir, 'src'), { recursive: true });
   await writeFile(
-    join(dir, 'manifest.yaml'),
-    [
-      '# SPDX-License-Identifier: AGPL-3.0-only',
-      'id: todo',
-      'route: /m/todo',
-      'runtimes:',
-      '  - worker',
-      'version: 2.0.0',
-      'description: file: 本地模块',
-    ].join('\n') + '\n',
+    join(dir, 'manifest.json'),
+    `${JSON.stringify(
+      {
+        id: 'todo',
+        route: '/m/todo',
+        runtimes: ['worker'],
+        version: '2.0.0',
+        description: 'file: 本地模块',
+      },
+      null,
+      2,
+    )}\n`,
   );
   // 本地源码形态：src/index.ts（builtin 装配同款入口约定，esbuild 直接打包；零依赖自包含）
   await writeFile(

@@ -49,6 +49,7 @@
   },
   "files": [
     "dist",
+    "manifest.json",
     "assets",
     "worker.js",
     "migrations",

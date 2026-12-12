@@ -2,7 +2,7 @@
 /**
  * `unself module validate`（docs/modules.md §7，issue #270）：
  * 对本地模块目录跑发布前六类硬检查——**检查逻辑全在 `@unself/contracts`**
- * （`validateModulePackage`，#243），这里只负责读盘（manifest / migrations / LICENSE / worker.js）
+ * （`validateModulePackage`，#243），这里只负责读盘（包根 manifest.json / migrations / LICENSE / worker.js）
  * 与把诊断组织成 CLI 输出形状。
  *
  * 零引擎依赖（与 `module pack` 的 CLI 约束一致）；contracts 作为类型/库运行期载入。
@@ -54,16 +54,15 @@ export function formatValidateDiagnostic(d: ValidateDiagnostic): string {
  */
 export async function validateModuleDir(dir: string): Promise<ModuleValidateResult> {
   const jsonPath = join(dir, 'manifest.json');
-  const yamlPath = join(dir, 'manifest.yaml');
-  if (!existsSync(jsonPath) && !existsSync(yamlPath)) {
-    throw new Error(`模块目录缺 manifest：${dir}（需 manifest.json 或 manifest.yaml，docs/modules.md §2）`);
+  if (!existsSync(jsonPath)) {
+    throw new Error(`模块目录缺 manifest.json：${dir}（包根清单，docs/modules.md §2）`);
   }
-  const manifestText = await readFile(existsSync(jsonPath) ? jsonPath : yamlPath, 'utf8');
+  const manifestText = await readFile(jsonPath, 'utf8');
   const migrations = await readMigrations(dir);
   const licenseText = existsSync(join(dir, 'LICENSE')) ? await readFile(join(dir, 'LICENSE'), 'utf8') : undefined;
   const workerText = existsSync(join(dir, 'worker.js')) ? await readFile(join(dir, 'worker.js'), 'utf8') : undefined;
 
-  const { validateModulePackage, manifestFromYamlText } = await import('@unself/contracts');
+  const { validateModulePackage } = await import('@unself/contracts');
   const result = validateModulePackage({
     manifestText,
     migrations,
@@ -74,9 +73,7 @@ export async function validateModuleDir(dir: string): Promise<ModuleValidateResu
   let id: string | undefined;
   let version: string | undefined;
   try {
-    const raw = (manifestText.trim().startsWith('{')
-      ? JSON.parse(manifestText)
-      : manifestFromYamlText(manifestText)) as { id?: unknown; version?: unknown };
+    const raw = JSON.parse(manifestText) as { id?: unknown; version?: unknown };
     if (typeof raw.id === 'string') id = raw.id;
     if (typeof raw.version === 'string') version = raw.version;
   } catch {

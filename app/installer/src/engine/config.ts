@@ -201,8 +201,14 @@ export interface ModuleRef {
   resolved?: SourcedModule;
 }
 
-/** 从 manifest.yaml 文本取顶层 `id:` 值（最小实现，不需要完整 YAML 解析）。 */
+/** 从包根 manifest.json 文本取顶层 `id` 值（最小实现，不建完整对象）。非 JSON / 缺 id → null。 */
 export function manifestId(manifestText: string): string | null {
-  const m = /^id:\s*(\S+)\s*$/m.exec(manifestText);
-  return m ? (m[1] ?? null) : null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(manifestText) as unknown;
+  } catch {
+    return null;
+  }
+  const id = (parsed as { id?: unknown } | null)?.id;
+  return typeof id === 'string' ? id : null;
 }

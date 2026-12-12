@@ -11,15 +11,17 @@ import { registryDisableCommand, registryUpsertCommand, sqlString, buildManifest
 import { ModuleManifestSchema } from '@unself/contracts';
 import { RestClient } from '../../src/engine/rest/client';
 
-const HELLO_MANIFEST = `# SPDX-License-Identifier: AGPL-3.0-only
-id: hello
-route: /m/hello
-runtimes:
-  - worker
-permissions:
-  - storage
-version: 0.1.0
-`;
+const HELLO_MANIFEST = `${JSON.stringify(
+  {
+    id: 'hello',
+    route: '/m/hello',
+    runtimes: ['worker'],
+    permissions: ['storage'],
+    version: '0.1.0',
+  },
+  null,
+  2,
+)}\n`;
 
 describe('ensureDatabases（①幂等 · REST）', () => {
   it('两库都不存在 → 创建两次；都存在 → 零创建', async () => {

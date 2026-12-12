@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { manifestFromYamlText, ModuleManifestSchema } from '@unself/contracts';
+import { ModuleManifestSchema } from '@unself/contracts';
 import { extractTarball } from '../../src/engine/sources';
 import { modulePackageFiles, packModuleDir } from '../../src/engine/module-pack';
 import { writeTarball } from '../../src/engine/tar-write';
@@ -31,21 +31,19 @@ afterAll(async () => {
   await rm(longNameDir, { recursive: true, force: true });
 });
 
-/** 造一个最小源码形态模块目录（缺省排除规则夹具）。 */
-async function makeModule(dir: string, manifestYaml: string): Promise<void> {
+/** 造一个最小源码形态模块目录（缺省排除规则夹具）。清单只认包根 manifest.json（#426）。 */
+async function makeModule(dir: string, manifest: Record<string, unknown>): Promise<void> {
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, 'manifest.yaml'), manifestYaml);
+  await writeFile(join(dir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-const MINI_MANIFEST = [
-  '# SPDX-License-Identifier: AGPL-3.0-only',
-  'id: mini',
-  'version: 1.2.3',
-  'route: /m/mini',
-  'runtimes:',
-  '  - node',
-  '',
-].join('\n');
+/** 最小清单（源码形态：包根无 worker.js）。 */
+const MINI_MANIFEST = {
+  id: 'mini',
+  version: '1.2.3',
+  route: '/m/mini',
+  runtimes: ['node'],
+};
 
 describe('packModuleDir（app/modules/hello 真实模块）', () => {
   let outDir: string;
@@ -69,12 +67,12 @@ describe('packModuleDir（app/modules/hello 真实模块）', () => {
     ]);
   });
 
-  it('解包出的 manifest.json 与 manifest.yaml 单轨解析 deep-equal', async () => {
+  it('解包出的 manifest.json 与包根清单 deep-equal', async () => {
     const dest = join(work, 'unpacked-hello-manifest');
     await extractTarball({ tarPath: tarballPath, dest });
     const json = JSON.parse(await readFile(join(dest, 'package', 'manifest.json'), 'utf8')) as Record<string, unknown>;
     const expected = ModuleManifestSchema.parse(
-      manifestFromYamlText(await readFile(join(REPO_ROOT, 'app', 'modules', 'hello', 'manifest.yaml'), 'utf8')) as Record<string, unknown>,
+      JSON.parse(await readFile(join(REPO_ROOT, 'app', 'modules', 'hello', 'manifest.json'), 'utf8')) as Record<string, unknown>,
     );
     expect(json).toEqual(expected);
   });
@@ -177,10 +175,7 @@ describe('worker 运行时 + 错误路径', () => {
   it('runtimes ∋ worker 且源码形态 → bundle 出自包含 worker.js（复用引擎打包函数）', async () => {
     const modDir = join(work, 'worker-module');
     await mkdir(join(modDir, 'src'), { recursive: true });
-    await writeFile(
-      join(modDir, 'manifest.yaml'),
-      MINI_MANIFEST.replace('  - node', '  - worker'),
-    );
+    await makeModule(modDir, { ...MINI_MANIFEST, runtimes: ['worker'] });
     await writeFile(join(modDir, 'src', 'index.ts'), 'export default { fetch() { return new Response("ok"); } };\n');
     const names = (await modulePackageFiles({ dir: modDir })).files.map((f) => f.name);
     expect(names).toContain('worker.js');
@@ -188,13 +183,13 @@ describe('worker 运行时 + 错误路径', () => {
 
   it('已打包形态：包根 worker.js 原样收录（字节不二次加工）', async () => {
     const modDir = join(work, 'prebuilt-module');
-    await makeModule(modDir, MINI_MANIFEST.replace('  - node', '  - worker'));
+    await makeModule(modDir, { ...MINI_MANIFEST, runtimes: ['worker'] });
     await writeFile(join(modDir, 'worker.js'), '// prebuilt bytes ✔\n');
     const result = await modulePackageFiles({ dir: modDir });
     expect(result.files.find((f) => f.name === 'worker.js')?.data.toString()).toBe('// prebuilt bytes ✔\n');
   });
 
-  it('缺 manifest（json/yaml 都没有）→ 人话报错', async () => {
+  it('缺包根 manifest.json → 人话报错', async () => {
     const empty = join(work, 'no-manifest');
     await mkdir(empty, { recursive: true });
     await expect(modulePackageFiles({ dir: empty })).rejects.toThrow(/manifest/);
@@ -291,22 +286,14 @@ describe('#285 生成的 package.json（npm 发布形态）', () => {
 
 describe('生成的 package.json.license（manifest.license，issue #292）', () => {
   /** 造一个带 license 字段的最小源码模块目录（runtimes=node（非 worker），不触发 esbuild）。 */
-  async function makeLicensedModule(name: string, licenseLine: string): Promise<string> {
+  async function makeLicensedModule(name: string, license?: string): Promise<string> {
     const dir = join(work, name);
-    await makeModule(dir, [
-      'id: mini',
-      'version: 1.2.3',
-      'route: /m/mini',
-      'runtimes:',
-      '  - node',
-      ...(licenseLine ? [licenseLine] : []),
-      '',
-    ].join('\n'));
+    await makeModule(dir, { ...MINI_MANIFEST, ...(license !== undefined ? { license } : {}) });
     return dir;
   }
 
   it('manifest 写 license: MIT → 生成的 package.json.license 为 MIT（解包后实测）', async () => {
-    const dir = await makeLicensedModule('license-mit', 'license: MIT');
+    const dir = await makeLicensedModule('license-mit', 'MIT');
     const out = join(work, 'out-license-mit');
     const packed = await packModuleDir({ dir, outDir: out });
     const dest = join(work, 'unpacked-license-mit');
@@ -323,7 +310,7 @@ describe('生成的 package.json.license（manifest.license，issue #292）', ()
   });
 
   it('复合 SPDX（MIT OR Apache-2.0）原样写进 package.json.license', async () => {
-    const dir = await makeLicensedModule('license-or', 'license: MIT OR Apache-2.0');
+    const dir = await makeLicensedModule('license-or', 'MIT OR Apache-2.0');
     const { files } = await modulePackageFiles({ dir });
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.data.toString('utf8')) as {
       license: string;
@@ -332,7 +319,7 @@ describe('生成的 package.json.license（manifest.license，issue #292）', ()
   });
 
   it('不写 license 字段 → 回落平台默认 AGPL-3.0-only（向后兼容老 manifest）', async () => {
-    const dir = await makeLicensedModule('license-absent', '');
+    const dir = await makeLicensedModule('license-absent');
     const { manifest, files } = await modulePackageFiles({ dir });
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.data.toString('utf8')) as {
       license: string;
@@ -351,36 +338,33 @@ describe('生成的 package.json.license（manifest.license，issue #292）', ()
   });
 
   it('非法 SPDX 形状（悬空操作符）→ 打包直接失败，不产出半个 tarball', async () => {
-    const dir = await makeLicensedModule('license-bad', 'license: MIT OR');
+    const dir = await makeLicensedModule('license-bad', 'MIT OR');
     await expect(modulePackageFiles({ dir })).rejects.toThrow(/license/);
   });
 
-  // —— YAML 声明存在性（issue #292 退回）：非法形态必拒、只有省略才回落 ——
+  // —— 声明存在性（issue #292 退回）：非法形态必拒、只有省略才回落 ——
 
-  /** 造最小源码模块目录，licenseLines 原样追加（省略 = 不声明）。 */
-  async function makeModuleWithLicenseLines(name: string, licenseLines: string[]): Promise<string> {
+  /** 造最小源码模块目录，license 原样写入（undefined = 不声明）。 */
+  async function makeModuleWithLicense(name: string, license?: unknown): Promise<string> {
     const dir = join(work, name);
-    await makeModule(dir, [
-      'id: mini',
-      'version: 1.2.3',
-      'route: /m/mini',
-      'runtimes:',
-      '  - node',
-      ...licenseLines,
-      '',
-    ].join('\n'));
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, 'manifest.json'),
+      `${JSON.stringify({ ...MINI_MANIFEST, ...(license !== undefined ? { license } : {}) }, null, 2)}\n`,
+    );
     return dir;
   }
 
   it.each([
-    ['空值（只有 key）', 'empty', ['license:']],
-    ['list 形态', 'list', ['license:', '  - MIT']],
-    ['嵌套对象形态', 'nested', ['license:', '  type: MIT']],
-  ] as Array<[string, string, string[]]>)(
-    'YAML 显式非法 %s → pack 失败且不产出包（不静默回落 AGPL）',
-    async (_label, safeName, lines) => {
-      const dir = await makeModuleWithLicenseLines(`license-yaml-${safeName}`, lines);
-      const out = join(work, `out-yaml-${safeName}`);
+    ['空串', 'empty', ''],
+    ['null', 'null', null],
+    ['list 形态', 'list', ['MIT']],
+    ['嵌套对象形态', 'nested', { type: 'MIT' }],
+  ] as Array<[string, string, unknown]>)(
+    '清单里显式非法 license %s → pack 失败且不产出包（不静默回落 AGPL）',
+    async (_label, safeName, license) => {
+      const dir = await makeModuleWithLicense(`license-invalid-${safeName}`, license);
+      const out = join(work, `out-invalid-${safeName}`);
       // 打包前校验即拒：modulePackageFiles 抛错（不会走到 writeTarball），packModuleDir 同拒
       await expect(modulePackageFiles({ dir })).rejects.toThrow(/license/);
       await expect(packModuleDir({ dir, outDir: out })).rejects.toThrow(/license/);
@@ -388,8 +372,8 @@ describe('生成的 package.json.license（manifest.license，issue #292）', ()
     },
   );
 
-  it('YAML 真正省略 license → pack 回落 AGPL-3.0-only（且不伪造 manifest.json.license）', async () => {
-    const dir = await makeModuleWithLicenseLines('license-yaml-omitted', []);
+  it('清单真正省略 license → pack 回落 AGPL-3.0-only（且不伪造 manifest.json.license）', async () => {
+    const dir = await makeModuleWithLicense('license-omitted');
     const { manifest, files } = await modulePackageFiles({ dir });
     const pkg = JSON.parse(files.find((f) => f.name === 'package.json')!.data.toString('utf8')) as {
       license: string;

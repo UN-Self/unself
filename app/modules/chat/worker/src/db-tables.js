@@ -4,7 +4,7 @@
 // shared 落点建的表带 chat_ 前缀、dedicated 不带；为保持上游件逐字节一致，
 // 只在 D1 绑定边界做一次 SQL 标识符替换，不改任何上游 SQL 文件。
 
-/** 本模块逻辑表名，严格与 manifest.yaml tables 一致（顺序即 manifest 顺序）。 */
+/** 本模块逻辑表名，严格与 `migrations/chat/` 基线建表一致（顺序即基线的建表顺序）。 */
 export const CHAT_TABLES = Object.freeze([
   'users',
   'channels',
