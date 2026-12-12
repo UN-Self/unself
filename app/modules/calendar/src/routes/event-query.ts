@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Context } from 'hono';
 import { requireAuth, type AppEnv } from '../auth';
-import { queryEvents, QueryError } from '../events/query';
+import { queryMyCalendar, QueryError } from '../events/query';
 
 export async function listEvents(c: Context<AppEnv>): Promise<Response> {
   const blocked = await requireAuth(c);
@@ -13,7 +13,13 @@ export async function listEvents(c: Context<AppEnv>): Promise<Response> {
   const to = Number(toRaw);
   if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || Math.abs(from) > 8640000000000000 || Math.abs(to) > 8640000000000000 || from >= to) return c.json({ error: 'range_invalid' }, 400);
   try {
-    const events = await queryEvents(c.env.DB, from, to, (c.req.query('keyword') ?? '').trim());
+    const events = await queryMyCalendar(
+      c.env.DB,
+      c.get('claims').sub,
+      from,
+      to,
+      (c.req.query('keyword') ?? '').trim(),
+    );
     return c.json({ events });
   } catch (error) {
     if (error instanceof QueryError) {

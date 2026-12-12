@@ -13,11 +13,21 @@
 
 ## 接口
 
-- `PATCH /api/events/:id`：改字段，必带 `baseVersion`（提交时的基准版本，与删除侧同名）；200 回 `{ event, version }`，409 回 `{ error: version_conflict, event, version, actorName }`
-- `GET /api/events/:id`：读详情，软删一律 404。归模块自有：变更流只给 eventId，撞车对比必须靠它取完整日程；后续查组若有详情接口再统一口径。
+**0.5.0 起是每人独立日历**：列表只回「我发布的」∪「我接受了的」；改一条事件 = 发布一条新事件；
+被邀请的人不能改，只能联系发布者。
+
+- `GET /api/events?from=&to=&keyword=`：我的日历窗口查询（含 RRULE 展开与排序，上限 500 条）。每项带 `relation`（owner/shared）、`shareState`、`struck`（划线态：发布者删了/改期替换了/取消了）
+- `POST /api/events`：发布。同标题（去首尾空格、忽略大小写）+ 同起止 + 同全天的已存在时 200 回 `{ event, duplicate: true }`，不重复建
+- `PATCH /api/events/:id`：发布者改期 = **发布新事件**，201 回 `{ event, previousId }`；旧那条标 `status='replaced'`；被邀请的人按 `pending` 重新收一次邀请。非发布者 403
+- `DELETE /api/events/:id`：发布者删 = 软删（自己被邀请的人看到的是划线态）；接受者删 = 只摘掉自己那条关系（`detached: true`），事件行不动
+- `GET /api/events/:id`：发布者或被邀请过的人可见，其余 404
+- `POST /api/events/:id/invite`：发布者邀请某人（body `{ userId }`），落一条 `pending`
+- `POST /api/events/:id/share`：发布者取分享链接，200 回 `{ path: 'i/<token>' }`（可转发到别的模块渲染成卡片）
+- `GET /api/i/:token` / `POST /api/i/:token/respond`：卡片摘要与接受/拒绝（body `{ state: 'accepted' | 'declined' }`）
+- `POST /api/events/:id/respond`：站内邀请的表态（邀请流程里没有分享令牌）
+- `GET /api/invites`：我收到的待处理邀请
 - `GET /api/events/changes?since=`：变更流，`since` 含当毫秒，cursor 只前进，单次上限 200
-- `GET /api/events?from=&to=&keyword=`：日程窗口查询（含 RRULE 展开与排序，上限 500 条），详情仍走 `GET /api/events/:id`
-- `POST /api/feed-token`：生成订阅链接，200 回 `{ feedPath }`；`DELETE /api/feed-token` 撤销；`GET /api/feed/:token.ics` 输出日历（挂 `/api/` 下：装配态非 `/api/` 的 GET 由静态资产层接管）。数据库只存令牌 SHA-256 哈希。
+- `POST /api/feed-token`：生成订阅链接，200 回 `{ feedPath }`；`DELETE /api/feed-token` 撤销；`GET /api/feed/:token.ics` 输出**我自己的日历**（被删/被替换/被取消的条目写 `STATUS:CANCELLED`，第三方日历据此划掉）。数据库只存令牌哈希。
 - `GET /api/health`、`GET /life/export`、`POST /life/purge`：平台约定接口
 
 ## 运行
@@ -93,7 +103,9 @@ pnpm --filter @unself/calendar-frontend dev
 ## 已知限制
 
 - 订阅令牌不过期；停用成员无法自撤已发出的订阅链接（撤销需要登录态，走 `DELETE /api/feed-token`）。
-- 订阅链接即凭证：拿到链接即拥有该实例全部日程（含软删除之外的所有数据）的读权限，请勿外传；泄露后在页面上「撤销订阅」换新链接，旧链接立即失效。
+- 订阅链接即凭证：拿到链接即拥有**该用户自己的日历**（我发布的 + 我接受的）读权限，请勿外传；泄露后在页面上「撤销订阅」换新链接，旧链接立即失效。
+- 邀请目前只落在日历内（「收到邀请」列表 + 半透明待同意条目）：平台通知中心还没有「模块 → core」的投递口，等那条契约落地再挂。
+- 分享链接是给「别的模块渲染成卡片」用的：摘要接口 `GET /api/i/:token` 需要登录态，转发到公开频道时别人点开要有平台登录。
 - 默认日志级别（info）下，Wrangler 会把每次请求路径（含订阅令牌明文）写进日志；本地启动命令建议带 `--log-level warn`，部署环境按平台日志策略自查。
 - 查询超 500 条返回 400（`too_many_events`）要求缩小范围，是报错不是截断。
 
