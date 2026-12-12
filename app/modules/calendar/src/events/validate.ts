@@ -115,14 +115,13 @@ export function validatePatch(raw: unknown, base: EventRow): ValidateResult {
     return fail('body_must_be_object');
   }
 
-  // 并发令牌：必填，正整数
-  if (!(BASE_VERSION_FIELD in raw)) {
-    return fail('baseVersion_required', BASE_VERSION_FIELD);
-  }
-  const baseVersion = raw[BASE_VERSION_FIELD];
-  if (!isInteger(baseVersion) || baseVersion < 1) {
+  // 并发令牌：0.5.0 起改事件 = 发一条新事件，不再按版本覆盖同一条；带了这个字段就照旧校形状，
+  // 不带也行（前端新代码已不再发它）。
+  const baseVersionRaw = BASE_VERSION_FIELD in raw ? raw[BASE_VERSION_FIELD] : 1;
+  if (!isInteger(baseVersionRaw) || baseVersionRaw < 1) {
     return fail('baseVersion_invalid', BASE_VERSION_FIELD);
   }
+  const baseVersion = baseVersionRaw;
 
   const baseEvent = rowToEvent(base);
   const allowed = new Set<string>([...EDITABLE_FIELDS, BASE_VERSION_FIELD]);
@@ -189,6 +188,8 @@ export function validatePatch(raw: unknown, base: EventRow): ValidateResult {
     if (typeof value !== 'string' || !EVENT_STATUSES.includes(value as EventStatus)) {
       return fail('status_invalid', 'status');
     }
+    // replaced 是系统在改期时写的标记，不接受从请求里人为设置
+    if (value === 'replaced') return fail('status_invalid', 'status');
     patch.status = value as EventStatus;
   }
   if ('responseState' in raw) {

@@ -2,19 +2,16 @@
 <script setup lang="ts">
 import { AlignLeft, Clock, MapPin, X } from 'lucide-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
-import type { CalendarEvent } from '../../../src/types'
+import type { CalendarEvent } from '../lib/api'
 import {
   ApiError,
   AuthExpiredError,
   EventGoneError,
-  VersionConflictError,
   createEvent,
-  deleteEvent,
   patchEvent,
 } from '../lib/api'
 import DateRangeField from './DateRangeField.vue'
 import TimeField from './TimeField.vue'
-import type { Draft } from '../lib/draft'
 import { fromZonedInput, toZonedInput } from '../lib/time'
 
 /**
@@ -31,8 +28,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   saved: [event: CalendarEvent]
-  deleted: [id: string]
-  conflict: [payload: { latest: CalendarEvent; actorName: string | null; draft: Draft }]
   authExpired: []
 }>()
 
@@ -51,7 +46,6 @@ const endDate = ref(toZonedInput(endAt, zone).slice(0, 10))
 const endTime = ref(toZonedInput(endAt, zone).slice(11, 16))
 const titleInput = ref<HTMLInputElement | null>(null)
 const saving = ref(false)
-const deleting = ref(false)
 const error = ref('')
 
 const isEdit = computed(() => props.mode === 'edit')
@@ -65,19 +59,6 @@ onMounted(() => {
 watch(startDate, (value) => {
   if (endDate.value < value) endDate.value = value
 })
-
-function draft(): Draft {
-  return {
-    title: title.value,
-    description: description.value,
-    location: location.value,
-    startDate: startDate.value,
-    startTime: startTime.value,
-    endDate: endDate.value,
-    endTime: endTime.value,
-    allDay: allDay.value,
-  }
-}
 
 /** 全天日程按整天存：起止都落在该时区的 00:00。 */
 function resolveTimes(): { startAt: number; endAt: number } | null {
@@ -101,7 +82,7 @@ function describe(error: unknown): string {
       title_too_long: '标题最多 200 字',
       start_must_be_before_end: '结束时间要晚于开始时间',
       timezone_invalid: '时区不可用',
-      forbidden: '只有创建者可以删除这条日程',
+      forbidden: '只有发布者可以改这条日程',
     }
     return (error.code && messages[error.code]) ?? error.message
   }
@@ -135,17 +116,14 @@ async function save(): Promise<void> {
       allDay: allDay.value,
       timezone: zone,
     }
-    const saved = isEdit.value && base
-      ? await patchEvent(base.id, { ...payload, baseVersion: base.version })
-      : await createEvent(payload)
-    emit('saved', saved)
+    // 改期＝再发一条新事件（旧那条变成被替换），所以保存后拿到的是一条新 id
+    const event = isEdit.value && base
+      ? (await patchEvent(base.id, payload)).event
+      : (await createEvent(payload)).event
+    emit('saved', event)
   } catch (err) {
     if (err instanceof AuthExpiredError) {
       emit('authExpired')
-      return
-    }
-    if (err instanceof VersionConflictError) {
-      emit('conflict', { latest: err.event, actorName: err.actorName, draft: draft() })
       return
     }
     if (err instanceof EventGoneError) {
@@ -155,28 +133,6 @@ async function save(): Promise<void> {
     error.value = describe(err)
   } finally {
     saving.value = false
-  }
-}
-
-async function remove(): Promise<void> {
-  if (!base) return
-  error.value = ''
-  deleting.value = true
-  try {
-    await deleteEvent(base.id, base.version)
-    emit('deleted', base.id)
-  } catch (err) {
-    if (err instanceof AuthExpiredError) {
-      emit('authExpired')
-      return
-    }
-    if (err instanceof VersionConflictError) {
-      emit('conflict', { latest: err.event, actorName: err.actorName, draft: draft() })
-      return
-    }
-    error.value = describe(err)
-  } finally {
-    deleting.value = false
   }
 }
 </script>
@@ -229,9 +185,6 @@ async function remove(): Promise<void> {
       <p v-if="error" class="error" role="alert">{{ error }}</p>
 
       <div class="footer">
-        <button v-if="isEdit" type="button" class="danger-text" :disabled="deleting" @click="remove">
-          {{ deleting ? '删除中…' : '删除' }}
-        </button>
         <span class="spacer" />
         <button type="button" class="ghost" @click="emit('close')">取消</button>
         <button type="submit" class="primary" :disabled="saving">
@@ -370,8 +323,7 @@ async function remove(): Promise<void> {
 .spacer { flex: 1; }
 
 button.ghost,
-button.primary,
-button.danger-text {
+button.primary {
   font: inherit;
   font-size: var(--unself-font-size-sm);
   border-radius: var(--unself-radius-md);
@@ -396,14 +348,6 @@ button.primary {
 
 button.primary:hover { background: var(--unself-color-primary-hover); }
 button.primary:disabled { opacity: 0.6; cursor: default; }
-
-button.danger-text {
-  color: var(--unself-color-danger);
-  background: transparent;
-  border: 1px solid transparent;
-}
-
-button.danger-text:hover { background: var(--unself-color-danger-soft); }
 
 @media (prefers-reduced-motion: reduce) {
   .row input, .row textarea, button { transition: none; }

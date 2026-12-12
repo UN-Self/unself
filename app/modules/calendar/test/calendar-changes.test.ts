@@ -108,7 +108,7 @@ describe('GET /api/events/changes', () => {
     expect(body.cursor).toBe(9000);
   });
 
-  it('PATCH 成功后立即可见（不带 exclude 自己能看到，带则被排除）', async () => {
+  it('PATCH（改期即发新事件）后流水立即可见：旧条 replaced、新条 created', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a', name: '黄一' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 1 });
@@ -118,21 +118,25 @@ describe('GET /api/events/changes', () => {
       {
         method: 'PATCH',
         headers: { 'content-type': 'application/json', ...authHeaders(token) },
-        body: JSON.stringify({ title: '改一下', baseVersion: 1 }),
+        body: JSON.stringify({ title: '改一下' }),
       },
       env,
     );
-    expect(patched.status).toBe(200);
+    expect(patched.status).toBe(201);
+    const { event } = (await patched.json()) as { event: { id: string } };
 
     const all = (await (await listChanges('', authHeaders(token))).json()) as ChangesBody;
-    expect(all.changes).toHaveLength(1);
-    expect(all.changes[0]!.changedFields).toEqual(['title']);
-    expect(all.changes[0]!.actorName).toBe('黄一');
+    expect(all.changes).toHaveLength(2);
+    const created = all.changes.find((c) => c.eventId === event.id);
+    const replaced = all.changes.find((c) => c.eventId === 'evt_1');
+    expect(created?.changedFields).toEqual(['created']);
+    expect(created?.actorName).toBe('黄一');
+    expect(replaced?.changedFields).toEqual(['replaced']);
 
     const excluded = (await (
       await listChanges('?excludeEventId=evt_1', authHeaders(token))
     ).json()) as ChangesBody;
-    expect(excluded.changes).toHaveLength(0);
+    expect(excluded.changes.map((c) => c.eventId)).toEqual([event.id]);
   });
 
   it('since 非法 → 400；无 token → 401', async () => {

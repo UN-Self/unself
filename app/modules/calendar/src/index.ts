@@ -6,6 +6,7 @@ import { listChanges } from './routes/changes';
 import { createEvent, deleteEvent, getEvent, patchEvent } from './routes/events';
 import { listEvents } from './routes/event-query';
 import { createFeedToken, deleteFeedToken, getFeed } from './routes/feed';
+import { getInvite, inviteToEvent, listInvites, respondToInvite, respondToInvitedEvent, shareEvent } from './routes/shares';
 
 /** 模块入口：只挂载路由与生命周期端点，业务实现放各自文件，避免多人改同一处。 */
 
@@ -30,6 +31,13 @@ app.post('/api/events', createEvent);
 app.get('/api/events/:id', getEvent);
 app.patch('/api/events/:id', patchEvent);
 app.delete('/api/events/:id', deleteEvent);
+// 邀请与订阅（0.5.0）：分享链接里的令牌走 /api/i/:token，卡片靠它渲染
+app.post('/api/events/:id/invite', inviteToEvent);
+app.post('/api/events/:id/share', shareEvent);
+app.post('/api/events/:id/respond', respondToInvitedEvent);
+app.get('/api/invites', listInvites);
+app.get('/api/i/:token', getInvite);
+app.post('/api/i/:token/respond', respondToInvite);
 // feed 挂 /api/ 下：装配态 wrapper 把非 /api/ 的 GET 交给静态资产层，/feed/… 会被吞（见 routes/feed.ts）
 app.post('/api/feed-token', createFeedToken);
 app.delete('/api/feed-token', deleteFeedToken);
