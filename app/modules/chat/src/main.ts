@@ -34,14 +34,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { manifestFromYamlText } from '@unself/sdk';
-import {
-  applyModuleMigrations,
-  createPostgresD1,
-  createSqliteD1,
-  readModuleMigrations,
-  startDialHome,
-  type DurableObjectNamespaceLike,
-} from '@unself/sdk/host';
+import { startDialHome, type DurableObjectNamespaceLike } from '@unself/sdk/host';
+import { createPostgresD1 } from '@unself/sdk/host/pg';
+import { createSqliteD1 } from '@unself/sdk/host/sqlite';
+import { applyModuleMigrations, readModuleMigrations } from '@unself/sdk/host/migrations';
 
 import app, { ChannelRoom, Scheduler, UserInbox } from '../worker/src/index.js';
 import { serveAssetsFrom } from './static';

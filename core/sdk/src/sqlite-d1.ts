@@ -18,15 +18,12 @@
  * 事务里不能有 await（await 会让出微任务，别的请求的语句挤进同一事务）。
  *
  * 迁移记账（`applyModuleMigrations`，按文件名）在 d1-migrations.ts：两种方言共用一份
- * 记账逻辑，本文件只声明自己的方言标记。
+ * 记账逻辑，本文件只声明自己的方言标记。它走自己的入口（`@unself/sdk/host/migrations`），
+ * **不在本文件再导出**——否则同时 import sqlite 入口与迁移入口的模块会拿到两份迁移代码。
  */
 import { DatabaseSync } from 'node:sqlite';
 
 import type { ModuleMigrationTarget } from './d1-migrations.js';
-
-// 迁移执行面（按文件名记账）对两种方言通用：同一个 `applyModuleMigrations` 坐进任一适配器。
-export { applyModuleMigrations, readModuleMigrations } from './d1-migrations.js';
-export type { ModuleMigrationFile, ModuleMigrationReport } from './d1-migrations.js';
 
 /** D1 的 `meta`（这里只填模块真正会读的几项）。 */
 export interface SqliteD1Meta {
