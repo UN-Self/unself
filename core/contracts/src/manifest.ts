@@ -88,8 +88,8 @@ export const ModuleManifestSchema = z
   .object({
     /** 模块 id：默认命名来源，不是实例身份（实例 id 由 core 定，见 docs/modules.md 第 8 节）；小写字母开头。 */
     id: z.string().regex(/^[a-z][a-z0-9-]+$/),
-    /** semver 版本号（x.y.z）；实例侧确切版本另记在 unself.lock。 */
-    version: z.string().regex(/^\d+\.\d+\.\d+$/),
+    /** semver 版本号（x.y.z，允许 -预发布 段——测试包流水线用 0.5.1-test.<分支>.<sha> 这样的版本）；实例侧确切版本另记在 unself.lock。 */
+    version: z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/),
     /** 本模块支持跑在哪（决定可选的部署 mode，决策 #54）；至少一项。 */
     runtimes: z.array(ModuleRuntimeSchema).min(1),
     /** 挂载路由建议值，必须以 /m/ 开头；同域路径制下由装配器生成 /m/<id>/*。 */

@@ -58,8 +58,8 @@ export interface ModulePackageInput {
   version?: string;
 }
 
-/** semver（与 manifest.version 同规：严格 x.y.z）。 */
-const SEMVER_RE = /^\d+\.\d+\.\d+$/;
+/** semver（与 manifest.version 同规：x.y.z，允许 -预发布 段）。 */
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 /** npm 包名（含可选 scope；小写，不校验 registry 保留名）。 */
 const NPM_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
