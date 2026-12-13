@@ -411,6 +411,12 @@ watch(() => props.events, items => {
   text-decoration: line-through;
 }
 
+/* 月视图事件没有内层 title，划线落在事件本体与时间上 */
+.grid :deep(.sx__month-grid-event.is-struck),
+.grid :deep(.sx__month-grid-event.is-struck .sx__month-grid-event-time) {
+  text-decoration: line-through;
+}
+
 .grid :deep(.sx__month-grid-day.sx__saturday),
 .grid :deep(.sx__month-grid-day.sx__sunday) { background: var(--unself-color-bg); }
 
