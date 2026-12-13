@@ -5,6 +5,6 @@
     "worker",
     "node"
   ],
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "团队日历（日程查询、重复展开与 iCal 订阅）"
 }

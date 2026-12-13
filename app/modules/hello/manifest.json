@@ -4,7 +4,7 @@
   "runtimes": [
     "worker"
   ],
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "hello world 演示模块（SDK 存储计数器）",
   "permissions": [
     "storage"
