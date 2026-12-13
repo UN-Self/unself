@@ -54,18 +54,6 @@ export interface ShareRow {
   responded_at: number | null;
 }
 
-/** 变更流水行（calendar_event_changes）。 */
-export interface ChangeRow {
-  id: string;
-  event_id: string;
-  actor_id: string;
-  actor_name: string | null;
-  from_version: number;
-  to_version: number;
-  changed_fields: string;
-  created_at: number;
-}
-
 /** 对外的日程形状（API 名）。 */
 export interface CalendarEvent {
   id: string;
@@ -89,16 +77,7 @@ export interface CalendarEvent {
   replacedBy: string | null;
 }
 
-/** 对外的变更形状（GET /api/events/changes 的元素）。 */
-export interface EventChange {
-  eventId: string;
-  actorName: string;
-  toVersion: number;
-  changedFields: string[];
-  createdAt: number;
-}
-
-/** 可编辑字段（PATCH 允许出现的业务字段，顺序即变更记录的排序依据）。 */
+/** 可编辑字段（PATCH 允许出现的业务字段）。 */
 export const EDITABLE_FIELDS = [
   'title',
   'description',

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-/** 21 位 URL-safe id（字符集与接口文档的 nanoid 口径一致）；id / 变更记录 / 分享令牌共用。 */
+/** 21 位 URL-safe id（字符集与接口文档的 nanoid 口径一致）；id / 分享令牌共用。 */
 const ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
 
 export function newId(length = 21): string {

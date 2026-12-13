@@ -202,7 +202,7 @@ export function validatePatch(raw: unknown, base: EventRow): ValidateResult {
     patch.responseState = value === null ? null : (value as ResponseState);
   }
 
-  // 至少改一个业务字段：只有 baseVersion 的请求没有意义，还会白写一条空变更记录
+  // 至少改一个业务字段：只有 baseVersion 的请求没有意义
   const touched = EDITABLE_FIELDS.filter((field) => field in patch);
   if (touched.length === 0) {
     return fail('empty_patch');
@@ -224,7 +224,7 @@ export function validatePatch(raw: unknown, base: EventRow): ValidateResult {
 
   const changedFields = diffFields(baseEvent, next);
 
-  // 业务字段真的没变：不写库、不写流水，直接回当前值（幂等）
+  // 业务字段真的没变：不写库，直接回当前值（幂等）
   if (changedFields.length === 0) {
     return { ok: true, patch, columns: [], next: baseEvent, changedFields: [] };
   }

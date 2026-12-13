@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { ChangeRow, EventRow, ShareRow, ShareState } from '../types';
+import type { EventRow, ShareRow, ShareState } from '../types';
 import type { ColumnPatch } from './validate';
 
-/** 日程数据库操作（A-2）：D1 无事务，并发靠带版本号的条件 UPDATE，流水独立 INSERT 失败不影响主表。 */
+/** 日程数据库操作（A-2）：D1 无事务，并发靠带版本号的条件 UPDATE。 */
 
 /** 查一条（含软删的行，调用方自己判 deleted_at）。 */
 export async function findEvent(db: D1Database, id: string): Promise<EventRow | null> {
@@ -53,80 +53,6 @@ export async function softDeleteEvent(
     .bind(deletedAt, deletedAt, id, expectedVersion)
     .run();
   return result.meta.changes ?? 0;
-}
-
-/** 写一条变更记录（独立 INSERT，失败不回滚主表）。 */
-export async function insertChange(
-  db: D1Database,
-  change: {
-    id: string;
-    eventId: string;
-    actorId: string;
-    actorName: string;
-    fromVersion: number;
-    toVersion: number;
-    changedFields: string[];
-  },
-  now: number,
-): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO calendar_event_changes
-        (id, event_id, actor_id, actor_name, from_version, to_version, changed_fields, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      change.id,
-      change.eventId,
-      change.actorId,
-      change.actorName,
-      change.fromVersion,
-      change.toVersion,
-      JSON.stringify(change.changedFields),
-      now,
-    )
-    .run();
-}
-
-/** 该日程最近一条变更的操作者名，供 409 让前端显示撞车的人。 */
-export async function findLatestActorName(
-  db: D1Database,
-  eventId: string,
-): Promise<string | null> {
-  const row = await db
-    .prepare(
-      `SELECT actor_name FROM calendar_event_changes
-        WHERE event_id = ?
-        ORDER BY created_at DESC, id DESC
-        LIMIT 1`,
-    )
-    .bind(eventId)
-    .first<{ actor_name: string }>();
-  return row?.actor_name ?? null;
-}
-
-/** 变更流：since 之后（含当毫秒）的流水，可排除某条日程；重复尾由前端去重。 */
-export async function listChanges(
-  db: D1Database,
-  since: number,
-  excludeEventId: string | null,
-  limit: number,
-): Promise<ChangeRow[]> {
-  // where 只取自下面两个固定串，不拼用户输入
-  const where = excludeEventId
-    ? 'created_at >= ? AND event_id != ?'
-    : 'created_at >= ?';
-  const binds = excludeEventId ? [since, excludeEventId, limit] : [since, limit];
-  const result = await db
-    .prepare(
-      `SELECT * FROM calendar_event_changes
-        WHERE ${where}
-        ORDER BY created_at ASC, id ASC
-        LIMIT ?`,
-    )
-    .bind(...binds)
-    .all<ChangeRow>();
-  return result.results;
 }
 
 /** 新建：一次性 INSERT 整行（version=1、未删除）。id/uid 由调用方生成。 */
@@ -292,6 +218,21 @@ export async function markReplaced(
     .bind(newId, now, oldId)
     .run();
   return result.meta.changes ?? 0;
+}
+
+/**
+ * 硬删一行（无软删痕迹）。只用于写路径的回滚：改期时新行已落库、旧行却没领走。
+ * 条件带 organizer_id：只可能删自己刚插的那条，不误伤别人的数据。
+ */
+export async function hardDeleteEvent(
+  db: D1Database,
+  id: string,
+  organizerId: string,
+): Promise<void> {
+  await db
+    .prepare('DELETE FROM calendar_events WHERE id = ? AND organizer_id = ?')
+    .bind(id, organizerId)
+    .run();
 }
 
 /** 「同一条日程」的判定式：标题去空格不区分大小写 + 起止相同 + 全天标志相同。 */

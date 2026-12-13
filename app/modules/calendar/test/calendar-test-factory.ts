@@ -95,32 +95,6 @@ export function seedEvent(db: CalendarTestDb, options: SeedEventOptions = {}): s
   return id;
 }
 
-/** 种子变更流水（用于同一毫秒多条这类只能靠直插构造的用例）。 */
-export function seedChange(
-  db: CalendarTestDb,
-  options: {
-    id: string;
-    eventId: string;
-    actorName?: string;
-    toVersion?: number;
-    changedFields?: string[];
-    createdAt: number;
-  },
-): void {
-  db.run(
-    `INSERT INTO calendar_event_changes
-      (id, event_id, actor_id, actor_name, from_version, to_version, changed_fields, created_at)
-     VALUES (?, ?, 'u_b', ?, ?, ?, ?, ?)`,
-    options.id,
-    options.eventId,
-    options.actorName ?? '黄二',
-    (options.toVersion ?? 2) - 1,
-    options.toVersion ?? 2,
-    JSON.stringify(options.changedFields ?? ['title']),
-    options.createdAt,
-  );
-}
-
 /** 签发侧：每用例一把 ES256 密钥，公钥按 JWKS 注入 env；aud 固定 calendar，不能跨模块重放。 */
 export interface MintSetup {
   makeToken: (overrides?: Record<string, unknown>, expOffset?: number) => Promise<string>;

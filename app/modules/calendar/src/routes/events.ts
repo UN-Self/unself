@@ -7,7 +7,7 @@ import {
   findEvent,
   findOwnDuplicate,
   findShare,
-  insertChange,
+  hardDeleteEvent,
   insertEvent,
   insertShareIfAbsent,
   listSharesOfEvent,
@@ -29,7 +29,7 @@ function unchanged(c: Context<AppEnv>, row: EventRow): Response {
   return c.json({ event: rowToEvent(row) });
 }
 
-/** 新建：验 token → 校验 → 去重 → 落库（version=1）→ 写 created 流水 → 201。 */
+/** 新建：验 token → 校验 → 去重 → 落库（version=1）→ 201。 */
 export async function createEvent(c: Context<AppEnv>): Promise<Response> {
   const blocked = await requireAuth(c);
   if (blocked) return blocked;
@@ -88,7 +88,6 @@ export async function createEvent(c: Context<AppEnv>): Promise<Response> {
   } satisfies EventRow;
 
   await insertEvent(c.env.DB, row);
-  await writeChange(c, row.id, claims.sub, claims.name ?? claims.sub, 0, 1, ['created'], now);
 
   const created = await findEvent(c.env.DB, id);
   return c.json({ event: rowToEvent(created ?? row) }, 201);
@@ -160,6 +159,8 @@ export async function patchEvent(c: Context<AppEnv>): Promise<Response> {
   await insertEvent(c.env.DB, created);
   const replaced = await markReplaced(c.env.DB, row.id, newEventId, now);
   if (replaced === 0) {
+    // 并发窗口：旧行已被别路领走。新行已经落库了，先硬删掉再回 404，不留孤儿行。
+    await hardDeleteEvent(c.env.DB, newEventId, claims.sub);
     return c.json({ error: 'not_found' }, 404);
   }
 
@@ -169,18 +170,6 @@ export async function patchEvent(c: Context<AppEnv>): Promise<Response> {
       await insertShareIfAbsent(c.env.DB, newEventId, share.user_id, now);
     }
   }
-
-  await writeChange(c, newEventId, claims.sub, claims.name ?? claims.sub, 0, 1, ['created'], now);
-  await writeChange(
-    c,
-    row.id,
-    claims.sub,
-    claims.name ?? claims.sub,
-    row.version,
-    row.version,
-    ['replaced'],
-    now,
-  );
 
   const saved = await findEvent(c.env.DB, newEventId);
   return c.json({ event: rowToEvent(saved ?? created), previousId: row.id }, 201);
@@ -204,16 +193,6 @@ export async function deleteEvent(c: Context<AppEnv>): Promise<Response> {
     if (row.deleted_at !== null) return c.json({ error: 'not_found' }, 404);
     const now = Date.now();
     await softDeleteEvent(c.env.DB, row.id, row.version, now);
-    await writeChange(
-      c,
-      row.id,
-      claims.sub,
-      claims.name ?? claims.sub,
-      row.version,
-      row.version + 1,
-      ['deleted'],
-      now,
-    );
     return c.json({ ok: true, id: row.id });
   }
 
@@ -237,28 +216,6 @@ export async function getEvent(c: Context<AppEnv>): Promise<Response> {
     if (!share) return c.json({ error: 'not_found' }, 404);
   }
   return c.json({ event: rowToEvent(row) });
-}
-
-/** 变更流水独立写：失败不回滚主表（同旧口径）。 */
-async function writeChange(
-  c: Context<AppEnv>,
-  eventId: string,
-  actorId: string,
-  actorName: string,
-  fromVersion: number,
-  toVersion: number,
-  changedFields: string[],
-  now: number,
-): Promise<void> {
-  try {
-    await insertChange(
-      c.env.DB,
-      { id: newId(), eventId, actorId, actorName, fromVersion, toVersion, changedFields },
-      now,
-    );
-  } catch {
-    // 有意留空：下一次变更会写入新的记录
-  }
 }
 
 /** validatePatch 导出的列补丁在别处也用（保持引用不漂）。 */
