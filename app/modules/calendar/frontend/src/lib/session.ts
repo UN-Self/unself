@@ -1,25 +1,44 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { createModuleSDK, resolveShellOrigin } from '@unself/sdk'
+import { createModuleApi, createModuleSDK, resolveShellOrigin } from '@unself/sdk'
 import type { ModuleSDK } from '@unself/sdk'
+
+/** 成员目录项（对拍 core `GET /api/module-api/acl/members`）：只够选人用，不带邮箱/角色。 */
+export interface DirectoryMember {
+  id: string
+  displayName: string | null
+  avatarUrl: string | null
+}
 
 /** 日历 SDK 会话：ready 握手拿 token 后静默续期，token 只存内存。 */
 export interface CalendarSession {
   sdk: ModuleSDK
   getToken(): string | null
   handshake(timeoutMs?: number): Promise<void>
+  /** 可选成员名单（core 的 acl 目录：只回 active、已排除自己，按显示名过滤）。 */
+  listMembers(keyword?: string): Promise<DirectoryMember[]>
   dispose(): void
 }
 
 const HANDSHAKE_TIMEOUT_MS = 15_000
 
 export function createCalendarSession(): CalendarSession {
+  const shellOrigin = resolveShellOrigin()
   const sdk = createModuleSDK({
     moduleId: 'calendar',
-    coreOrigin: resolveShellOrigin(),
+    coreOrigin: shellOrigin,
   })
 
   let latestToken: string | null = null
   let waiter: ((token: string) => void) | null = null
+
+  // 模块 → core 的通道（决策 #63）：同样只带内存里的模块 token，基准是壳的 origin。
+  // 拿不到壳 origin（既无祖先也无 meta）就不建这个客户端——名单功能会走「没匹配到」。
+  const coreApi = shellOrigin
+    ? createModuleApi({
+        coreOrigin: shellOrigin,
+        getToken: () => latestToken ?? undefined,
+      })
+    : null
 
   const adopt = (token: string): void => {
     latestToken = token
@@ -55,6 +74,16 @@ export function createCalendarSession(): CalendarSession {
   return {
     sdk,
     getToken: () => latestToken,
+    async listMembers(keyword = ''): Promise<DirectoryMember[]> {
+      if (!coreApi) return []
+      const query = keyword.trim() ? `?keyword=${encodeURIComponent(keyword.trim())}` : ''
+      const res = await coreApi.request(`/api/module-api/acl/members${query}`)
+      if (!res.ok) {
+        throw new Error(res.status === 403 ? '没有读取成员名单的权限' : '读取成员名单失败')
+      }
+      const body = (await res.json()) as { members?: DirectoryMember[] }
+      return body.members ?? []
+    },
     handshake,
     dispose: () => {
       waiter = null

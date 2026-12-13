@@ -3,6 +3,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import EventQuery from './components/EventQuery.vue'
 import { setTokenProvider } from './lib/api'
+import { setMemberProvider } from './lib/directory'
 import { createCalendarSession } from './lib/session'
 
 /**
@@ -14,6 +15,8 @@ const handshakeReady = ref(false)
 
 const session = createCalendarSession()
 setTokenProvider(() => session.getToken())
+// 邀请弹窗要列成员：名单只能靠会话里的模块 token 去 core 的成员目录取
+setMemberProvider((keyword) => session.listMembers(keyword))
 
 onBeforeUnmount(() => session.dispose())
 

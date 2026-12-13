@@ -1,29 +1,132 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
 import { UserPlus, X } from 'lucide-vue-next'
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, AuthExpiredError, inviteEvent } from '../lib/api'
+import { listMembers } from '../lib/directory'
+import type { DirectoryMember } from '../lib/directory'
 
 /**
- * 邀请一个人：一个输入框 + 确认。拿不到成员列表接口，所以不做成员选择器。
- * 输入 userId 或用户名，服务端认哪个都行。
+ * 邀请一个人：一个输入框 + 下拉名单。
+ * 名单来自 core 的成员目录（模块面 acl：只回 active、已排除自己），服务端按显示名过滤；
+ * 手打与点选并存——手打的那串原样当账号提交，点选则用对方 id。
  */
 const props = defineProps<{ eventId: string }>()
 const emit = defineEmits<{ close: []; invited: []; authExpired: [] }>()
 
-const userId = ref('')
-const busy = ref(false)
+const query = ref('')
+const selected = ref<DirectoryMember | null>(null)
+const options = ref<DirectoryMember[]>([])
+const open = ref(false)
+const active = ref(-1)
+const loading = ref(false)
+const listError = ref('')
 const error = ref('')
+const busy = ref(false)
 const input = ref<HTMLInputElement | null>(null)
 
-onMounted(() => input.value?.focus())
+const DEBOUNCE_MS = 250
+let timer: ReturnType<typeof setTimeout> | null = null
+let reqId = 0
+
+function labelOf(member: DirectoryMember): string {
+  return member.displayName?.trim() || member.id
+}
+
+function initialOf(member: DirectoryMember): string {
+  return labelOf(member).slice(0, 1).toUpperCase()
+}
+
+async function load(keyword: string): Promise<void> {
+  const my = ++reqId
+  loading.value = true
+  try {
+    const list = await listMembers(keyword)
+    if (my !== reqId) return
+    options.value = list
+    listError.value = ''
+    active.value = list.length ? 0 : -1
+  } catch (err) {
+    if (my !== reqId) return
+    options.value = []
+    listError.value = err instanceof Error ? err.message : '读取成员名单失败'
+    active.value = -1
+  } finally {
+    if (my === reqId) {
+      loading.value = false
+      open.value = true
+    }
+  }
+}
+
+function schedule(keyword: string): void {
+  if (timer) clearTimeout(timer)
+  timer = setTimeout(() => void load(keyword), DEBOUNCE_MS)
+}
+
+function pick(member: DirectoryMember): void {
+  selected.value = member
+  query.value = labelOf(member)
+  options.value = []
+  open.value = false
+  active.value = -1
+}
+
+function onFocus(): void {
+  if (timer) clearTimeout(timer)
+  void load(selected.value ? '' : query.value)
+}
+
+watch(query, (value) => {
+  // 由 pick 写回来的那次不算改动
+  if (selected.value && value === labelOf(selected.value)) return
+  selected.value = null
+  schedule(value)
+})
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    if (open.value) {
+      open.value = false
+      return
+    }
+    emit('close')
+    return
+  }
+  if (!open.value || options.value.length === 0) return
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    active.value = (active.value + 1) % options.value.length
+    return
+  }
+  if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    active.value = (active.value - 1 + options.value.length) % options.value.length
+    return
+  }
+  if (event.key === 'Enter' && active.value >= 0) {
+    event.preventDefault()
+    const member = options.value[active.value]
+    if (member) pick(member)
+  }
+}
+
+onMounted(() => {
+  input.value?.focus()
+  void load('')
+})
+
+onBeforeUnmount(() => {
+  if (timer) clearTimeout(timer)
+})
 
 function describe(err: unknown): string {
   if (err instanceof ApiError) {
     const messages: Record<string, string> = {
       user_not_found: '找不到这个用户',
       forbidden: '只有发布者可以邀请',
-      user_id_required: '要填对方账号',
+      user_id_required: '要选一个人',
     }
     return (err.code && messages[err.code]) ?? err.message
   }
@@ -31,7 +134,7 @@ function describe(err: unknown): string {
 }
 
 async function submit(): Promise<void> {
-  const target = userId.value.trim()
+  const target = selected.value?.id ?? query.value.trim()
   error.value = ''
   if (!target) {
     input.value?.focus()
@@ -64,14 +167,49 @@ async function submit(): Promise<void> {
         <UserPlus :size="16" class="icon" aria-hidden="true" />
         <input
           ref="input"
-          v-model="userId"
+          v-model="query"
           type="text"
-          placeholder="对方账号"
-          aria-label="对方账号"
+          role="combobox"
+          placeholder="输入名字或账号"
+          aria-label="邀请谁"
+          aria-autocomplete="list"
+          aria-controls="invite-members"
+          :aria-expanded="open"
+          :aria-activedescendant="open && active >= 0 ? `invite-option-${active}` : undefined"
           autocomplete="off"
           spellcheck="false"
+          @focus="onFocus"
+          @keydown="onKeydown"
         />
       </div>
+
+      <ul v-if="open" id="invite-members" class="list" role="listbox" aria-label="成员">
+        <li
+          v-for="(member, index) in options"
+          :id="`invite-option-${index}`"
+          :key="member.id"
+          class="option"
+          :class="{ 'is-active': index === active }"
+          role="option"
+          :aria-selected="index === active"
+          @mousedown.prevent="pick(member)"
+          @mousemove="active = index"
+        >
+          <img
+            v-if="member.avatarUrl"
+            class="avatar"
+            :src="member.avatarUrl"
+            alt=""
+            aria-hidden="true"
+          />
+          <span v-else class="avatar avatar-initial" aria-hidden="true">{{ initialOf(member) }}</span>
+          <span class="name">{{ labelOf(member) }}</span>
+        </li>
+        <li v-if="loading" class="empty" role="presentation">读取中…</li>
+        <li v-else-if="options.length === 0" class="empty" role="presentation">
+          {{ listError || (query.trim() ? '没有匹配的成员' : '没有可邀请的成员') }}
+        </li>
+      </ul>
 
       <p v-if="error" class="error" role="alert">{{ error }}</p>
 
@@ -97,7 +235,10 @@ async function submit(): Promise<void> {
 
 .panel {
   position: relative;
+  display: flex;
+  flex-direction: column;
   inline-size: min(360px, 100%);
+  max-block-size: min(80dvh, 520px);
   padding: var(--unself-space-6) var(--unself-space-6) var(--unself-space-4);
   background: var(--unself-color-surface);
   border-radius: var(--unself-radius-lg);
@@ -125,7 +266,7 @@ async function submit(): Promise<void> {
   display: flex;
   align-items: center;
   gap: var(--unself-space-3);
-  margin-block-end: var(--unself-space-3);
+  flex: none;
 }
 
 .icon { flex: none; color: var(--unself-color-text-tertiary); }
@@ -147,8 +288,59 @@ async function submit(): Promise<void> {
 .row input:focus { border-color: var(--unself-color-primary); }
 .row input::placeholder { color: var(--unself-color-text-tertiary); }
 
+.list {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+  margin: var(--unself-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: var(--unself-space-3);
+  padding: var(--unself-space-2);
+  border-radius: var(--unself-radius-md);
+  cursor: pointer;
+}
+
+.option.is-active { background: var(--unself-color-surface-hover); }
+
+.avatar {
+  flex: none;
+  inline-size: 24px;
+  block-size: 24px;
+  border-radius: var(--unself-radius-full);
+  object-fit: cover;
+}
+
+.avatar-initial {
+  display: grid;
+  place-items: center;
+  font-size: var(--unself-font-size-sm);
+  color: var(--unself-color-text-tertiary);
+  background: var(--unself-color-bg);
+}
+
+.name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--unself-font-size-sm);
+  color: var(--unself-color-text);
+}
+
+.empty {
+  padding: var(--unself-space-2);
+  font-size: var(--unself-font-size-sm);
+  color: var(--unself-color-text-tertiary);
+}
+
 .error {
-  margin: 0 0 var(--unself-space-2);
+  margin: var(--unself-space-2) 0 0;
   font-size: var(--unself-font-size-sm);
   color: var(--unself-color-danger);
 }
@@ -157,6 +349,7 @@ async function submit(): Promise<void> {
   display: flex;
   align-items: center;
   gap: var(--unself-space-2);
+  flex: none;
   margin-block-start: var(--unself-space-4);
 }
 
@@ -188,6 +381,24 @@ button.primary {
 
 button.primary:hover { background: var(--unself-color-primary-hover); }
 button.primary:disabled { opacity: 0.6; cursor: default; }
+
+/* 手机：贴底铺满宽、只留上方圆角，名单区独占剩余高度 */
+@media (max-width: 480px) {
+  .scrim {
+    place-items: end stretch;
+    padding: 0;
+  }
+
+  .panel {
+    inline-size: 100%;
+    max-block-size: 78dvh;
+    border-start-start-radius: var(--unself-radius-lg);
+    border-start-end-radius: var(--unself-radius-lg);
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+    padding-block-end: max(var(--unself-space-3), env(safe-area-inset-bottom));
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .row input, button { transition: none; }
