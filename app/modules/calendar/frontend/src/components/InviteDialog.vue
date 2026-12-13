@@ -9,7 +9,7 @@ import type { DirectoryMember } from '../lib/directory'
 /**
  * 邀请一个人：一个输入框 + 下拉名单。
  * 名单来自 core 的成员目录（模块面 acl：只回 active、已排除自己），服务端按显示名过滤；
- * 手打与点选并存——手打的那串原样当账号提交，点选则用对方 id。
+ * 提交前把手打的字在已拉到的名单里精确对一次：对上就是那个人，对不上不发请求。
  */
 const props = defineProps<{ eventId: string }>()
 const emit = defineEmits<{ close: []; invited: []; authExpired: [] }>()
@@ -145,6 +145,11 @@ async function submit(): Promise<void> {
     const typed = query.value.trim()
     if (!typed) {
       input.value?.focus()
+      return
+    }
+    if (listError.value) {
+      // 名单本身没拉到（接口挂了/没权限）：这是故障，不是「这个人不存在」
+      error.value = listError.value
       return
     }
     const typedLower = typed.toLowerCase()
