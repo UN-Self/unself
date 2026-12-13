@@ -69,7 +69,7 @@ function apiBase(): string {
   return `${mountPrefix()}/api`
 }
 
-function mountPrefix(): string {
+export function mountPrefix(): string {
   return location.pathname.match(/^(\/m\/[^/]+)(?:\/|$)/)?.[1] ?? ''
 }
 

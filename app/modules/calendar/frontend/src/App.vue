@@ -2,16 +2,19 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import EventQuery from './components/EventQuery.vue'
-import { setTokenProvider } from './lib/api'
+import InviteLanding from './components/InviteLanding.vue'
+import { mountPrefix, setTokenProvider } from './lib/api'
 import { setMemberProvider } from './lib/directory'
 import { createCalendarSession } from './lib/session'
 
 /**
  * 模块页外壳：只做握手与错误展示，日历本体交给 EventQuery。
  * 没有假数据兜底——握手失败就亮错误（评审 #2：生产包不得静默换假数据）。
+ * 落点路径剥掉挂载前缀后首段是 i：分享链接落地页（没有 vue-router，按 pathname 分一次）。
  */
 const handshakeError = ref('')
 const handshakeReady = ref(false)
+const inviteToken = ref('')
 
 const session = createCalendarSession()
 setTokenProvider(() => session.getToken())
@@ -20,21 +23,47 @@ setMemberProvider((keyword) => session.listMembers(keyword))
 
 onBeforeUnmount(() => session.dispose())
 
-void (async () => {
-  try {
-    await session.handshake()
-    handshakeReady.value = true
-  } catch (err) {
-    handshakeError.value = err instanceof Error ? err.message : String(err)
-  }
-})()
+function resolveRoute(): void {
+  const rest = location.pathname.slice(mountPrefix().length)
+  const token = rest.match(/^\/i\/([^/]+)\/?$/)?.[1]
+  if (token) inviteToken.value = decodeURIComponent(token)
+}
+
+let connecting: Promise<void> | null = null
+
+function connect(): Promise<void> {
+  connecting ??= (async () => {
+    handshakeError.value = ''
+    try {
+      await session.handshake()
+      handshakeReady.value = true
+    } catch (err) {
+      handshakeError.value = err instanceof Error ? err.message : String(err)
+    } finally {
+      connecting = null
+    }
+  })()
+  return connecting
+}
+
+resolveRoute()
+void connect()
+
+/** 落地页重试：重新握手，成功后组件按 ready 再拉一次。 */
+function retry(): void {
+  handshakeReady.value = false
+  void connect()
+}
 </script>
 
 <template>
   <main class="page">
-    <p v-if="handshakeError" class="msg err">{{ handshakeError }}</p>
-    <p v-else-if="!handshakeReady" class="msg">正在连接平台…</p>
-    <EventQuery v-if="handshakeReady" />
+    <InviteLanding v-if="inviteToken" :token="inviteToken" :ready="handshakeReady" @retry="retry" />
+    <template v-else>
+      <p v-if="handshakeError" class="msg err">{{ handshakeError }}</p>
+      <p v-else-if="!handshakeReady" class="msg">正在连接平台…</p>
+      <EventQuery v-if="handshakeReady" />
+    </template>
   </main>
 </template>
 

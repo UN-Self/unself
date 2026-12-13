@@ -65,6 +65,9 @@ function schedule(keyword: string): void {
 }
 
 function pick(member: DirectoryMember): void {
+  // 选中即收摊：排下的 debounce 再跑会把下拉用旧关键词弹回来
+  if (timer) clearTimeout(timer)
+  timer = null
   selected.value = member
   query.value = labelOf(member)
   options.value = []
@@ -122,13 +125,14 @@ onBeforeUnmount(() => {
 })
 
 function describe(err: unknown): string {
-  if (err instanceof ApiError) {
+  if (err instanceof ApiError && err.code) {
     const messages: Record<string, string> = {
       user_not_found: '找不到这个用户',
-      forbidden: '只有发布者可以邀请',
-      user_id_required: '要选一个人',
+      cannot_invite_self: '不能邀请自己',
+      userId_required: '要选一个人',
     }
-    return (err.code && messages[err.code]) ?? err.message
+    const text = messages[err.code]
+    if (text) return text
   }
   return '邀请失败，请重试'
 }
