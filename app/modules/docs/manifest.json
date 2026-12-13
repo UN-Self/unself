@@ -1,6 +1,6 @@
 {
   "id": "docs",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "route": "/m/docs",
   "runtimes": [
     "node"
