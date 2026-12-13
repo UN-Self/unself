@@ -5,17 +5,21 @@
  * 这是「模块 → 平台」的方向性边界：模块后端（SDK 代理）持模块 token 调用，
  * 权限按注册表 manifest 快照的 permissions 声明放行（未声明 → 403）。
  *
- * 词表六项的落地状态（首版只实现有真实消费者的两个词，其余留 501 占位防静默假成功）：
+ * 词表六项的落地状态（只实现有真实消费者的词，其余留 501 占位防静默假成功）：
  * - storage：模块键值存储（module_kv，MODULES_DB）——真实现；**这是 `core` 级数据落点的唯一通道**
  *   （#248 决策 #55/#75 收敛（a)：模块 SDK 不再直连数据库，见 core/sdk/src/storage.ts）；
  * - notify：向成员发站内通知（module_notify 类型行，迁移 0008 种入）——真实现；
- * - acl / ai / realtime / mail：契约预留（词表冻结、门禁生效），端点 501 待后续 issue 接线。
+ * - acl：成员目录 `GET /acl/members`（id + 显示名 + 头像，只列 active 且排除调用者自己）——真实现；
+ *   与 admin 的 `/api/admin/members` 同表，差别只在投影（那边带邮箱/状态/角色）；
+ * - ai / realtime / mail：契约预留（词表冻结、门禁生效），端点 501 待后续 issue 接线。
  */
 import { Hono } from 'hono';
 
 import type { Bindings } from '../index';
 import { moduleApiCors } from '../middleware/module-api-cors';
 import { lookupConnectModule } from '../services/connect-registry';
+import { profileAvatarUrl } from '../services/avatar-store';
+import { listDirectoryMembers } from '../services/members';
 import { getModuleConfig } from '../registry';
 import { requireModuleAuth, requireModulePermission } from '../middleware/module-auth';
 import { checkModuleGate, type ModuleAuthVariables } from '../token';
@@ -149,8 +153,29 @@ export function registerModuleApiRoutes(app: Hono<{ Bindings: Bindings; Variable
 
   moduleApi.route('/notify', notify);
 
-  // --- acl / ai / realtime / mail（契约预留）：门禁先生效，端点 501 --------------------
-  for (const word of ['acl', 'ai', 'realtime', 'mail'] as const) {
+  // --- acl（真实现）：成员目录 -------------------------------------------------------
+  // 只回 active 成员并排除调用者自己（模块 token 的 sub 就是发起调用的人）；
+  // 投影比 admin 的 /api/admin/members 窄：不带邮箱、状态、角色。
+  const acl = new Hono<{ Bindings: Bindings; Variables: ModuleAuthVariables }>();
+  acl.use('*', requireModulePermission('acl'));
+
+  acl.get('/members', async (c) => {
+    const keyword = (c.req.query('keyword') ?? '').slice(0, 100);
+    const auth = c.get('moduleAuth');
+    const members = await listDirectoryMembers(c.env.CORE_DB, keyword, auth.userId);
+    return c.json({
+      members: members.map((member) => ({
+        id: member.id,
+        displayName: member.displayName,
+        avatarUrl: member.avatarKey ? profileAvatarUrl(c.req.url, member.avatarKey) : null,
+      })),
+    });
+  });
+
+  moduleApi.route('/acl', acl);
+
+  // --- ai / realtime / mail（契约预留）：门禁先生效，端点 501 --------------------------
+  for (const word of ['ai', 'realtime', 'mail'] as const) {
     moduleApi.all(
       `/${word}/*`,
       requireModulePermission(word),

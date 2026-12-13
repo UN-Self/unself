@@ -34,6 +34,41 @@ export async function listMembers(db: D1Database): Promise<Member[]> {
   return result.results;
 }
 
+/**
+ * 成员目录（模块面 `/api/module-api/acl/members` 的数据源）。
+ * 与 admin 的 listMembers 同一张表，差别只在投影：这里不给邮箱、状态、角色，
+ * 也不列停用成员——模块只需要「能选到人」（id + 显示名 + 头像）。
+ */
+export interface DirectoryMember {
+  id: string;
+  displayName: string | null;
+  avatarKey: string | null;
+}
+
+/** 停用成员不进目录；excludeId = 调用者自己（邀请/指派人时选自己没有意义）。 */
+export async function listDirectoryMembers(
+  db: D1Database,
+  keyword = '',
+  excludeId = '',
+): Promise<DirectoryMember[]> {
+  const needle = keyword.trim().toLowerCase();
+  const result = await db
+    .prepare(
+      `SELECT id, display_name, avatar_key FROM users
+        WHERE status = 'active'
+          AND id != ?
+          AND (? = '' OR lower(COALESCE(display_name, '')) LIKE ?)
+        ORDER BY lower(COALESCE(display_name, id))`,
+    )
+    .bind(excludeId, needle, `%${needle}%`)
+    .all<{ id: string; display_name: string | null; avatar_key: string | null }>();
+  return result.results.map((row) => ({
+    id: row.id,
+    displayName: row.display_name,
+    avatarKey: row.avatar_key,
+  }));
+}
+
 /** 读取会话成员当前角色与状态，不信任 7 天 HMAC 会话内的旧权限。 */
 export async function getMemberAccess(db: D1Database, userId: string): Promise<MemberAccess | null> {
   return db

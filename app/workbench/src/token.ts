@@ -153,6 +153,8 @@ export async function verifyModuleToken(
 export interface ModuleAuthContext {
   /** 模块 id（= token aud = 注册表主键）。 */
   moduleId: string;
+  /** 发起调用的成员（= token sub）：模块代这个用户行事，需要「排除自己」的端点靠它判。 */
+  userId: string;
   /** 注册表 manifest 快照里声明的权限（词表成员；门禁判定输入）。 */
   permissions: ModulePermission[];
 }
@@ -211,7 +213,7 @@ export async function checkModuleGate(
   } catch {
     // 坏 manifest 快照视为无声明（一切受门禁保护的调用都 403，由注册时 validate 拦截这种状态）
   }
-  return { ok: true, auth: { moduleId: claims.aud, permissions } };
+  return { ok: true, auth: { moduleId: claims.aud, userId: claims.sub, permissions } };
 }
 
 /** Bindings 仅作类型引用（避免循环 import 时的运行时依赖） */
