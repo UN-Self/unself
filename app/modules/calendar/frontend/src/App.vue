@@ -14,6 +14,7 @@ import { createCalendarSession } from './lib/session'
  */
 const handshakeError = ref('')
 const handshakeReady = ref(false)
+const handshakeConnecting = ref(true)
 const inviteToken = ref('')
 
 const session = createCalendarSession()
@@ -25,8 +26,13 @@ onBeforeUnmount(() => session.dispose())
 
 function resolveRoute(): void {
   const rest = location.pathname.slice(mountPrefix().length)
-  const token = rest.match(/^\/i\/([^/]+)\/?$/)?.[1]
-  if (token) inviteToken.value = decodeURIComponent(token)
+  const raw = rest.match(/^\/i\/([^/]+)\/?$/)?.[1]
+  if (!raw) return
+  try {
+    inviteToken.value = decodeURIComponent(raw)
+  } catch {
+    // 裸 % 之类的坏编码：当链接无效，不白屏
+  }
 }
 
 let connecting: Promise<void> | null = null
@@ -34,12 +40,14 @@ let connecting: Promise<void> | null = null
 function connect(): Promise<void> {
   connecting ??= (async () => {
     handshakeError.value = ''
+    handshakeConnecting.value = true
     try {
       await session.handshake()
       handshakeReady.value = true
     } catch (err) {
       handshakeError.value = err instanceof Error ? err.message : String(err)
     } finally {
+      handshakeConnecting.value = false
       connecting = null
     }
   })()
@@ -58,7 +66,13 @@ function retry(): void {
 
 <template>
   <main class="page">
-    <InviteLanding v-if="inviteToken" :token="inviteToken" :ready="handshakeReady" @retry="retry" />
+    <InviteLanding
+      v-if="inviteToken"
+      :token="inviteToken"
+      :ready="handshakeReady"
+      :connecting="handshakeConnecting"
+      @retry="retry"
+    />
     <template v-else>
       <p v-if="handshakeError" class="msg err">{{ handshakeError }}</p>
       <p v-else-if="!handshakeReady" class="msg">正在连接平台…</p>

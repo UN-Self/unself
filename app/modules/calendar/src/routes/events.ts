@@ -165,7 +165,9 @@ export async function patchEvent(c: Context<AppEnv>): Promise<Response> {
   }
 
   // 关系搬家：待同意与已接受的人都改挂到新事件上重新表态；拒绝过的不再打扰。
+  // 旧行的关系一并摘掉：旧行已是 replaced，留在邀请列表里就是一条永远 400 的死条目。
   for (const share of await listSharesOfEvent(c.env.DB, row.id)) {
+    await deleteShare(c.env.DB, row.id, share.user_id);
     if (share.state !== 'declined') {
       await insertShareIfAbsent(c.env.DB, newEventId, share.user_id, now);
     }

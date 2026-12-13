@@ -14,12 +14,13 @@ import { toZonedInput } from '../lib/time'
 
 /**
  * 分享链接落地页：一张卡片读完日程，待处理时原地表态。
- * 没登录（含握手失败）落「请先登录」，链接失效（404）落「链接已失效」，都带重试。
+ * 握手没好之前是「正在连接」，不是「请先登录」；链接失效（404）落「链接已失效」、
+ * 指向的日程已被改期或删除（400 event_not_current）落「日程已更新或删除」，都带重试。
  */
-const props = defineProps<{ token: string; ready: boolean }>()
+const props = defineProps<{ token: string; ready: boolean; connecting: boolean }>()
 const emit = defineEmits<{ retry: [] }>()
 
-type Status = 'loading' | 'ready' | 'gone' | 'auth' | 'failed'
+type Status = 'loading' | 'ready' | 'gone' | 'auth' | 'stale' | 'failed'
 
 const status = ref<Status>('loading')
 const preview = ref<InvitePreview | null>(null)
@@ -57,7 +58,8 @@ async function load(): Promise<void> {
   loadError.value = ''
   answerError.value = ''
   if (!props.ready) {
-    status.value = 'auth'
+    // 握手还在进行（connecting）就别急着说「请先登录」；握手失败过才落 auth
+    status.value = props.connecting ? 'loading' : 'auth'
     return
   }
   status.value = 'loading'
@@ -95,6 +97,11 @@ async function respond(state: 'accepted' | 'declined'): Promise<void> {
       status.value = 'gone'
       return
     }
+    if (err instanceof ApiError && err.status === 400) {
+      // 日程被组织者改期或删除（event_not_current）：链接已无意义，落失效态
+      status.value = 'stale'
+      return
+    }
     answerError.value = '回应失败，请重试'
   } finally {
     answering.value = null
@@ -102,6 +109,13 @@ async function respond(state: 'accepted' | 'declined'): Promise<void> {
 }
 
 watch(() => [props.token, props.ready] as const, () => void load(), { immediate: true })
+watch(
+  () => props.connecting,
+  (now, before) => {
+    // 握手从进行中变为结束（无论成败）都要重判一次状态：别停在「正在连接」
+    if (before && !now) void load()
+  },
+)
 </script>
 
 <template>
@@ -154,6 +168,10 @@ watch(() => [props.token, props.ready] as const, () => void load(), { immediate:
 
       <p v-else-if="status === 'gone'" class="msg">
         <TriangleAlert :size="16" aria-hidden="true" />链接已失效
+      </p>
+
+      <p v-else-if="status === 'stale'" class="msg">
+        <TriangleAlert :size="16" aria-hidden="true" />日程已更新或删除
       </p>
 
       <template v-else>
