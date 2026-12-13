@@ -5,7 +5,7 @@
     "worker",
     "node"
   ],
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "团队日历（日程查询、重复展开与 iCal 订阅）",
   "permissions": [
     "acl"
