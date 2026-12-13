@@ -138,15 +138,28 @@ function describe(err: unknown): string {
 }
 
 async function submit(): Promise<void> {
-  const target = selected.value?.id ?? query.value.trim()
   error.value = ''
-  if (!target) {
-    input.value?.focus()
-    return
+  // 没点选时先拿输入框里的字在目录里精确对一次：对上就是那个人，对不上不发请求。
+  // 目录只回 active 成员，停用的、不存在的一律走「找不到这个用户」。
+  if (!selected.value) {
+    const typed = query.value.trim()
+    if (!typed) {
+      input.value?.focus()
+      return
+    }
+    const typedLower = typed.toLowerCase()
+    const match = options.value.find(
+      (member) => member.id.toLowerCase() === typedLower || labelOf(member).toLowerCase() === typedLower,
+    )
+    if (!match) {
+      error.value = '找不到这个用户'
+      return
+    }
+    selected.value = match
   }
   busy.value = true
   try {
-    await inviteEvent(props.eventId, target)
+    await inviteEvent(props.eventId, selected.value.id)
     emit('invited')
   } catch (err) {
     if (err instanceof AuthExpiredError) {
