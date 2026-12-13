@@ -1,21 +1,20 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
 import { UserPlus, X } from 'lucide-vue-next'
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, AuthExpiredError, inviteEvent } from '../lib/api'
 import { listMembers } from '../lib/directory'
 import type { DirectoryMember } from '../lib/directory'
 
 /**
- * 邀请一个人：一个输入框 + 下拉名单。
+ * 邀请成员：输入 + 下拉多选，点「确定」一次发出全部邀请。
  * 名单来自 core 的成员目录（模块面 acl：只回 active、已排除自己），服务端按显示名过滤；
- * 提交前把手打的字在已拉到的名单里精确对一次：对上就是那个人，对不上不发请求。
+ * 手打的字先在名单里精确对一次，对上才能进已选，对不上不发请求。
  */
 const props = defineProps<{ eventId: string }>()
 const emit = defineEmits<{ close: []; invited: []; authExpired: [] }>()
 
 const query = ref('')
-const selected = ref<DirectoryMember | null>(null)
 const options = ref<DirectoryMember[]>([])
 const open = ref(false)
 const active = ref(-1)
@@ -24,6 +23,10 @@ const listError = ref('')
 const error = ref('')
 const busy = ref(false)
 const input = ref<HTMLInputElement | null>(null)
+
+/** 已勾选的人；点选不关弹窗，逐个可移除，「确定」才统一提交。 */
+const picked = ref<DirectoryMember[]>([])
+const pickedIds = computed(() => new Set(picked.value.map((member) => member.id)))
 
 const DEBOUNCE_MS = 250
 let timer: ReturnType<typeof setTimeout> | null = null
@@ -43,7 +46,7 @@ async function load(keyword: string): Promise<void> {
   try {
     const list = await listMembers(keyword)
     if (my !== reqId) return
-    options.value = list
+    options.value = list.filter((member) => !pickedIds.value.has(member.id))
     listError.value = ''
     active.value = list.length ? 0 : -1
   } catch (err) {
@@ -65,25 +68,27 @@ function schedule(keyword: string): void {
 }
 
 function pick(member: DirectoryMember): void {
-  // 选中即收摊：排下的 debounce 再跑会把下拉用旧关键词弹回来
+  // 选人不关弹窗；已选过的不重复进（下拉里本来就过滤掉了，这里兜一层）
   if (timer) clearTimeout(timer)
   timer = null
-  selected.value = member
-  query.value = labelOf(member)
+  if (!pickedIds.value.has(member.id)) picked.value = [...picked.value, member]
+  query.value = ''
   options.value = []
   open.value = false
   active.value = -1
+  input.value?.focus()
+}
+
+function remove(member: DirectoryMember): void {
+  picked.value = picked.value.filter((item) => item.id !== member.id)
 }
 
 function onFocus(): void {
   if (timer) clearTimeout(timer)
-  void load(selected.value ? '' : query.value)
+  void load(query.value)
 }
 
 watch(query, (value) => {
-  // 由 pick 写回来的那次不算改动
-  if (selected.value && value === labelOf(selected.value)) return
-  selected.value = null
   schedule(value)
 })
 
@@ -139,16 +144,10 @@ function describe(err: unknown): string {
 
 async function submit(): Promise<void> {
   error.value = ''
-  // 没点选时先拿输入框里的字在目录里精确对一次：对上就是那个人，对不上不发请求。
-  // 目录只回 active 成员，停用的、不存在的一律走「找不到这个用户」。
-  if (!selected.value) {
-    const typed = query.value.trim()
-    if (!typed) {
-      input.value?.focus()
-      return
-    }
+  // 输入框里还留着字：先对一次人，对上进已选（不关弹窗），对不上报错。
+  const typed = query.value.trim()
+  if (typed) {
     if (listError.value) {
-      // 名单本身没拉到（接口挂了/没权限）：这是故障，不是「这个人不存在」
       error.value = listError.value
       return
     }
@@ -160,11 +159,18 @@ async function submit(): Promise<void> {
       error.value = '找不到这个用户'
       return
     }
-    selected.value = match
+    if (!pickedIds.value.has(match.id)) picked.value = [...picked.value, match]
+    query.value = ''
+  }
+  if (picked.value.length === 0) {
+    input.value?.focus()
+    return
   }
   busy.value = true
   try {
-    await inviteEvent(props.eventId, selected.value.id)
+    for (const member of picked.value) {
+      await inviteEvent(props.eventId, member.id)
+    }
     emit('invited')
   } catch (err) {
     if (err instanceof AuthExpiredError) {
@@ -233,12 +239,30 @@ async function submit(): Promise<void> {
         </li>
       </ul>
 
+      <p v-if="picked.length" class="picked-label" aria-hidden="true">已选</p>
+      <ul v-if="picked.length" class="picked" aria-label="已选成员">
+        <li v-for="member in picked" :key="member.id" class="chip">
+          <img
+            v-if="member.avatarUrl"
+            class="avatar"
+            :src="member.avatarUrl"
+            alt=""
+            aria-hidden="true"
+          />
+          <span v-else class="avatar avatar-initial" aria-hidden="true">{{ initialOf(member) }}</span>
+          <span class="name">{{ labelOf(member) }}</span>
+          <button type="button" class="chip-x" :aria-label="`移除 ${labelOf(member)}`" @click="remove(member)">
+            <X :size="12" aria-hidden="true" />
+          </button>
+        </li>
+      </ul>
+
       <p v-if="error" class="error" role="alert">{{ error }}</p>
 
       <div class="footer">
         <span class="spacer" />
         <button type="button" class="ghost" @click="emit('close')">取消</button>
-        <button type="submit" class="primary" :disabled="busy">邀请</button>
+        <button type="submit" class="primary" :disabled="busy || picked.length === 0">确定</button>
       </div>
     </form>
   </div>
@@ -267,6 +291,7 @@ async function submit(): Promise<void> {
   box-shadow: var(--unself-shadow-pop);
 }
 
+/* 关闭按钮占右上角：标题行右侧给它让位，不与输入框重叠 */
 .close {
   position: absolute;
   inset-block-start: var(--unself-space-3);
@@ -289,6 +314,8 @@ async function submit(): Promise<void> {
   align-items: center;
   gap: var(--unself-space-3);
   flex: none;
+  /* 右端留出关闭按钮的宽度，不再重叠 */
+  padding-inline-end: 32px;
 }
 
 .icon { flex: none; color: var(--unself-color-text-tertiary); }
@@ -355,11 +382,49 @@ async function submit(): Promise<void> {
   color: var(--unself-color-text);
 }
 
-.empty {
-  padding: var(--unself-space-2);
+.picked-label {
+  flex: none;
+  margin: var(--unself-space-3) 0 0;
   font-size: var(--unself-font-size-sm);
   color: var(--unself-color-text-tertiary);
 }
+
+.picked {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--unself-space-2);
+  margin: var(--unself-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--unself-space-2);
+  padding: var(--unself-space-1) var(--unself-space-2);
+  background: var(--unself-color-bg);
+  border-radius: var(--unself-radius-full);
+}
+
+.chip .name {
+  max-inline-size: 12em;
+}
+
+.chip-x {
+  display: grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
+  color: var(--unself-color-text-tertiary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--unself-radius-full);
+  cursor: pointer;
+}
+
+.chip-x:hover { color: var(--unself-color-text); background: var(--unself-color-surface-hover); }
 
 .error {
   margin: var(--unself-space-2) 0 0;
