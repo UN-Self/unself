@@ -89,27 +89,15 @@ describe('DELETE /api/events/:id 正常路径', () => {
     expect(row?.deleted_at).not.toBeNull();
   });
 
-  it('删除写流水：changed_fields 恰为 ["deleted"]，记下删除人与新版本', async () => {
-    const { makeToken } = await mintSetup(env);
-    const token = await makeToken({ sub: 'u_a', name: '黄一' });
-    seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
-
-    await deleteEvent('evt_1', authHeaders(token));
-    const changes = db.query<{ changed_fields: string; actor_id: string; actor_name: string; to_version: number }>(
-      'SELECT changed_fields, actor_id, actor_name, to_version FROM calendar_event_changes',
-    );
-    expect(changes).toHaveLength(1);
-    expect(JSON.parse(changes[0]!.changed_fields)).toEqual(['deleted']);
-    expect(changes[0]!.actor_id).toBe('u_a');
-    expect(changes[0]!.actor_name).toBe('黄一');
-    expect(changes[0]!.to_version).toBe(4);
-  });
-
-  it('软删之后：PATCH → 404，流水只留那条 deleted', async () => {
+  it('软删之后：PATCH → 404，旧的 deleted_at 不被改掉', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
     await deleteEvent('evt_1', authHeaders(token));
+    const deletedAt = db.first<{ deleted_at: number | null }>(
+      'SELECT deleted_at FROM calendar_events WHERE id = ?',
+      'evt_1',
+    );
 
     const patch = await app.request(
       'https://calendar.example/api/events/evt_1',
@@ -123,13 +111,9 @@ describe('DELETE /api/events/:id 正常路径', () => {
     expect(patch.status).toBe(404);
     // 没落新事件
     expect(db.query('SELECT * FROM calendar_events')).toHaveLength(1);
-
-    const changes = await app.request('https://calendar.example/api/events/changes', { headers: authHeaders(token) }, env);
-    expect(changes.status).toBe(200);
-    const list = (await changes.json()) as { changes: Array<{ changedFields: string[]; eventId: string }> };
-    expect(list.changes).toHaveLength(1);
-    expect(list.changes[0]!.eventId).toBe('evt_1');
-    expect(list.changes[0]!.changedFields).toEqual(['deleted']);
+    expect(
+      db.first<{ deleted_at: number | null }>('SELECT deleted_at FROM calendar_events WHERE id = ?', 'evt_1'),
+    ).toEqual(deletedAt);
   });
 
   it('已删再删 → 404（不泄露存在性，与 PATCH 同口径）', async () => {
@@ -140,7 +124,6 @@ describe('DELETE /api/events/:id 正常路径', () => {
 
     const res = await deleteEvent('evt_1', authHeaders(token));
     expect(res.status).toBe(404);
-    expect(db.query('SELECT * FROM calendar_event_changes')).toHaveLength(1);
   });
 
   it('别人分享给我、我接受过 → 200 {detached:true}，只删我这行关系，事件行不动', async () => {
@@ -170,8 +153,6 @@ describe('DELETE /api/events/:id 正常路径', () => {
     );
     expect(row?.deleted_at).toBeNull();
     expect(row?.version).toBe(3);
-    // 摘自己的关系不写删除流水（流水归物件行）
-    expect(db.query('SELECT * FROM calendar_event_changes')).toHaveLength(0);
   });
 
   it('请求体不是 JSON → 仍 200（删除不再解析请求体，旧的 baseVersion 校验整类已删）', async () => {
@@ -198,7 +179,7 @@ describe('DELETE /api/events/:id 正常路径', () => {
 });
 
 describe('DELETE 权限 / 404 / 401', () => {
-  it('既不是发布者、也没有关系 → 404，主表未删、不写流水', async () => {
+  it('既不是发布者、也没有关系 → 404，主表未动', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_b', name: '黄二' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
@@ -214,7 +195,6 @@ describe('DELETE 权限 / 404 / 401', () => {
     );
     expect(row?.deleted_at).toBeNull();
     expect(row?.version).toBe(3);
-    expect(db.query('SELECT * FROM calendar_event_changes')).toHaveLength(0);
   });
 
   it('记录不存在 → 404', async () => {

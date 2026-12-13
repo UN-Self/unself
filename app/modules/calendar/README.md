@@ -1,11 +1,11 @@
 # calendar 模块
 
-日历模块，本期做「编辑日程」：读取一条日程、按版本号乐观锁改字段、通过变更流提示他人改动。
+日历模块，每人独立日历：发布、邀请/订阅、改期即发新事件，iCal 按人导出。
 
 ## 目录
 
 - `src/`：worker 入口（`index.ts`）、node 入口（`main.ts`）、认证、路由、事件读写与校验
-- `frontend/`：Vue 前端，含 409 对比横幅与操作触发式变更提示
+- `frontend/`：Vue 前端，日历视图、邀请弹窗与分享卡片落地页
 - `test/`：真 SQLite 跑真迁移的路由级集成测试
 - `migrations/calendar/`：D1 迁移
 - `scripts/build.mjs`：打包 node/worker 双入口、校验 manifest
@@ -26,7 +26,6 @@
 - `GET /api/i/:token` / `POST /api/i/:token/respond`：卡片摘要与接受/拒绝（body `{ state: 'accepted' | 'declined' }`）
 - `POST /api/events/:id/respond`：站内邀请的表态（邀请流程里没有分享令牌）
 - `GET /api/invites`：我收到的待处理邀请
-- `GET /api/events/changes?since=`：变更流，`since` 含当毫秒，cursor 只前进，单次上限 200
 - `POST /api/feed-token`：生成订阅链接，200 回 `{ feedPath }`；`DELETE /api/feed-token` 撤销；`GET /api/feed/:token.ics` 输出**我自己的日历**（被删/被替换/被取消的条目写 `STATUS:CANCELLED`，第三方日历据此划掉）。数据库只存令牌哈希。
 - `GET /api/health`、`GET /life/export`、`POST /life/purge`：平台约定接口
 
@@ -73,8 +72,6 @@ pnpm --filter @unself/calendar-frontend dev
 真接口需在工作台或 `frontend/public/dev-shim.html` 里打开，由壳注入 token。
 
 本地 D1 不会自动跑迁移，需先执行 `migrations/calendar/0001_events.sql` 并插入测试行；node 态启动时自动跑迁移（sdk 记账表 `calendar_migrations`）。
-
-编辑不限创建者：任何登录成员都能改，每次改动写一条变更流水（`actor_id`、`actor_name`、`from/to_version`、`changed_fields`），409 时靠最近一条流水告诉前端是谁改的。
 
 ### 查询接口本地联调
 
@@ -127,4 +124,4 @@ provisioned`，node 态缺失时启动即退出——不回退 `manifest.id`（�
 
 数据面直连专属库（装配态是专属 D1 绑定 `env.DB`，自部署换成自带 sqlite 或 core 下发的 PG
 schema 换绑），不经过 Core API 的 storage 代理。所以清单里不声明 `permissions`——没有要向
-平台申请的权限词，日程、订阅令牌、变更流水全在模块自己的库里。
+平台申请的权限词，日程、邀请关系、订阅令牌全在模块自己的库里。

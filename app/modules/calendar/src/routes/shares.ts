@@ -16,7 +16,7 @@ import {
   setShareToken,
   softDeleteEvent,
 } from '../events/store';
-import { rowToEvent, type ShareState } from '../types';
+import { rowToEvent, toMs, type ShareState } from '../types';
 
 /**
  * 邀请与订阅（0.5.0）：
@@ -99,7 +99,7 @@ export async function listInvites(c: Context<AppEnv>): Promise<Response> {
         timezone: event.timezone,
         location: event.location,
         organizerId: event.organizerId,
-        sharedAt: row.invited_at,
+        sharedAt: toMs(row.invited_at),
       };
     });
   return c.json({ invites });
@@ -123,13 +123,16 @@ export async function getInvite(c: Context<AppEnv>): Promise<Response> {
   });
 }
 
-/** 分享链接点进来的表态：令牌定位事件。 */
+/** 分享链接点进来的表态：令牌定位事件；已被替换/已软删的旧事件不再接受表态。 */
 export async function respondToInvite(c: Context<AppEnv>): Promise<Response> {
   const blocked = await requireAuth(c);
   if (blocked) return blocked;
   const token = c.req.param('token') ?? '';
   const row = await findEventByShareToken(c.env.DB, token);
   if (!row) return c.json({ error: 'not_found' }, 404);
+  if (row.deleted_at !== null || row.status === 'replaced') {
+    return c.json({ error: 'event_not_current' }, 400);
+  }
   return respondToRow(c, row);
 }
 
@@ -137,9 +140,16 @@ export async function respondToInvite(c: Context<AppEnv>): Promise<Response> {
 export async function respondToInvitedEvent(c: Context<AppEnv>): Promise<Response> {
   const blocked = await requireAuth(c);
   if (blocked) return blocked;
+  const claims = c.get('claims');
   const id = c.req.param('id') ?? '';
   const row = await findEvent(c.env.DB, id);
+  // 没有 share 行就当事件不存在（同响应，不泄露存在性）：不接受没被邀请过的人来表态。
   if (!row) return c.json({ error: 'not_found' }, 404);
+  const share = await findShare(c.env.DB, id, claims.sub);
+  if (!share) return c.json({ error: 'not_found' }, 404);
+  if (row.deleted_at !== null || row.status === 'replaced') {
+    return c.json({ error: 'event_not_current' }, 400);
+  }
   return respondToRow(c, row);
 }
 

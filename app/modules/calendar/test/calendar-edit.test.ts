@@ -120,32 +120,6 @@ describe('PATCH /api/events/:id：改期即发布新事件', () => {
     expect(newRow?.title).toBe('项目周会（改）');
   });
 
-  it('流水：新事件记 created（actor 为发布者），旧事件记 replaced', async () => {
-    const { makeToken } = await mintSetup(env);
-    const token = await makeToken({ sub: 'u_a', name: '黄一' });
-    seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
-
-    const res = await patchEvent('evt_1', { title: '项目周会（改）' }, authHeaders(token));
-    const body = (await res.json()) as PatchBody;
-
-    const changes = db.query<{
-      event_id: string;
-      actor_name: string;
-      changed_fields: string;
-      to_version: number;
-    }>(
-      'SELECT event_id, actor_name, changed_fields, to_version FROM calendar_event_changes ORDER BY event_id',
-    );
-    expect(changes).toHaveLength(2);
-    const created = changes.find((row) => row.event_id === body.event.id);
-    const replaced = changes.find((row) => row.event_id === 'evt_1');
-    expect(JSON.parse(created!.changed_fields)).toEqual(['created']);
-    expect(created!.actor_name).toBe('黄一');
-    expect(created!.to_version).toBe(1);
-    expect(JSON.parse(replaced!.changed_fields)).toEqual(['replaced']);
-    expect(replaced!.to_version).toBe(3);
-  });
-
   it('改时间与时区 → 201，新事件带上合并后的全部字段', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a' });
@@ -165,7 +139,7 @@ describe('PATCH /api/events/:id：改期即发布新事件', () => {
     expect(body.event.title).toBe('周会');
   });
 
-  it('业务字段没变化 → 200 幂等，不写库不写流水', async () => {
+  it('业务字段没变化 → 200 幂等，不写库', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_a' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3, title: '周会' });
@@ -176,7 +150,6 @@ describe('PATCH /api/events/:id：改期即发布新事件', () => {
     expect(body.event.id).toBe('evt_1');
     expect(body.event.version).toBe(3);
     expect(body.previousId).toBeUndefined();
-    expect(db.query('SELECT * FROM calendar_event_changes')).toHaveLength(0);
     expect(db.query('SELECT * FROM calendar_events')).toHaveLength(1);
   });
 
@@ -293,7 +266,7 @@ describe('PATCH 401 / 503：认证面', () => {
 });
 
 describe('PATCH 权限 / 404', () => {
-  it('非发布者 → 403 forbidden，不落新事件、不写流水', async () => {
+  it('非发布者 → 403 forbidden，不落新事件', async () => {
     const { makeToken } = await mintSetup(env);
     const token = await makeToken({ sub: 'u_b', name: '黄二' });
     seedEvent(db, { id: 'evt_1', organizerId: 'u_a', version: 3 });
@@ -311,7 +284,6 @@ describe('PATCH 权限 / 404', () => {
     expect(row?.version).toBe(3);
     expect(row?.status).toBe('confirmed');
     expect(row?.title).toBe('周会');
-    expect(db.query('SELECT * FROM calendar_event_changes')).toHaveLength(0);
   });
 
   it('别人分享给我、我接受了 → 仍然 403（改期只有发布者能做）', async () => {
@@ -473,20 +445,5 @@ describe('软删口径', () => {
     // 契约写的是「发布者已软删 → 404」，两者不一致，这里按代码现状断言并在报告里提出。
     const res = await app.request('https://calendar.example/api/events/evt_del2', { headers: authHeaders(token) }, env);
     expect(res.status).toBe(200);
-  });
-});
-
-describe('变更流水 id', () => {
-  it('21 位 URL-safe 字符集（新事件 created 与旧事件 replaced 两条都合格）', async () => {
-    const { makeToken } = await mintSetup(env);
-    const token = await makeToken({ sub: 'u_a', name: '黄一' });
-    seedEvent(db, { id: 'evt_rid', organizerId: 'u_a', version: 1 });
-
-    await patchEvent('evt_rid', { title: '新标题' }, authHeaders(token));
-    const rows = db.query<{ id: string }>('SELECT id FROM calendar_event_changes');
-    expect(rows).toHaveLength(2);
-    for (const row of rows) {
-      expect(row.id).toMatch(/^[0-9A-Za-z_-]{21}$/);
-    }
   });
 });
