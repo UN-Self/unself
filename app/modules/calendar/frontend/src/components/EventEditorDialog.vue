@@ -208,7 +208,11 @@ async function save(): Promise<void> {
 
 .panel {
   position: relative;
+  display: flex;
+  flex-direction: column;
   inline-size: min(440px, 100%);
+  max-block-size: min(88dvh, 680px);
+  overflow-y: auto;
   padding: var(--unself-space-6) var(--unself-space-6) var(--unself-space-4);
   background: var(--unself-color-surface);
   border-radius: var(--unself-radius-lg);
@@ -348,6 +352,24 @@ button.primary {
 
 button.primary:hover { background: var(--unself-color-primary-hover); }
 button.primary:disabled { opacity: 0.6; cursor: default; }
+
+/* 手机：贴底铺满宽、只留上方圆角，表单自己滚 */
+@media (max-width: 480px) {
+  .scrim {
+    place-items: end stretch;
+    padding: 0;
+  }
+
+  .panel {
+    inline-size: 100%;
+    max-block-size: 92dvh;
+    border-start-start-radius: var(--unself-radius-lg);
+    border-start-end-radius: var(--unself-radius-lg);
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+    padding-block-end: max(var(--unself-space-3), env(safe-area-inset-bottom));
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .row input, .row textarea, button { transition: none; }
