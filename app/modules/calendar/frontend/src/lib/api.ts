@@ -120,7 +120,7 @@ async function readError(res: Response, fallback: string): Promise<ApiError> {
 /** 参与人表态：待回应 / 已接受 / 已拒绝。 */
 export type AttendeeState = 'pending' | 'accepted' | 'declined'
 
-/** 组织者视角的参与人条目；参与者视角后端不回这个字段。 */
+/** 参与人条目（名单全员可见）：发起者不在里面，他的身份看 event.organizerId。 */
 export interface EventAttendee {
   userId: string
   state: AttendeeState
@@ -128,7 +128,7 @@ export interface EventAttendee {
   respondedAt: number | null
 }
 
-/** 详情：event 一定有，attendees 只有组织者视角才可能带。 */
+/** 详情：event 一定有，attendees 能看这条日程的人都拿得到（老版本后端可能不回）。 */
 export interface EventDetail {
   event: CalendarEvent
   attendees?: EventAttendee[]

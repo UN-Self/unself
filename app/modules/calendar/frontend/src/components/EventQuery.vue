@@ -46,7 +46,7 @@ const createSpan = ref<{ startAt: number; endAt: number } | null>(null)
 
 const selected = ref<CalendarItem | null>(null)
 const detail = ref<CalendarEvent | null>(null)
-/** 参与人表态：只有组织者视角的详情接口才回，缺省就整块不渲染。 */
+/** 参与人名单：能看这条日程的人都拿得到（发布者与被邀请者同一份），缺省就整块不渲染。 */
 const attendees = ref<EventAttendee[]>([])
 /**
  * 成员名录：参与人条目只有 userId，头像和显示名按 userId 从这里查。
@@ -115,8 +115,8 @@ async function select(item: CalendarItem): Promise<void> {
   attendees.value = []
   shareUrl.value = ''
   actionError.value = ''
-  // 组织者视角的详情卡才显示参与人，也才需要名录（别人的日程不看名单）
-  if (selectedKind.value === 'owner') void loadMembers()
+  // 名单全员可见，各视角都要名录来对名字头像（发起者与参与人都是）
+  void loadMembers()
   await loadDetail(item)
 }
 
@@ -133,7 +133,7 @@ async function loadMembers(): Promise<void> {
 }
 
 /**
- * 取一次详情：列表里那份已经够显示，再取是为了拿到最新改动（含组织者视角的参与人表态）。
+ * 取一次详情：列表里那份已经够显示，再取是为了拿到最新改动（含参与人名单与各人表态）。
  * 取不到（已删/已替换）就留在列表那份。
  */
 async function loadDetail(item: CalendarItem): Promise<void> {

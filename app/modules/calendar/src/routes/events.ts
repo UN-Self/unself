@@ -213,7 +213,7 @@ export async function deleteEvent(c: Context<AppEnv>): Promise<Response> {
   return c.json({ ok: true, id: row.id, detached: true });
 }
 
-/** 发布者看到的参与人名单：谁、什么状态、什么时候被邀请/表态。 */
+/** 参与人名单的一行：谁、什么状态、什么时候被邀请/表态。 */
 interface EventAttendee {
   userId: string;
   state: ShareState;
@@ -223,7 +223,8 @@ interface EventAttendee {
 
 /**
  * 详情读接口：只有发布者与被邀请过的人看得到，其余一律 404（不泄露存在性）。
- * 发布者额外拿到 `attendees`（各参与人的表态）；参与者只回自己的那条事件，看不到别人的态。
+ * 能看这条日程的人（发布者 + 有参与关系的人）都拿到同一份 `attendees`——名单与各人表态全员可见。
+ * 发布者本人不在这份名单里（自己是发起者，见 `event.organizerId`），所以条目上不加发起者标识。
  * 划线态（已软删 / 已被改期替换）照旧回 200：前端详情卡要能点开看。
  */
 export async function getEvent(c: Context<AppEnv>): Promise<Response> {
@@ -237,7 +238,6 @@ export async function getEvent(c: Context<AppEnv>): Promise<Response> {
   if (row.organizer_id !== claims.sub) {
     const share = await findShare(c.env.DB, id, claims.sub);
     if (!share) return c.json({ error: 'not_found' }, 404);
-    return c.json({ event: rowToEvent(row) });
   }
 
   const attendees: EventAttendee[] = (await listSharesOfEvent(c.env.DB, id)).map((share) => ({
