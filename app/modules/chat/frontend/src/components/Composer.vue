@@ -144,11 +144,13 @@ function mentionHandle(contact: { username: string; loginName?: string | null })
 
 /**
  * chip 显示文本（只动显示层）：昵称 + 登录账号；序列化 token 仍是 username（由 URichInput 负责）。
- * 本地账号 displayName 与 username 相同时不重复拼接。
+ * 只有 core 身份投影出 loginName 时才补句柄：本地账号的 username 本就是用户可见名，
+ * 拼出来只是把名字写两遍；没有 loginName 的 core 身份也不拼（`core:<sub>` 绝不外露）。
+ * 展示名与句柄相同时同样不重复拼接。
  */
 function mentionChipLabel(contact: { username: string; displayName: string; loginName?: string | null }): string {
-  const handle = mentionHandle(contact)
-  const name = contact.displayName || handle
+  const handle = contact.loginName ?? ''
+  const name = contact.displayName || mentionHandle(contact)
   if (!handle || !name || name === handle) return name
   return `${name} (@${handle})`
 }
