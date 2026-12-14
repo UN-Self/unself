@@ -19,7 +19,7 @@
 - `GET /api/events?from=&to=&keyword=`：我的日历窗口查询（含 RRULE 展开与排序，上限 500 条）。每项带 `relation`（owner/shared）、`shareState`、`struck`（划线态：发布者删了/改期替换了/取消了）
 - `POST /api/events`：发布。同标题（去首尾空格、忽略大小写）+ 同起止 + 同全天的已存在时 200 回 `{ event, duplicate: true }`，不重复建
 - `PATCH /api/events/:id`：发布者改期 = **发布新事件**，201 回 `{ event, previousId }`；旧那条标 `status='replaced'`；参与人的关系搬到新事件上并**保留原表态**（accepted 还是 accepted、pending 还是 pending，`invitedAt`/`respondedAt` 不变）；已拒绝的人不搬（不再重新打扰）。非发布者 403
-- `DELETE /api/events/:id`：发布者删 = 软删（自己被邀请的人看到的是划线态）；接受者删 = 只摘掉自己那条关系（`detached: true`），事件行不动
+- `DELETE /api/events/:id`：发布者删 = 软删（自己被邀请的人看到的是划线态）；接受者删 = 只摘掉自己那条关系（`detached: true`），事件行不动。前端已接受者退出 = 回复拒绝（`POST /api/events/:id/respond`，`state: 'declined'`），关系行保留 declined 态，组织者名单显示已拒绝。
 - `GET /api/events/:id`：发布者或被邀请过的人可见，其余 404。能看这条的人（发布者 + 有参与关系的人）都回 `{ event, attendees }`——名单全员可见。`attendees` 是 `[{ userId, state, invitedAt, respondedAt }]`（state 为 pending/accepted/declined，时间为毫秒数，未表态时 `respondedAt` 为 null），已拒绝的人也在名单里（`state='declined'`）。发布者本人不在 `attendees` 里（发起者身份见 `event.organizerId`），所以条目上不带发起者字段
 - `POST /api/events/:id/invite`：发布者邀请某人（body `{ userId }`），落一条 `pending`
 - `DELETE /api/events/:id/attendees/:userId`：发布者移除某个参与人，摘掉那条关系，回 `{ ok: true }`；行本来就不存在也回 200（幂等）。非发布者 404
