@@ -1,19 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
 import 'temporal-polyfill/global'
-import {
-  CalendarDays,
-  Check,
-  Link2,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  Search,
-  Trash2,
-  X,
-} from 'lucide-vue-next'
+import { Check, Link2, MoreHorizontal, Plus, Search, Trash2, X } from 'lucide-vue-next'
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import EventCalendar from './EventCalendar.vue'
+import EventCardFields from './EventCardFields.vue'
 import EventEditorDialog from './EventEditorDialog.vue'
 import ICalSubscription from './ICalSubscription.vue'
 import {
@@ -50,12 +41,8 @@ const keyword = ref('')
 const menuOpen = ref(false)
 const menuRoot = ref<HTMLElement | null>(null)
 
-/** 弹窗：新建给时段，编辑给整条日程。 */
-const editor = ref<
-  | { mode: 'create'; startAt: number; endAt: number }
-  | { mode: 'edit'; event: CalendarEvent }
-  | null
->(null)
+/** 只剩新建走弹窗（点格子给时段）；编辑在详情卡里就地改。 */
+const createSpan = ref<{ startAt: number; endAt: number } | null>(null)
 
 const selected = ref<CalendarItem | null>(null)
 const detail = ref<CalendarEvent | null>(null)
@@ -162,7 +149,7 @@ async function loadDetail(item: CalendarItem): Promise<void> {
 }
 
 function openCreate(span: { startAt: number; endAt: number }): void {
-  editor.value = { mode: 'create', ...span }
+  createSpan.value = span
 }
 
 function openCreateFromToolbar(): void {
@@ -172,15 +159,32 @@ function openCreateFromToolbar(): void {
   openCreate({ startAt: startAt.getTime(), endAt: startAt.getTime() + 3_600_000 })
 }
 
-function openEdit(): void {
-  if (!detail.value) return
-  editor.value = { mode: 'edit', event: detail.value }
+async function onCreated(): Promise<void> {
+  createSpan.value = null
+  await runQuery()
 }
 
-async function onSaved(): Promise<void> {
-  editor.value = null
-  closeDetail()
-  await runQuery()
+/** 全部存好了（内容 + 参与人差量）：列表再对一次，卡片留着、不重开。 */
+function onInlineSaved(): void {
+  void runQuery()
+}
+
+/**
+ * 内容已落库（参与人可能还没发完）：先把新 id 与内容接到手上——卡片不重开，重试还在原处；
+ * 顺带把列表重拉一遍，改期换了 id 之后关掉卡片，网格上也不会留着旧内容。
+ */
+function onInlinePatched(event: CalendarEvent): void {
+  detail.value = event
+  if (selected.value) {
+    selected.value = {
+      ...selected.value,
+      eventId: event.id,
+      event,
+      occurrenceStartAt: event.startAt,
+      occurrenceEndAt: event.endAt,
+    }
+  }
+  void runQuery()
 }
 
 function fail(error: unknown): void {
@@ -257,27 +261,6 @@ function closeDetail(): void {
   attendees.value = []
   shareUrl.value = ''
   actionError.value = ''
-}
-
-/** 参与人状态词：跟飞书口径对齐；角标没有文字，靠 title 与 aria-label 交代。 */
-function attendeeLabel(state: EventAttendee['state']): string {
-  if (state === 'accepted') return '已接受'
-  if (state === 'declined') return '已拒绝'
-  return '待回应'
-}
-
-/** 名录里有就用显示名，没有（或没拉到名单）就退 userId。 */
-function attendeeName(userId: string): string {
-  return members.value.get(userId)?.displayName?.trim() || userId
-}
-
-function attendeeAvatar(userId: string): string | null {
-  return members.value.get(userId)?.avatarUrl ?? null
-}
-
-/** 没有头像时用显示名/账号首字母占位。 */
-function attendeeInitial(userId: string): string {
-  return attendeeName(userId).slice(0, 1).toUpperCase()
 }
 
 function selectShareInput(): void {
@@ -357,117 +340,75 @@ onBeforeUnmount(() => {
         <button type="button" class="close" aria-label="关闭" @click="closeDetail">
           <X :size="16" aria-hidden="true" />
         </button>
-        <h2 class="card-title" :class="{ struck: selectedKind === 'struck' }">{{ detail.title }}</h2>
-        <p class="card-line">
-          <CalendarDays :size="14" aria-hidden="true" />
-          <span>{{ selected ? formatTime(selected) : '' }}</span>
-        </p>
-        <div v-if="selectedKind === 'owner' && attendees.length" class="attendees">
-          <p class="attendees-title">参与人</p>
-          <ul class="attendee-list">
-            <li v-for="attendee in attendees" :key="attendee.userId" class="attendee">
-              <span class="attendee-avatar" :class="{ 'is-declined': attendee.state === 'declined' }">
-                <img
-                  v-if="attendeeAvatar(attendee.userId)"
-                  class="attendee-avatar-img"
-                  :src="attendeeAvatar(attendee.userId)!"
-                  alt=""
-                  aria-hidden="true"
-                />
-                <span v-else class="attendee-avatar-initial" aria-hidden="true">
-                  {{ attendeeInitial(attendee.userId) }}
-                </span>
-                <span
-                  v-if="attendee.state === 'accepted'"
-                  class="attendee-badge is-accepted"
-                  role="img"
-                  :aria-label="attendeeLabel(attendee.state)"
-                  :title="attendeeLabel(attendee.state)"
-                >
-                  <Check :size="10" aria-hidden="true" />
-                </span>
-                <span
-                  v-else-if="attendee.state === 'declined'"
-                  class="attendee-badge is-declined"
-                  role="img"
-                  :aria-label="attendeeLabel(attendee.state)"
-                  :title="attendeeLabel(attendee.state)"
-                >
-                  <X :size="10" aria-hidden="true" />
-                </span>
-                <span
-                  v-else
-                  class="attendee-badge is-pending"
-                  role="img"
-                  :aria-label="attendeeLabel(attendee.state)"
-                  :title="attendeeLabel(attendee.state)"
-                />
-              </span>
-              <span class="attendee-name">{{ attendeeName(attendee.userId) }}</span>
-            </li>
-          </ul>
-        </div>
-        <p v-if="detail.location" class="card-line">{{ detail.location }}</p>
-        <p v-if="detail.description" class="card-body">{{ detail.description }}</p>
 
-        <div v-if="shareUrl" class="share">
-          <input
-            ref="shareInput"
-            :value="shareUrl"
-            aria-label="分享链接"
-            readonly
-            autocomplete="off"
-            spellcheck="false"
-            @focus="selectShareInput"
-          />
-        </div>
+        <EventCardFields
+          :event="detail"
+          :time-label="selected ? formatTime(selected) : ''"
+          :attendees="attendees"
+          :members="members"
+          :struck="selectedKind === 'struck'"
+          :editable="selectedKind === 'owner'"
+          @saved="onInlineSaved"
+          @patched="onInlinePatched"
+          @auth-expired="status = 'expired'"
+        >
+          <template #actions>
+            <div v-if="shareUrl" class="share">
+              <input
+                ref="shareInput"
+                :value="shareUrl"
+                aria-label="分享链接"
+                readonly
+                autocomplete="off"
+                spellcheck="false"
+                @focus="selectShareInput"
+              />
+            </div>
 
-        <p v-if="actionError" class="card-note err" role="alert">{{ actionError }}</p>
+            <p v-if="actionError" class="card-note err" role="alert">{{ actionError }}</p>
 
-        <div class="card-actions">
-          <template v-if="selectedKind === 'owner'">
-            <button type="button" class="card-button" @click="openEdit">
-              <Pencil :size="14" aria-hidden="true" />
-              编辑
-            </button>
-            <button type="button" class="card-button" :disabled="actionBusy" @click="copyShare">
-              <Link2 :size="14" aria-hidden="true" />
-              复制链接
-            </button>
-            <button type="button" class="card-button danger" :disabled="actionBusy" @click="remove">
-              <Trash2 :size="14" aria-hidden="true" />
-              删除
-            </button>
+            <div class="card-actions">
+              <template v-if="selectedKind === 'owner'">
+                <button type="button" class="card-button" :disabled="actionBusy" @click="copyShare">
+                  <Link2 :size="14" aria-hidden="true" />
+                  复制链接
+                </button>
+                <button type="button" class="card-button danger" :disabled="actionBusy" @click="remove">
+                  <Trash2 :size="14" aria-hidden="true" />
+                  删除
+                </button>
+              </template>
+              <template v-else-if="selectedKind === 'pending'">
+                <button type="button" class="card-button" :disabled="actionBusy" @click="respond('accepted')">
+                  <Check :size="14" aria-hidden="true" />
+                  接受
+                </button>
+                <button type="button" class="card-button danger" :disabled="actionBusy" @click="respond('declined')">
+                  <X :size="14" aria-hidden="true" />
+                  拒绝
+                </button>
+              </template>
+              <template v-else>
+                <button type="button" class="card-button danger" :disabled="actionBusy" @click="remove">
+                  <Trash2 :size="14" aria-hidden="true" />
+                  删除
+                </button>
+              </template>
+            </div>
           </template>
-          <template v-else-if="selectedKind === 'pending'">
-            <button type="button" class="card-button" :disabled="actionBusy" @click="respond('accepted')">
-              <Check :size="14" aria-hidden="true" />
-              接受
-            </button>
-            <button type="button" class="card-button danger" :disabled="actionBusy" @click="respond('declined')">
-              <X :size="14" aria-hidden="true" />
-              拒绝
-            </button>
-          </template>
-          <template v-else>
-            <button type="button" class="card-button danger" :disabled="actionBusy" @click="remove">
-              <Trash2 :size="14" aria-hidden="true" />
-              删除
-            </button>
-          </template>
-        </div>
+        </EventCardFields>
       </aside>
     </div>
 
     <EventEditorDialog
-      v-if="editor"
-      :mode="editor.mode"
-      :event="editor.mode === 'edit' ? editor.event : null"
-      :initial-start-at="editor.mode === 'create' ? editor.startAt : 0"
-      :initial-end-at="editor.mode === 'create' ? editor.endAt : 0"
+      v-if="createSpan"
+      mode="create"
+      :event="null"
+      :initial-start-at="createSpan.startAt"
+      :initial-end-at="createSpan.endAt"
       :timezone="QUERY_ZONE"
-      @close="editor = null"
-      @saved="onSaved"
+      @close="createSpan = null"
+      @saved="onCreated"
       @auth-expired="status = 'expired'"
     />
   </div>
@@ -641,127 +582,6 @@ onBeforeUnmount(() => {
 
 .close:hover { background: var(--unself-color-surface-hover); }
 
-.card-title {
-  margin: 0 var(--unself-space-6) var(--unself-space-2) 0;
-  font-size: var(--unself-font-size-lg);
-  font-weight: 600;
-  color: var(--unself-color-text);
-}
-
-.card-title.struck {
-  color: var(--unself-color-text-tertiary);
-  text-decoration: line-through;
-}
-
-.card-line {
-  display: flex;
-  align-items: center;
-  gap: var(--unself-space-2);
-  margin: 0 0 var(--unself-space-1);
-  font-size: var(--unself-font-size-sm);
-  color: var(--unself-color-text-secondary);
-}
-
-.card-body {
-  margin: var(--unself-space-2) 0 0;
-  font-size: var(--unself-font-size-sm);
-  line-height: 1.6;
-  color: var(--unself-color-text);
-  white-space: pre-wrap;
-}
-
-.attendees { margin-block-start: var(--unself-space-2); }
-
-.attendees-title {
-  margin: 0 0 var(--unself-space-1);
-  font-size: var(--unself-font-size-sm);
-  font-weight: 500;
-  color: var(--unself-color-text-secondary);
-}
-
-/* 名单长了自己滚，卡片高度不跟着长 */
-.attendee-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--unself-space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-block-size: 216px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-
-.attendee {
-  display: flex;
-  align-items: center;
-  gap: var(--unself-space-2);
-  font-size: var(--unself-font-size-sm);
-}
-
-/* 头像 24px 圆；角标绝对定位贴右下，用 surface 描边把两者分开 */
-.attendee-avatar {
-  position: relative;
-  flex: none;
-  inline-size: 24px;
-  block-size: 24px;
-  border-radius: var(--unself-radius-full);
-}
-
-.attendee-avatar-img {
-  inline-size: 100%;
-  block-size: 100%;
-  border-radius: inherit;
-  object-fit: cover;
-}
-
-.attendee-avatar-initial {
-  display: grid;
-  place-items: center;
-  inline-size: 100%;
-  block-size: 100%;
-  font-size: var(--unself-font-size-xs);
-  color: var(--unself-color-text-tertiary);
-  background: var(--unself-color-bg);
-  border-radius: inherit;
-}
-
-/* 拒绝：头像本身压暗，角标不跟着淡 */
-.attendee-avatar.is-declined .attendee-avatar-img,
-.attendee-avatar.is-declined .attendee-avatar-initial { opacity: 0.5; }
-
-.attendee-badge {
-  position: absolute;
-  inset-inline-end: -2px;
-  inset-block-end: -2px;
-  box-sizing: border-box;
-  display: grid;
-  place-items: center;
-  inline-size: 12px;
-  block-size: 12px;
-  color: var(--unself-color-surface);
-  border-radius: var(--unself-radius-full);
-  box-shadow: 0 0 0 1.5px var(--unself-color-surface);
-}
-
-.attendee-badge.is-accepted { background: var(--unself-color-success); }
-.attendee-badge.is-declined { background: var(--unself-color-danger); }
-
-/* 待回应：只有一个灰点，不占图标 */
-.attendee-badge.is-pending {
-  inline-size: 8px;
-  block-size: 8px;
-  background: var(--unself-color-text-tertiary);
-}
-
-.attendee-name {
-  min-inline-size: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--unself-color-text-secondary);
-}
-
 .card-note {
   margin: 0;
   font-size: var(--unself-font-size-sm);
@@ -815,6 +635,20 @@ onBeforeUnmount(() => {
   .search input { inline-size: 96px; }
   .canvas { margin: var(--unself-space-2); }
   .card { inset-inline: var(--unself-space-2); inline-size: auto; }
+}
+
+/* 手机：详情卡贴底铺满宽，内容长了卡片自己滚（浮条在里面贴住可见底边） */
+@media (max-width: 480px) {
+  .card {
+    inset-inline: 0;
+    inset-block-start: auto;
+    inset-block-end: 0;
+    inline-size: auto;
+    max-block-size: 86%;
+    overflow-y: auto;
+    border-end-start-radius: 0;
+    border-end-end-radius: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
