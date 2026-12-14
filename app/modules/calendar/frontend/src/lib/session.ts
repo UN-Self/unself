@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { createModuleApi, createModuleSDK, resolveShellOrigin } from '@unself/sdk'
+import { createModuleApi, createModuleSDK, decodeJwtPayload, resolveShellOrigin } from '@unself/sdk'
 import type { ModuleSDK } from '@unself/sdk'
 
 /** 成员目录项（对拍 core `GET /api/module-api/acl/members`）：只够选人用，不带邮箱/角色。 */
@@ -13,6 +13,8 @@ export interface DirectoryMember {
 export interface CalendarSession {
   sdk: ModuleSDK
   getToken(): string | null
+  /** 当前登录用户的 core 身份（claims.sub；未握手为空字符串）。 */
+  getUserId(): string
   handshake(timeoutMs?: number): Promise<void>
   /** 成员名单（core 的 acl 目录：active 成员，含自己，按显示名过滤）。 */
   listMembers(keyword?: string): Promise<DirectoryMember[]>
@@ -20,6 +22,17 @@ export interface CalendarSession {
 }
 
 const HANDSHAKE_TIMEOUT_MS = 15_000
+
+/** 解码 claims 里的 sub 当前用户 id；拿不到或格式坏了都给空串，不抛。 */
+function userIdFromToken(token: string | null): string {
+  if (!token) return ''
+  try {
+    const payload = decodeJwtPayload(token) as { sub?: unknown }
+    return typeof payload.sub === 'string' && payload.sub.trim() ? payload.sub : ''
+  } catch {
+    return ''
+  }
+}
 
 export function createCalendarSession(): CalendarSession {
   const shellOrigin = resolveShellOrigin()
@@ -74,6 +87,7 @@ export function createCalendarSession(): CalendarSession {
   return {
     sdk,
     getToken: () => latestToken,
+    getUserId: () => userIdFromToken(latestToken),
     async listMembers(keyword = ''): Promise<DirectoryMember[]> {
       if (!coreApi) return []
       const query = keyword.trim() ? `?keyword=${encodeURIComponent(keyword.trim())}` : ''

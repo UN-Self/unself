@@ -18,3 +18,15 @@ export async function listMembers(keyword = ''): Promise<DirectoryMember[]> {
 }
 
 export type { DirectoryMember }
+
+/** 自己的 core 身份：同样由 App 握手后注入，组件不直接碰 SDK。 */
+let selfId: (() => string) | null = null
+
+export function setSelfIdProvider(fn: () => string): void {
+  selfId = fn
+}
+
+/** 当前用户 id；未注入或未握手完成时为空串（此时选人框不额外过滤）。 */
+export function currentUserId(): string {
+  return selfId?.() ?? ''
+}

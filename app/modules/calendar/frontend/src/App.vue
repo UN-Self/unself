@@ -4,7 +4,7 @@ import { onBeforeUnmount, ref } from 'vue'
 import EventQuery from './components/EventQuery.vue'
 import InviteLanding from './components/InviteLanding.vue'
 import { mountPrefix, setTokenProvider } from './lib/api'
-import { setMemberProvider } from './lib/directory'
+import { setMemberProvider, setSelfIdProvider } from './lib/directory'
 import { createCalendarSession } from './lib/session'
 
 /**
@@ -21,6 +21,8 @@ const session = createCalendarSession()
 setTokenProvider(() => session.getToken())
 // 邀请弹窗要列成员：名单只能靠会话里的模块 token 去 core 的成员目录取
 setMemberProvider((keyword) => session.listMembers(keyword))
+// 名单含自己（详情卡要看自己那行），但选人候选要排掉自己：身份从会话 claims.sub 取
+setSelfIdProvider(() => session.getUserId())
 
 onBeforeUnmount(() => session.dispose())
 

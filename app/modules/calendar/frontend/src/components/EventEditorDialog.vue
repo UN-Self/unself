@@ -13,7 +13,7 @@ import {
   patchEvent,
   removeAttendee,
 } from '../lib/api'
-import { listMembers } from '../lib/directory'
+import { currentUserId, listMembers } from '../lib/directory'
 import type { DirectoryMember } from '../lib/directory'
 import DateRangeField from './DateRangeField.vue'
 import TimeField from './TimeField.vue'
@@ -109,7 +109,10 @@ async function loadMembers(keyword: string): Promise<void> {
   try {
     const list = await listMembers(keyword)
     if (my !== reqId) return
-    options.value = list.filter((member) => !participantIds.value.has(member.id))
+    const selfId = currentUserId()
+    options.value = list.filter(
+      (member) => member.id !== selfId && !participantIds.value.has(member.id),
+    )
     listError.value = ''
     active.value = options.value.length ? 0 : -1
   } catch (err) {
