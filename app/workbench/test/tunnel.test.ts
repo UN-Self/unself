@@ -902,3 +902,83 @@ describe('WS 直通升级（#433）', () => {
     expect(lastClose(moduleSocket)).toMatchObject({ code: 1008, reason: 'credential revoked' });
   });
 });
+
+// ---------------------------------------------------------------------------
+// ⑥ 半开连接探测（#458：NAT 静默丢连接，服务端按 lastSeen 主动收尸）
+// ---------------------------------------------------------------------------
+
+describe('半开连接探测（#458 idle 扫描）', () => {
+  /** fake timers 包一层：用例体里只关心推进时间。 */
+  async function withFakeTimers(body: () => Promise<void>): Promise<void> {
+    vi.useFakeTimers();
+    try {
+      await body();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it('超过 90s 无任何帧 → 1000 idle timeout 关闭并移出在线表（扫描间隔 60s）', async () => {
+    await withFakeTimers(async () => {
+      seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+      await doConnect(room, 'hello', keyHashOf('k'));
+      const server = state.accepted[0] as FakeWebSocketStub;
+
+      // 60s 那次扫描：才过 60s，未到 90s 阈值，不动。
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lastClose(server)).toBeUndefined();
+      expect(room.connectionsSize()).toBe(1);
+
+      // 120s 那次扫描：空闲 120s > 90s，判半开。
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lastClose(server)).toMatchObject({ code: 1000, reason: 'idle timeout' });
+      expect(room.connectionsSize()).toBe(0);
+      expect(room.pendingSize()).toBe(0);
+    });
+  });
+
+  it('ping 帧刷新 lastSeen：心跳不断就不会被判死', async () => {
+    await withFakeTimers(async () => {
+      seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+      await doConnect(room, 'hello', keyHashOf('k'));
+      const server = state.accepted[0] as FakeWebSocketStub;
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await room.webSocketMessage(
+        server as unknown as WebSocket,
+        JSON.stringify({ v: TUNNEL_PROTOCOL_VERSION, type: 'ping' }),
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      // 距上次 ping 只 60s，仍活着。
+      expect(lastClose(server)).toBeUndefined();
+      expect(room.connectionsSize()).toBe(1);
+
+      // 再不冒泡：再过 60s，距上次 ping 120s → 收尸。
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lastClose(server)).toMatchObject({ code: 1000, reason: 'idle timeout' });
+      expect(room.connectionsSize()).toBe(0);
+    });
+  });
+
+  it('房间空了扫描随之中止；新连接进来重新起扫描（不做常驻 interval）', async () => {
+    await withFakeTimers(async () => {
+      seedModule(db, 'hello', { key: 'k', mode: 'connect' });
+      await doConnect(room, 'hello', keyHashOf('k'));
+      const first = state.accepted[0] as FakeWebSocketStub;
+
+      room.webSocketClose(first as unknown as WebSocket);
+      expect(room.connectionsSize()).toBe(0);
+      // 房间空后推进很久也不会重复处理（定时器已撤，重复 close 不被调用）。
+      const closedBefore = first.closed.length;
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(first.closed).toHaveLength(closedBefore);
+
+      // 重连：扫描重新起来，新连接同样受空闲判定约束。
+      await doConnect(room, 'hello', keyHashOf('k'));
+      const second = state.accepted[1] as FakeWebSocketStub;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(lastClose(second)).toMatchObject({ code: 1000, reason: 'idle timeout' });
+      expect(room.connectionsSize()).toBe(0);
+    });
+  });
+});
