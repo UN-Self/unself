@@ -164,6 +164,17 @@ async function onCreated(): Promise<void> {
   await runQuery()
 }
 
+/** 卡片脏态由子组件上报：动作排把删除换成取消+保存（脏态下的破坏性操作只留一条路）。 */
+const cardDirty = ref(false)
+const cardFields = ref<InstanceType<typeof EventCardFields> | null>(null)
+function cancelCard(): void {
+  cardFields.value?.discard()
+  cardDirty.value = false
+}
+function saveCard(): void {
+  void cardFields.value?.save()
+}
+
 /** 全部存好了（内容 + 参与人差量）：列表再对一次，卡片留着、不重开。 */
 function onInlineSaved(): void {
   void runQuery()
@@ -342,6 +353,7 @@ onBeforeUnmount(() => {
         </button>
 
         <EventCardFields
+          ref="cardFields"
           :event="detail"
           :time-label="selected ? formatTime(selected) : ''"
           :attendees="attendees"
@@ -350,6 +362,7 @@ onBeforeUnmount(() => {
           :editable="selectedKind === 'owner'"
           @saved="onInlineSaved"
           @patched="onInlinePatched"
+          @dirty-change="cardDirty = $event"
           @auth-expired="status = 'expired'"
         >
           <template #actions>
@@ -373,9 +386,34 @@ onBeforeUnmount(() => {
                   <Link2 :size="14" aria-hidden="true" />
                   复制链接
                 </button>
-                <button type="button" class="card-button danger" :disabled="actionBusy" @click="remove">
+                <button
+                  v-if="cardDirty"
+                  type="button"
+                  class="card-button"
+                  :disabled="actionBusy"
+                  @click="cancelCard"
+                >
+                  <X :size="14" aria-hidden="true" />
+                  取消
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="card-button danger"
+                  :disabled="actionBusy"
+                  @click="remove"
+                >
                   <Trash2 :size="14" aria-hidden="true" />
                   删除
+                </button>
+                <button
+                  v-if="cardDirty"
+                  type="button"
+                  class="card-button primary"
+                  :disabled="actionBusy"
+                  @click="saveCard"
+                >
+                  保存
                 </button>
               </template>
               <template v-else-if="selectedKind === 'pending'">
@@ -628,6 +666,14 @@ onBeforeUnmount(() => {
 .card-button:hover { background: var(--unself-color-surface-hover); }
 .card-button:disabled { opacity: 0.6; cursor: default; }
 .card-button.danger { color: var(--unself-color-danger); }
+
+/* 保存按钮：主色实底，脏态时接在取消旁 */
+.card-button.primary {
+  color: var(--unself-color-surface);
+  background: var(--unself-color-primary);
+  border-color: var(--unself-color-primary);
+}
+.card-button.primary:hover { background: var(--unself-color-primary-hover); }
 .card-button.danger:hover { background: var(--unself-color-danger-soft); }
 
 @media (max-width: 600px) {
