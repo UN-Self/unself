@@ -583,7 +583,7 @@ async function save(): Promise<void> {
 
 .close:hover { background: var(--unself-color-surface-hover); }
 
-/* 功能标题：居中，间距与 InviteDialog 同一口径 */
+/* 功能标题：居中，间距与既有弹窗同一口径 */
 .heading {
   margin: 0 0 var(--unself-space-3);
   text-align: center;
