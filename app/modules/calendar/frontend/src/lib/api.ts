@@ -246,6 +246,17 @@ export async function inviteEvent(id: string, userId: string): Promise<ShareStat
   return body.state ?? 'pending'
 }
 
+/** 摘掉某个参与人：发布者把人从这条日程上摘掉（行不存在也当成功，摘两次和摘一次一样）。 */
+export async function removeAttendee(id: string, userId: string): Promise<void> {
+  const res = await fetch(
+    `${apiBase()}/events/${encodeURIComponent(id)}/attendees/${encodeURIComponent(userId)}`,
+    { method: 'DELETE', headers: authHeaders() },
+  )
+  if (res.status === 401) throw new AuthExpiredError()
+  if (res.status === 404) throw new EventGoneError()
+  if (!res.ok) throw new ApiError('移除参与人失败', res.status)
+}
+
 /** 我收到的待处理邀请。 */
 export async function listInvites(): Promise<Invite[]> {
   const res = await fetch(`${apiBase()}/invites`, { headers: authHeaders() })
