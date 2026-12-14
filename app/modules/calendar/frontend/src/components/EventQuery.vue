@@ -10,14 +10,12 @@ import {
   Plus,
   Search,
   Trash2,
-  UserPlus,
   X,
 } from 'lucide-vue-next'
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import EventCalendar from './EventCalendar.vue'
 import EventEditorDialog from './EventEditorDialog.vue'
 import ICalSubscription from './ICalSubscription.vue'
-import InviteDialog from './InviteDialog.vue'
 import {
   ApiError,
   AuthExpiredError,
@@ -30,6 +28,8 @@ import {
   type CalendarItem,
   type EventAttendee,
 } from '../lib/api'
+import { listMembers } from '../lib/directory'
+import type { DirectoryMember } from '../lib/directory'
 
 /** 页面时区：浏览器本地时区；识别不出来按 UTC，不写死某个城市。 */
 const QUERY_ZONE = (() => {
@@ -56,12 +56,17 @@ const editor = ref<
   | { mode: 'edit'; event: CalendarEvent }
   | null
 >(null)
-const inviteOpen = ref(false)
 
 const selected = ref<CalendarItem | null>(null)
 const detail = ref<CalendarEvent | null>(null)
 /** 参与人表态：只有组织者视角的详情接口才回，缺省就整块不渲染。 */
 const attendees = ref<EventAttendee[]>([])
+/**
+ * 成员名录：参与人条目只有 userId，头像和显示名按 userId 从这里查。
+ * 只拉一次全名单（量小）；拉不到就没有条目，界面退首字母圈 + userId。
+ */
+const members = ref<Map<string, DirectoryMember>>(new Map())
+let membersTried = false
 const shareUrl = ref('')
 const shareInput = ref<HTMLInputElement | null>(null)
 const actionBusy = ref(false)
@@ -123,7 +128,21 @@ async function select(item: CalendarItem): Promise<void> {
   attendees.value = []
   shareUrl.value = ''
   actionError.value = ''
+  // 组织者视角的详情卡才显示参与人，也才需要名录（别人的日程不看名单）
+  if (selectedKind.value === 'owner') void loadMembers()
   await loadDetail(item)
+}
+
+/** 拉一次全名单建 map；没权限或挂了就留着空表，不再重试（避免每开一次卡都打一次失败请求）。 */
+async function loadMembers(): Promise<void> {
+  if (membersTried) return
+  membersTried = true
+  try {
+    const list = await listMembers('')
+    members.value = new Map(list.map((member) => [member.id, member]))
+  } catch {
+    /* 降级：头像退首字母、名字退 userId */
+  }
 }
 
 /**
@@ -158,22 +177,9 @@ function openEdit(): void {
   editor.value = { mode: 'edit', event: detail.value }
 }
 
-function openInvite(): void {
-  if (!selected.value) return
-  inviteOpen.value = true
-}
-
 async function onSaved(): Promise<void> {
   editor.value = null
   closeDetail()
-  await runQuery()
-}
-
-async function onInvited(): Promise<void> {
-  inviteOpen.value = false
-  // 关窗后立刻对账：详情卡开着就保持开着并刷参与人表态，列表也跟着刷。
-  const item = selected.value
-  if (item) await loadDetail(item)
   await runQuery()
 }
 
@@ -253,11 +259,25 @@ function closeDetail(): void {
   actionError.value = ''
 }
 
-/** 参与人状态词：跟飞书口径对齐。 */
+/** 参与人状态词：跟飞书口径对齐；角标没有文字，靠 title 与 aria-label 交代。 */
 function attendeeLabel(state: EventAttendee['state']): string {
   if (state === 'accepted') return '已接受'
   if (state === 'declined') return '已拒绝'
   return '待回应'
+}
+
+/** 名录里有就用显示名，没有（或没拉到名单）就退 userId。 */
+function attendeeName(userId: string): string {
+  return members.value.get(userId)?.displayName?.trim() || userId
+}
+
+function attendeeAvatar(userId: string): string | null {
+  return members.value.get(userId)?.avatarUrl ?? null
+}
+
+/** 没有头像时用显示名/账号首字母占位。 */
+function attendeeInitial(userId: string): string {
+  return attendeeName(userId).slice(0, 1).toUpperCase()
 }
 
 function selectShareInput(): void {
@@ -346,8 +366,44 @@ onBeforeUnmount(() => {
           <p class="attendees-title">参与人</p>
           <ul class="attendee-list">
             <li v-for="attendee in attendees" :key="attendee.userId" class="attendee">
-              <span class="attendee-name">{{ attendee.userId }}</span>
-              <span class="attendee-state" :class="`is-${attendee.state}`">{{ attendeeLabel(attendee.state) }}</span>
+              <span class="attendee-avatar" :class="{ 'is-declined': attendee.state === 'declined' }">
+                <img
+                  v-if="attendeeAvatar(attendee.userId)"
+                  class="attendee-avatar-img"
+                  :src="attendeeAvatar(attendee.userId)!"
+                  alt=""
+                  aria-hidden="true"
+                />
+                <span v-else class="attendee-avatar-initial" aria-hidden="true">
+                  {{ attendeeInitial(attendee.userId) }}
+                </span>
+                <span
+                  v-if="attendee.state === 'accepted'"
+                  class="attendee-badge is-accepted"
+                  role="img"
+                  :aria-label="attendeeLabel(attendee.state)"
+                  :title="attendeeLabel(attendee.state)"
+                >
+                  <Check :size="10" aria-hidden="true" />
+                </span>
+                <span
+                  v-else-if="attendee.state === 'declined'"
+                  class="attendee-badge is-declined"
+                  role="img"
+                  :aria-label="attendeeLabel(attendee.state)"
+                  :title="attendeeLabel(attendee.state)"
+                >
+                  <X :size="10" aria-hidden="true" />
+                </span>
+                <span
+                  v-else
+                  class="attendee-badge is-pending"
+                  role="img"
+                  :aria-label="attendeeLabel(attendee.state)"
+                  :title="attendeeLabel(attendee.state)"
+                />
+              </span>
+              <span class="attendee-name">{{ attendeeName(attendee.userId) }}</span>
             </li>
           </ul>
         </div>
@@ -373,10 +429,6 @@ onBeforeUnmount(() => {
             <button type="button" class="card-button" @click="openEdit">
               <Pencil :size="14" aria-hidden="true" />
               编辑
-            </button>
-            <button type="button" class="card-button" @click="openInvite">
-              <UserPlus :size="14" aria-hidden="true" />
-              邀请
             </button>
             <button type="button" class="card-button" :disabled="actionBusy" @click="copyShare">
               <Link2 :size="14" aria-hidden="true" />
@@ -416,14 +468,6 @@ onBeforeUnmount(() => {
       :timezone="QUERY_ZONE"
       @close="editor = null"
       @saved="onSaved"
-      @auth-expired="status = 'expired'"
-    />
-
-    <InviteDialog
-      v-if="inviteOpen && selected"
-      :event-id="selected.eventId"
-      @close="inviteOpen = false"
-      @invited="onInvited"
       @auth-expired="status = 'expired'"
     />
   </div>
@@ -635,21 +679,79 @@ onBeforeUnmount(() => {
   color: var(--unself-color-text-secondary);
 }
 
+/* 名单长了自己滚，卡片高度不跟着长 */
 .attendee-list {
   display: flex;
   flex-direction: column;
-  gap: var(--unself-space-1);
+  gap: var(--unself-space-2);
   margin: 0;
   padding: 0;
   list-style: none;
+  max-block-size: 216px;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .attendee {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--unself-space-2);
   font-size: var(--unself-font-size-sm);
+}
+
+/* 头像 24px 圆；角标绝对定位贴右下，用 surface 描边把两者分开 */
+.attendee-avatar {
+  position: relative;
+  flex: none;
+  inline-size: 24px;
+  block-size: 24px;
+  border-radius: var(--unself-radius-full);
+}
+
+.attendee-avatar-img {
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+.attendee-avatar-initial {
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  block-size: 100%;
+  font-size: var(--unself-font-size-xs);
+  color: var(--unself-color-text-tertiary);
+  background: var(--unself-color-bg);
+  border-radius: inherit;
+}
+
+/* 拒绝：头像本身压暗，角标不跟着淡 */
+.attendee-avatar.is-declined .attendee-avatar-img,
+.attendee-avatar.is-declined .attendee-avatar-initial { opacity: 0.5; }
+
+.attendee-badge {
+  position: absolute;
+  inset-inline-end: -2px;
+  inset-block-end: -2px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  inline-size: 12px;
+  block-size: 12px;
+  color: var(--unself-color-surface);
+  border-radius: var(--unself-radius-full);
+  box-shadow: 0 0 0 1.5px var(--unself-color-surface);
+}
+
+.attendee-badge.is-accepted { background: var(--unself-color-success); }
+.attendee-badge.is-declined { background: var(--unself-color-danger); }
+
+/* 待回应：只有一个灰点，不占图标 */
+.attendee-badge.is-pending {
+  inline-size: 8px;
+  block-size: 8px;
+  background: var(--unself-color-text-tertiary);
 }
 
 .attendee-name {
@@ -659,11 +761,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   color: var(--unself-color-text-secondary);
 }
-
-.attendee-state { flex: none; }
-.attendee-state.is-pending { color: var(--unself-color-text-tertiary); }
-.attendee-state.is-accepted { color: var(--unself-color-primary); }
-.attendee-state.is-declined { color: var(--unself-color-danger); }
 
 .card-note {
   margin: 0;
