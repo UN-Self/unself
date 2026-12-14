@@ -9,7 +9,7 @@
  * - storage：模块键值存储（module_kv，MODULES_DB）——真实现；**这是 `core` 级数据落点的唯一通道**
  *   （#248 决策 #55/#75 收敛（a)：模块 SDK 不再直连数据库，见 core/sdk/src/storage.ts）；
  * - notify：向成员发站内通知（module_notify 类型行，迁移 0008 种入）——真实现；
- * - acl：成员目录 `GET /acl/members`（id + 显示名 + 头像，只列 active 且排除调用者自己）——真实现；
+ * - acl：成员目录 `GET /acl/members`（id + 显示名 + 头像，回全部 active 成员）——真实现；
  *   与 admin 的 `/api/admin/members` 同表，差别只在投影（那边带邮箱/状态/角色）；
  * - ai / realtime / mail：契约预留（词表冻结、门禁生效），端点 501 待后续 issue 接线。
  */
@@ -154,15 +154,14 @@ export function registerModuleApiRoutes(app: Hono<{ Bindings: Bindings; Variable
   moduleApi.route('/notify', notify);
 
   // --- acl（真实现）：成员目录 -------------------------------------------------------
-  // 只回 active 成员并排除调用者自己（模块 token 的 sub 就是发起调用的人）；
+  // 返回全部 active 成员；是否排除自己由模块自行决定。
   // 投影比 admin 的 /api/admin/members 窄：不带邮箱、状态、角色。
   const acl = new Hono<{ Bindings: Bindings; Variables: ModuleAuthVariables }>();
   acl.use('*', requireModulePermission('acl'));
 
   acl.get('/members', async (c) => {
     const keyword = (c.req.query('keyword') ?? '').slice(0, 100);
-    const auth = c.get('moduleAuth');
-    const members = await listDirectoryMembers(c.env.CORE_DB, keyword, auth.userId);
+    const members = await listDirectoryMembers(c.env.CORE_DB, keyword);
     return c.json({
       members: members.map((member) => ({
         id: member.id,

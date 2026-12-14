@@ -45,22 +45,20 @@ export interface DirectoryMember {
   avatarKey: string | null;
 }
 
-/** 停用成员不进目录；excludeId = 调用者自己（邀请/指派人时选自己没有意义）。 */
+/** 停用成员不进目录；返回全部 active 成员——是否排除调用者自己由模块自行决定。 */
 export async function listDirectoryMembers(
   db: D1Database,
   keyword = '',
-  excludeId = '',
 ): Promise<DirectoryMember[]> {
   const needle = keyword.trim().toLowerCase();
   const result = await db
     .prepare(
       `SELECT id, display_name, avatar_key FROM users
         WHERE status = 'active'
-          AND id != ?
           AND (? = '' OR lower(COALESCE(display_name, '')) LIKE ?)
         ORDER BY lower(COALESCE(display_name, id))`,
     )
-    .bind(excludeId, needle, `%${needle}%`)
+    .bind(needle, `%${needle}%`)
     .all<{ id: string; display_name: string | null; avatar_key: string | null }>();
   return result.results.map((row) => ({
     id: row.id,
