@@ -20,7 +20,7 @@
 - `POST /api/events`：发布。同标题（去首尾空格、忽略大小写）+ 同起止 + 同全天的已存在时 200 回 `{ event, duplicate: true }`，不重复建
 - `PATCH /api/events/:id`：发布者改期 = **发布新事件**，201 回 `{ event, previousId }`；旧那条标 `status='replaced'`；被邀请的人按 `pending` 重新收一次邀请。非发布者 403
 - `DELETE /api/events/:id`：发布者删 = 软删（自己被邀请的人看到的是划线态）；接受者删 = 只摘掉自己那条关系（`detached: true`），事件行不动
-- `GET /api/events/:id`：发布者或被邀请过的人可见，其余 404
+- `GET /api/events/:id`：发布者或被邀请过的人可见，其余 404。发布者回 `{ event, attendees }`，`attendees` 是 `[{ userId, state, invitedAt, respondedAt }]`（state 为 pending/accepted/declined，时间为毫秒数，未表态时 `respondedAt` 为 null）；参与者只回 `{ event }`，看不到别人的表态
 - `POST /api/events/:id/invite`：发布者邀请某人（body `{ userId }`），落一条 `pending`
 - `POST /api/events/:id/share`：发布者取分享链接，200 回 `{ path: 'i/<token>' }`（可转发到别的模块渲染成卡片）
 - `GET /api/i/:token` / `POST /api/i/:token/respond`：卡片摘要与接受/拒绝（body `{ state: 'accepted' | 'declined' }`）
