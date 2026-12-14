@@ -5,7 +5,7 @@ import { exportData, purgeData } from './life';
 import { createEvent, deleteEvent, getEvent, patchEvent } from './routes/events';
 import { listEvents } from './routes/event-query';
 import { createFeedToken, deleteFeedToken, getFeed } from './routes/feed';
-import { getInvite, inviteToEvent, listInvites, respondToInvite, respondToInvitedEvent, shareEvent } from './routes/shares';
+import { getInvite, inviteToEvent, listInvites, removeAttendee, respondToInvite, respondToInvitedEvent, shareEvent } from './routes/shares';
 
 /** 模块入口：只挂载路由与生命周期端点，业务实现放各自文件，避免多人改同一处。 */
 
@@ -30,6 +30,7 @@ app.patch('/api/events/:id', patchEvent);
 app.delete('/api/events/:id', deleteEvent);
 // 邀请与订阅（0.5.0）：分享链接里的令牌走 /api/i/:token，卡片靠它渲染
 app.post('/api/events/:id/invite', inviteToEvent);
+app.delete('/api/events/:id/attendees/:userId', removeAttendee);
 app.post('/api/events/:id/share', shareEvent);
 app.post('/api/events/:id/respond', respondToInvitedEvent);
 app.get('/api/invites', listInvites);

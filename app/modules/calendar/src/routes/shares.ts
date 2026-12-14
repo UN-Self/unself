@@ -23,7 +23,9 @@ import { rowToEvent, toMs, type ShareState } from '../types';
  * - `POST /api/events/:id/invite`：发布者邀请某个用户 → 一条 pending 关系；
  * - `POST /api/events/:id/share`：发布者取分享链接（链接里是事件的分享令牌，可转发到别的模块渲染成卡片）；
  * - `GET /api/i/:token`：卡片渲染用的摘要（要登录）；
- * - `POST /api/i/:token/respond`：接受 / 拒绝。接受时「以后来那条为准」——把我日历里同标题同时段的旧条目摘掉。
+ * - `POST /api/i/:token/respond`：分享链接上的表态。接受时「以后来那条为准」——把我日历里同标题同时段的旧条目摘掉。
+ * - `POST /api/events/:id/respond`：站内邀请的表态（邀请流程里拿不到分享令牌）。
+ * - `DELETE /api/events/:id/attendees/:userId`（0.5.1）：发布者把某个参与人从这条日程上摘掉（行不存在也回 200）。
  * - `GET /api/invites`：我收到的待处理邀请。
  */
 
@@ -61,6 +63,24 @@ export async function inviteToEvent(c: Context<AppEnv>): Promise<Response> {
   await insertShareIfAbsent(c.env.DB, row.id, userId.trim(), Date.now());
   const share = await findShare(c.env.DB, row.id, userId.trim());
   return c.json({ state: (share?.state ?? 'pending') as ShareState });
+}
+
+/**
+ * 移除参与人（0.5.1 编辑表单里的「× 移除」）：发布者把人从这条日程上摘掉。
+ * 只有发布者能删；不是发布者一律 404（同「非发布者不可邀」口径，不泄露存在性）。
+ * 行不存在也回 200：摘两次和摘一次结果一样。
+ */
+export async function removeAttendee(c: Context<AppEnv>): Promise<Response> {
+  const blocked = await requireAuth(c);
+  if (blocked) return blocked;
+  const id = c.req.param('id') ?? '';
+
+  const row = await requireOwnEvent(c, id);
+  if (!row) return c.json({ error: 'not_found' }, 404);
+
+  const userId = (c.req.param('userId') ?? '').trim();
+  await deleteShare(c.env.DB, row.id, userId);
+  return c.json({ ok: true });
 }
 
 export async function shareEvent(c: Context<AppEnv>): Promise<Response> {
