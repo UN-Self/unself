@@ -139,10 +139,12 @@ async function save(): Promise<void> {
 
 <template>
   <div class="scrim" @click.self="emit('close')">
-    <form class="panel" @submit.prevent="save">
+    <form class="panel" role="dialog" aria-labelledby="editor-heading" @submit.prevent="save">
       <button type="button" class="close" aria-label="关闭" @click="emit('close')">
         <X :size="18" aria-hidden="true" />
       </button>
+
+      <h2 class="heading" id="editor-heading">{{ props.event ? '编辑日程' : '新建日程' }}</h2>
 
       <input
         ref="titleInput"
@@ -235,6 +237,15 @@ async function save(): Promise<void> {
 }
 
 .close:hover { background: var(--unself-color-surface-hover); }
+
+/* 功能标题：居中，间距与 InviteDialog 同一口径 */
+.heading {
+  margin: 0 0 var(--unself-space-3);
+  text-align: center;
+  font-size: var(--unself-font-size-base);
+  font-weight: 600;
+  color: var(--unself-color-text);
+}
 
 .title-input {
   inline-size: 100%;
