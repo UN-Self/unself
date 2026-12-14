@@ -28,6 +28,7 @@ import {
   shareEvent,
   type CalendarEvent,
   type CalendarItem,
+  type EventAttendee,
 } from '../lib/api'
 
 /** 页面时区：浏览器本地时区；识别不出来按 UTC，不写死某个城市。 */
@@ -59,6 +60,8 @@ const inviteOpen = ref(false)
 
 const selected = ref<CalendarItem | null>(null)
 const detail = ref<CalendarEvent | null>(null)
+/** 参与人表态：只有组织者视角的详情接口才回，缺省就整块不渲染。 */
+const attendees = ref<EventAttendee[]>([])
 const shareUrl = ref('')
 const shareInput = ref<HTMLInputElement | null>(null)
 const actionBusy = ref(false)
@@ -114,17 +117,26 @@ function onRange(range: { from: number; to: number }): void {
 }
 
 async function select(item: CalendarItem): Promise<void> {
-  const id = ++detailRequestId
   selected.value = item
   selectedKind.value = kindOf(item)
   detail.value = item.event
+  attendees.value = []
   shareUrl.value = ''
   actionError.value = ''
-  // 列表里那份已经够显示；再取一次是为了拿到最新的改动，取不到（已删/已替换）就留在列表那份
+  await loadDetail(item)
+}
+
+/**
+ * 取一次详情：列表里那份已经够显示，再取是为了拿到最新改动（含组织者视角的参与人表态）。
+ * 取不到（已删/已替换）就留在列表那份。
+ */
+async function loadDetail(item: CalendarItem): Promise<void> {
+  const id = ++detailRequestId
   try {
     const fresh = await fetchEvent(item.eventId)
     if (id !== detailRequestId) return
-    detail.value = fresh
+    detail.value = fresh.event
+    attendees.value = fresh.attendees ?? []
   } catch {
     /* 401 由列表的登录过期提示统一处理，其它情况列表那份就是全部信息 */
   }
@@ -159,6 +171,10 @@ async function onSaved(): Promise<void> {
 
 async function onInvited(): Promise<void> {
   inviteOpen.value = false
+  // 关窗后立刻对账：详情卡开着就保持开着并刷参与人表态，列表也跟着刷。
+  const item = selected.value
+  if (item) await loadDetail(item)
+  await runQuery()
 }
 
 function fail(error: unknown): void {
@@ -232,8 +248,16 @@ function closeDetail(): void {
   ++detailRequestId
   selected.value = null
   detail.value = null
+  attendees.value = []
   shareUrl.value = ''
   actionError.value = ''
+}
+
+/** 参与人状态词：跟飞书口径对齐。 */
+function attendeeLabel(state: EventAttendee['state']): string {
+  if (state === 'accepted') return '已接受'
+  if (state === 'declined') return '已拒绝'
+  return '待回应'
 }
 
 function selectShareInput(): void {
@@ -318,6 +342,15 @@ onBeforeUnmount(() => {
           <CalendarDays :size="14" aria-hidden="true" />
           <span>{{ selected ? formatTime(selected) : '' }}</span>
         </p>
+        <div v-if="selectedKind === 'owner' && attendees.length" class="attendees">
+          <p class="attendees-title">参与人</p>
+          <ul class="attendee-list">
+            <li v-for="attendee in attendees" :key="attendee.userId" class="attendee">
+              <span class="attendee-name">{{ attendee.userId }}</span>
+              <span class="attendee-state" :class="`is-${attendee.state}`">{{ attendeeLabel(attendee.state) }}</span>
+            </li>
+          </ul>
+        </div>
         <p v-if="detail.location" class="card-line">{{ detail.location }}</p>
         <p v-if="detail.description" class="card-body">{{ detail.description }}</p>
 
@@ -592,6 +625,45 @@ onBeforeUnmount(() => {
   color: var(--unself-color-text);
   white-space: pre-wrap;
 }
+
+.attendees { margin-block-start: var(--unself-space-2); }
+
+.attendees-title {
+  margin: 0 0 var(--unself-space-1);
+  font-size: var(--unself-font-size-sm);
+  font-weight: 500;
+  color: var(--unself-color-text-secondary);
+}
+
+.attendee-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--unself-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attendee {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--unself-space-2);
+  font-size: var(--unself-font-size-sm);
+}
+
+.attendee-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--unself-color-text-secondary);
+}
+
+.attendee-state { flex: none; }
+.attendee-state.is-pending { color: var(--unself-color-text-tertiary); }
+.attendee-state.is-accepted { color: var(--unself-color-primary); }
+.attendee-state.is-declined { color: var(--unself-color-danger); }
 
 .card-note {
   margin: 0;

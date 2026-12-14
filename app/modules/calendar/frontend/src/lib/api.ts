@@ -117,15 +117,31 @@ async function readError(res: Response, fallback: string): Promise<ApiError> {
   return new ApiError(fallback, res.status, body?.error, body?.field)
 }
 
-export async function fetchEvent(id: string): Promise<CalendarEvent> {
+/** 参与人表态：待回应 / 已接受 / 已拒绝。 */
+export type AttendeeState = 'pending' | 'accepted' | 'declined'
+
+/** 组织者视角的参与人条目；参与者视角后端不回这个字段。 */
+export interface EventAttendee {
+  userId: string
+  state: AttendeeState
+  invitedAt: number
+  respondedAt: number | null
+}
+
+/** 详情：event 一定有，attendees 只有组织者视角才可能带。 */
+export interface EventDetail {
+  event: CalendarEvent
+  attendees?: EventAttendee[]
+}
+
+export async function fetchEvent(id: string): Promise<EventDetail> {
   const res = await fetch(`${apiBase()}/events/${encodeURIComponent(id)}`, {
     headers: authHeaders(),
   })
   if (res.status === 401) throw new AuthExpiredError()
   if (res.status === 404) throw new EventGoneError()
   if (!res.ok) throw new ApiError('加载日程失败', res.status)
-  const body = (await res.json()) as { event: CalendarEvent }
-  return body.event
+  return (await res.json()) as EventDetail
 }
 
 export interface EventInput {
