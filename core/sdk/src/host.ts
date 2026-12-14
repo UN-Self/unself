@@ -95,6 +95,12 @@ export interface TunnelResponseFrame {
   body: string | null;
 }
 
+/** 心跳帧（模块 → core，#458）：core 回 `{v:1,type:'pong'}`；任意入站帧都算活着。 */
+export interface TunnelPingFrame {
+  v: 1;
+  type: 'ping';
+}
+
 /** 入站升级请求帧（core → 模块，#433 WS 直通）：无体，101 协商后的数据走 ws-message 帧。 */
 export interface TunnelUpgradeRequestFrame {
   v: 1;
@@ -201,6 +207,12 @@ export interface StartDialHomeOptions {
   /** 退避首档/上限（毫秒）。 */
   backoffBaseMs?: number;
   backoffMaxMs?: number;
+  /**
+   * 应用层心跳间隔（毫秒，缺省 30_000）：连上（ready 帧）后每隔这么久发一帧 ping；
+   * 发后 2 倍间隔内没收到任何入站帧（pong 或业务帧）就判死，主动关连接交给既有重连循环。
+   * 0 或负数 = 关闭心跳（链路本身有保活的特殊场景）。
+   */
+  heartbeatIntervalMs?: number;
 }
 
 /** 平台库的开通结果（#422）：`dbDsn` 非空 = 走 PG 专属 schema，null = 用自带 sqlite。 */
@@ -248,6 +260,8 @@ export interface DialHomeHandle {
 const DEFAULT_BACKOFF_BASE_MS = 1_000;
 /** 退避上限（毫秒）：再久也别让模块彻底躺平，1 分钟一探。 */
 const DEFAULT_BACKOFF_MAX_MS = 60_000;
+/** 心跳间隔（毫秒）：对端静默丢弃连接的常见窗口远小于它，30s 一探足够发现死链路。 */
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 
 /** host 认领的 SDK 浏览器资产（allowlist：无路径拼接，天然免疫目录穿越）。 */
 const SDK_ASSET_TYPES = new Map<string, string>([
@@ -319,6 +333,7 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const backoffBase = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
   const backoffMax = options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
+  const heartbeatInterval = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   const sdkAssets = serveSdkAssetsFrom(options.sdkAssetBase ?? defaultSdkAssetBase());
   /** manifest 自报用 fetch（测试注入；缺省全局 fetch）。 */
   const reportFetch: (input: string, init?: RequestInit) => Promise<Response> =
@@ -495,6 +510,56 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
   let stopped = false;
   let socket: WebSocketLike | null = null;
   let online = false;
+  /** 心跳周期表（发 ping）与看门狗（判死）：同一时刻至多一条连接，故放外层供 stop() 清。 */
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let heartbeatWatchdog: ReturnType<typeof setTimeout> | null = null;
+
+  /** 清心跳：停表 + 撤看门狗。close/error/stopped 三条收尾路径都走这里，不留悬挂 timer。 */
+  function stopHeartbeat(): void {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    if (heartbeatWatchdog) {
+      clearTimeout(heartbeatWatchdog);
+      heartbeatWatchdog = null;
+    }
+  }
+
+  /** 任意入站帧 = 连接还活着（#458）：撤掉本轮看门狗，等下一轮 ping 再重新计时。 */
+  function noteFrameAlive(): void {
+    if (!heartbeatWatchdog) return;
+    clearTimeout(heartbeatWatchdog);
+    heartbeatWatchdog = null;
+  }
+
+  /**
+   * 启动心跳（ready 帧之后）：每 heartbeatInterval 发一帧 ping；首次 ping 开一个 2 倍间隔的
+   * 看门狗，期间任何入站帧都会撤掉它（下一轮 ping 再开新窗口）。看门狗到期 = 链路被静默丢弃
+   * （close/error 都不来），主动 ws.close() 让 close 事件触发 settle，既有 while 重连接手。
+   */
+  function startHeartbeat(ws: WebSocketLike): void {
+    stopHeartbeat();
+    if (!(heartbeatInterval > 0)) return;
+    heartbeatTimer = setInterval(() => {
+      try {
+        ws.send(JSON.stringify({ v: 1, type: 'ping' } satisfies TunnelPingFrame));
+      } catch {
+        // 发送失败 = 连接已死：close 钩子或看门狗接手，不在此重复收摊。
+      }
+      // 只开一个窗口：窗口内没帧就判死；有帧（noteFrameAlive）撤掉，下轮 ping 再开新窗口。
+      if (!heartbeatWatchdog) {
+        heartbeatWatchdog = setTimeout(() => {
+          heartbeatWatchdog = null;
+          try {
+            ws.close();
+          } catch {
+            // 关不上也无妨：close 事件若真不来，下一轮 ping 仍会再试。
+          }
+        }, heartbeatInterval * 2);
+      }
+    }, heartbeatInterval);
+  }
 
   /** 帧 → 真请求：core 侧已剥 /m/<id> 前缀（#63「模块恒挂根路径」，剥前缀是 core 的活）。 */
   function frameToRequest(frame: TunnelRequestFrame): Request {
@@ -694,15 +759,20 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
         if (settled) return;
         settled = true;
         online = false;
+        stopHeartbeat();
         // 隧道断开：虚拟通道全部收摊（#433），避免 DO 端挂死连接。
         closeAllChannels();
         fn();
       };
       ws.addEventListener('message', (event) => {
+        // 任意入站帧（pong / 业务帧）都算连接活着：先撤看门狗再处理帧。
+        noteFrameAlive();
         // ready 帧只表示握手成立（core 侧已核哈希）；其余按请求帧处理
         const data = typeof event?.data === 'string' ? event.data : '';
         if (data === '' || data.includes('"type":"ready"')) {
           online = true;
+          // ready = 建连成功，启动应用层心跳（#458）
+          startHeartbeat(ws);
           // manifest 自报（#349 U8）：ready 即报、每条连接至多一次；不 await（不阻塞帧处理）
           if (options.manifest !== undefined && !reported) {
             reported = true;
@@ -744,6 +814,7 @@ export function startDialHome(options: StartDialHomeOptions): DialHomeHandle {
     stop() {
       stopped = true;
       online = false;
+      stopHeartbeat();
       closeAllChannels();
       try {
         socket?.close();

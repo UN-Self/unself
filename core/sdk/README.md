@@ -46,6 +46,8 @@ import { createCoreApiStorage, verifyModuleToken } from '@unself/sdk';
 import { startDialHome } from '@unself/sdk/host';
 ```
 
+反连隧道自带应用层心跳（issue #458）：连上后每 `heartbeatIntervalMs`（缺省 30 秒）发一帧 ping，发出后 2 倍间隔内没收到任何入站帧（pong 或业务帧）就判定链路已死并主动断开，交给既有重连循环；`heartbeatIntervalMs: 0` 可关闭。
+
 为什么要分开：`pg` 是 CJS 包，esbuild 对它树摇不掉——数据库适配器都挂在 `host` 上时，不碰库的模块也会被拖上一份 `pg`。看到 DSN 才用库的模块按需取：
 
 ```ts
