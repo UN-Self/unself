@@ -15,7 +15,7 @@ import {
   softDeleteEvent,
 } from '../events/store';
 import { validateCreate, validatePatch, type ColumnPatch } from '../events/validate';
-import { rowToEvent, type EventRow } from '../types';
+import { rowToEvent, toMs, toMsOrNull, type EventRow, type ShareState } from '../types';
 
 /**
  * 写入语义（0.5.0，每人独立日历）：
@@ -204,7 +204,19 @@ export async function deleteEvent(c: Context<AppEnv>): Promise<Response> {
   return c.json({ ok: true, id: row.id, detached: true });
 }
 
-/** 详情读接口：只有发布者与被邀请过的人看得到，其余一律 404（不泄露存在性）。 */
+/** 发布者看到的参与人名单：谁、什么状态、什么时候被邀请/表态。 */
+interface EventAttendee {
+  userId: string;
+  state: ShareState;
+  invitedAt: number;
+  respondedAt: number | null;
+}
+
+/**
+ * 详情读接口：只有发布者与被邀请过的人看得到，其余一律 404（不泄露存在性）。
+ * 发布者额外拿到 `attendees`（各参与人的表态）；参与者只回自己的那条事件，看不到别人的态。
+ * 划线态（已软删 / 已被改期替换）照旧回 200：前端详情卡要能点开看。
+ */
 export async function getEvent(c: Context<AppEnv>): Promise<Response> {
   const blocked = await requireAuth(c);
   if (blocked) return blocked;
@@ -216,8 +228,16 @@ export async function getEvent(c: Context<AppEnv>): Promise<Response> {
   if (row.organizer_id !== claims.sub) {
     const share = await findShare(c.env.DB, id, claims.sub);
     if (!share) return c.json({ error: 'not_found' }, 404);
+    return c.json({ event: rowToEvent(row) });
   }
-  return c.json({ event: rowToEvent(row) });
+
+  const attendees: EventAttendee[] = (await listSharesOfEvent(c.env.DB, id)).map((share) => ({
+    userId: share.user_id,
+    state: share.state,
+    invitedAt: toMs(share.invited_at),
+    respondedAt: toMsOrNull(share.responded_at),
+  }));
+  return c.json({ event: rowToEvent(row), attendees });
 }
 
 /** validatePatch 导出的列补丁在别处也用（保持引用不漂）。 */
