@@ -335,10 +335,10 @@ const uploading = ref(false)
 /** #347 右键头像 @：Composer 实例句柄（insertMention 外部插入入口）。 */
 const composerView = ref<InstanceType<typeof Composer> | null>(null)
 
-/** 右键消息头像 @ 提及：往输入框插入 mention chip（显示 @displayName，序列化 @username）。 */
+/** 右键消息头像 @ 提及：往输入框插入 mention chip（显示 昵称 + 登录账号，序列化 @username）。 */
 function onMention(message: Message): void {
-  const { id, username, displayName } = message.sender
-  composerView.value?.insertMention({ id, username, displayName })
+  const { id, username, displayName, loginName } = message.sender
+  composerView.value?.insertMention({ id, username, displayName, loginName })
 }
 
 /**
@@ -368,7 +368,7 @@ async function onQuote(message: Message): Promise<void> {
       ? contacts.value.find((user) => user.id === sender.id)
       : undefined
   if (contact) {
-    composerView.value?.insertMention({ id: contact.id, username: contact.username, displayName: contact.displayName })
+    composerView.value?.insertMention({ id: contact.id, username: contact.username, displayName: contact.displayName, loginName: contact.loginName })
   }
 }
 
@@ -519,6 +519,7 @@ const contextKey = computed(() =>
           :uploading="uploading"
           :reply-to="replyTo"
           :contacts="activeRoom?.kind === 'dm' ? [] : contacts"
+          :current-user-id="store.state.myUserId"
           :can-mention-all="activeRoom?.kind !== 'dm' && (store.state.channels.find((channel) => channel.id === activeRoom?.id)?.myRole === 'owner')"
           @send="onSend"
           :submit-document="onSendDocument"

@@ -32,6 +32,8 @@ export interface ComposerProps {
   placeholder?: string
   /** @候选联系人（父级传房间成员/联系人）。DM 不提供 @ 提及（契约 4.1）：父层在 DM 传空，候选为空则不弹浮层。 */
   contacts?: UserSummary[]
+  /** 当前登录用户 id：@候选排除自己（0/未定 = 不过滤，不另造身份源）。 */
+  currentUserId?: number
   /** @all（@所有人）可用（契约 4.1）：仅频道/群聊群主（myRole === 'owner'，canManage 含 admin 口径更宽，不用它）。 */
   canMentionAll?: boolean
   /** 草稿与录制复位键（`kind:id`），切换房间时换草稿、停录制。 */
@@ -47,6 +49,7 @@ const props = withDefaults(defineProps<ComposerProps>(), {
   replyTo: null,
   placeholder: '输入消息…',
   contacts: () => [],
+  currentUserId: 0,
   canMentionAll: false,
 })
 
@@ -130,11 +133,32 @@ const mentionQuery = ref('')
 const mentionActiveIndex = ref(0)
 const mentionTriggerPos = ref(-1)
 
+/**
+ * 副文本句柄（#提及身份）：core 身份优先显真实登录账号（worker 投影 loginName）；
+ * 纯 chat 本地账号 username 本身可读，沿用它；`core:<sub>` 是 JIT 幂等锚点，绝不外露。
+ */
+function mentionHandle(contact: { username: string; loginName?: string | null }): string {
+  if (contact.loginName) return contact.loginName
+  return contact.username.startsWith('core:') ? '' : contact.username
+}
+
+/**
+ * chip 显示文本（只动显示层）：昵称 + 登录账号；序列化 token 仍是 username（由 URichInput 负责）。
+ * 本地账号 displayName 与 username 相同时不重复拼接。
+ */
+function mentionChipLabel(contact: { username: string; displayName: string; loginName?: string | null }): string {
+  const handle = mentionHandle(contact)
+  const name = contact.displayName || handle
+  if (!handle || !name || name === handle) return name
+  return `${name} (@${handle})`
+}
+
 // #230：username / displayName 双向匹配——core 身份下 username=`core:<sub>`（含冒号）、
-// 展示名为中文，查询片段对任一字段前缀命中即出候选。
+// 展示名为中文，查询片段对任一字段前缀命中即出候选。候选排除自己（「我」不需要 @ 自己）。
 const mentionCandidates = computed(() => {
   const query = mentionQuery.value.toLowerCase()
   return props.contacts.filter((contact) => {
+    if (contact.id === props.currentUserId) return false
     if (query === '') return true
     return (
       contact.username.toLowerCase().startsWith(query) ||
@@ -186,11 +210,11 @@ function maybeOpenMentionMenu(value: string, caret: number): void {
   }
 }
 
-/** #347 插入提及改 chip（token 与显示分离）：编辑器里显示 @displayName，序列化输出 @username。 */
+/** #347 插入提及改 chip（token 与显示分离）：编辑器里显示 昵称 + 登录账号，序列化输出 @username。 */
 function applyMention(contact: UserSummary): void {
   const caret = editor.value?.selection() ?? text.value.length
   editor.value?.insertMention(
-    { id: contact.id, username: contact.username, displayName: contact.displayName },
+    { id: contact.id, username: contact.username, displayName: mentionChipLabel(contact) },
     mentionTriggerPos.value >= 0 ? mentionTriggerPos.value : caret,
     caret,
   )
@@ -200,22 +224,28 @@ function applyMention(contact: UserSummary): void {
 }
 
 /**
- * #347 外部插入提及（右键头像 @、引用回复补 @）：插入 mention chip（显示 @displayName，序列化为
+ * #347 外部插入提及（右键头像 @、引用回复补 @）：插入 mention chip（显示与候选行同口径，序列化为
  * @username），mentions 由 onDocumentChange 从 parts 自动回填。前文非边界时补一个
  * 空格，否则序列化出的 `@username` 粘连前文会被前后端边界口径同时判否（提及失效）。
  * 编辑器禁用期间（发送中/连接出错）编辑器会丢弃插入——先挂起，恢复可编辑后再插。
  */
-let pendingMention: { id: number; username: string; displayName: string } | null = null
+type ExternalMention = { id: number; username: string; displayName: string; loginName?: string | null }
+let pendingMention: ExternalMention | null = null
 
-function insertMention(mention: { id: number; username: string; displayName: string }): void {
+/**
+ * 外部插入入口（右键头像 @、引用补 @）：chip 显示与候选行同口径（昵称 + 登录账号），
+ * 序列化 token 仍是 username（core:<sub> 只进 token，不进显示）。
+ */
+function insertMention(mention: ExternalMention): void {
   if (!mention.username) return
+  const chip = { ...mention, displayName: mentionChipLabel(mention) }
   if (props.disabled || busy.value) {
-    pendingMention = mention
+    pendingMention = chip
     return
   }
   const prefix = text.value.length > 0 && !/\s$/.test(text.value) ? ' ' : ''
   if (prefix) editor.value?.insertText(prefix)
-  editor.value?.insertMention(mention)
+  editor.value?.insertMention(chip)
 }
 
 watch(
@@ -510,7 +540,7 @@ const replyPreview = computed(() => replyPreviewOf(props.replyTo) ?? '')
         @mousemove="mentionActiveIndex = index + (mentionHasAll ? 1 : 0)"
       >
         <span class="composer-mention-name">{{ contact.displayName }}</span>
-        <span class="composer-mention-username">@{{ contact.username }}</span>
+        <span v-if="mentionHandle(contact)" class="composer-mention-username">@{{ mentionHandle(contact) }}</span>
       </button>
     </div>
 
