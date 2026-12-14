@@ -360,12 +360,10 @@ async function submit(): Promise<void> {
 
 .close:hover { background: var(--unself-color-surface-hover); }
 
-/* 组合框：标签与输入框同框，右端下拉按钮；水平居中，右侧留出关闭钮宽度 */
+/* 组合框：标签与输入框同框，右端下拉按钮；全宽，水平方向由 panel 内边距对齐 */
 .box {
   position: relative;
   flex: none;
-  margin: 0 auto;
-  inline-size: calc(100% - 32px);
 }
 
 /* 标签区单行向右延伸：放不下出水平滚动条，容器定高，卡片布局不随选择变化 */
@@ -422,7 +420,8 @@ async function submit(): Promise<void> {
 .chip-x:hover { color: var(--unself-color-text); background: var(--unself-color-surface-hover); }
 
 .row input {
-  flex: 1 0 8em;
+  flex: 1 1 2em;
+  min-inline-size: 2em;
   font: inherit;
   font-size: var(--unself-font-size-base);
   color: var(--unself-color-text);
@@ -431,6 +430,9 @@ async function submit(): Promise<void> {
   padding: var(--unself-space-1) 0;
   outline: none;
 }
+
+/* 没有标签时输入框是唯一伸缩项，保底宽度让 placeholder 完整可读 */
+.row input:only-of-type { flex-basis: 8em; }
 
 .row input::placeholder { color: var(--unself-color-text-tertiary); }
 
