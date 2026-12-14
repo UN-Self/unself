@@ -14,7 +14,7 @@ export interface CalendarSession {
   sdk: ModuleSDK
   getToken(): string | null
   handshake(timeoutMs?: number): Promise<void>
-  /** 可选成员名单（core 的 acl 目录：只回 active、已排除自己，按显示名过滤）。 */
+  /** 成员名单（core 的 acl 目录：active 成员，含自己，按显示名过滤）。 */
   listMembers(keyword?: string): Promise<DirectoryMember[]>
   dispose(): void
 }
