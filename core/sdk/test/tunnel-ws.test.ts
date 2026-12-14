@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { startDialHome, type WebSocketLike } from '../src/host.js';
+import { startDialHome, type StartDialHomeOptions, type WebSocketLike } from '../src/host.js';
 import type { DurableObjectClass, WorkersDurableObjectState, WorkersWebSocket } from '../src/do-runtime.js';
 
 /** workers 面（模块源码里由 @cloudflare/workers-types 提供；sdk 测试环境最小声明）。 */
@@ -101,7 +101,7 @@ async function settle(times = 12): Promise<void> {
 }
 
 /** 标准装配：DO 经 env.INBOX 转发（模块 handler 同 chat 的 do-bridge 形态）。 */
-function setup() {
+function setup(overrides: Partial<StartDialHomeOptions> = {}) {
   FakeSocket.instances = [];
   InboxDo.instances = [];
   const handle = startDialHome({
@@ -126,9 +126,100 @@ function setup() {
     },
     backoffBaseMs: 100,
     backoffMaxMs: 400,
+    ...overrides,
   });
   return { handle };
 }
+
+describe('隧道心跳（#458 应用层 ping 保活）', () => {
+  const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  const pingCount = (socket: FakeSocket): number =>
+    socket.sent.filter((raw) => JSON.parse(raw).type === 'ping').length;
+
+  it('ready 后每 heartbeatIntervalMs 发 ping 帧（{ v: 1, type: \'ping\' }）', async () => {
+    const { handle } = setup({ heartbeatIntervalMs: 16 });
+    await settle();
+    const socket = FakeSocket.instances[0]!;
+    socket.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    expect(socket.sent).toHaveLength(0);
+
+    await wait(16 * 3.5);
+    expect(frameOf(socket.sent, 'ping')).toEqual({ v: 1, type: 'ping' });
+    expect(pingCount(socket)).toBeGreaterThanOrEqual(2);
+    handle.stop();
+  });
+
+  it('发出 ping 后 2 倍间隔内没有任何入站帧：判死、主动 close、既有循环重连', async () => {
+    const { handle } = setup({ heartbeatIntervalMs: 16 });
+    await settle();
+    const first = FakeSocket.instances[0]!;
+    first.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+
+    // t=16 发 ping 并设 t=48 的看门狗；静默到 48 判死。
+    await wait(40);
+    expect(first.closed).toBe(false);
+    await wait(40);
+    expect(first.closed).toBe(true);
+
+    // close 事件 → settle → 既有 while 循环立刻重连（干净断开不惩罚）。
+    await wait(30);
+    expect(FakeSocket.instances.length).toBeGreaterThan(1);
+    handle.stop();
+  });
+
+  it('pong（或任意业务帧）算活着：看门狗撤销，连接不主动关', async () => {
+    const { handle } = setup({ heartbeatIntervalMs: 16 });
+    await settle();
+    const socket = FakeSocket.instances[0]!;
+    socket.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+
+    // 一直有入站帧（间隔小于 2 倍心跳）：连接不该被自己关掉。
+    for (let i = 0; i < 6; i += 1) {
+      await wait(16);
+      socket.emit('message', {
+        data: JSON.stringify(
+          i % 2 === 0
+            ? { v: 1, type: 'pong' }
+            : { v: 1, type: 'request', requestId: 'r1', method: 'GET', path: '/health', query: '', headers: {}, body: null },
+        ),
+      });
+    }
+    expect(pingCount(socket)).toBeGreaterThanOrEqual(3);
+    expect(socket.closed).toBe(false);
+    handle.stop();
+  });
+
+  it('stop() 停表：之后不再发 ping，也不留悬挂 timer', async () => {
+    const { handle } = setup({ heartbeatIntervalMs: 16 });
+    await settle();
+    const socket = FakeSocket.instances[0]!;
+    socket.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await wait(20);
+    expect(pingCount(socket)).toBeGreaterThanOrEqual(1);
+    const before = pingCount(socket);
+
+    handle.stop();
+    await wait(80);
+    expect(pingCount(socket)).toBe(before);
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it('error 事件同样清心跳：旧连接不再发 ping', async () => {
+    const { handle } = setup({ heartbeatIntervalMs: 16 });
+    await settle();
+    const first = FakeSocket.instances[0]!;
+    first.emit('message', { data: JSON.stringify({ type: 'ready' }) });
+    await wait(20);
+    expect(pingCount(first)).toBeGreaterThanOrEqual(1);
+
+    // 出错 → settle reject → 退避后重连；旧连接的心跳必须已停。
+    first.emit('error');
+    await wait(200);
+    expect(FakeSocket.instances.length).toBeGreaterThan(1);
+    expect(pingCount(first)).toBe(1);
+    handle.stop();
+  });
+});
 
 describe('隧道 WS 直通（#433 模块侧虚拟桥）', () => {
   it('101 协商：upgrade-request → DO pair/accept → ready 帧按序转出 + upgrade-response 101', async () => {
