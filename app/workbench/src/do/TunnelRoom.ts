@@ -160,6 +160,16 @@ const MAX_PENDING = 32;
 const MAX_CHANNELS = 256;
 /** 单次 poll 摘取的帧数上限（模块侧按批处理，多帧再来一轮）。 */
 const MAX_POLL_BATCH = 16;
+/**
+ * 半开连接探测的扫描间隔（毫秒，#458）：对端 NAT 静默丢连接后 TCP 层不报错，DO 只当它活着，
+ * 于是离线转发一直落到超时/503「模块不在线」而不是快速判死。周期扫描按 lastSeen 主动收尸。
+ */
+const IDLE_SCAN_INTERVAL_MS = 60_000;
+/**
+ * 判半开的空闲阈值（毫秒，#458）：模块每 30s 发一次 ping 帧（另有业务帧/数据帧同样刷新），
+ * 留出三倍余量吸收网络抖动与 DO 唤醒延迟，超过即视为连接已死。
+ */
+const IDLE_TIMEOUT_MS = 90_000;
 
 /** 升级通道的 attachment 形状（#433）：serializeAttachment 可序列化；tunnelChannel 标记
  * 把它与 dial-in 连接的 attachment 区分开（构造函数重挂时判这个标记）。 */
@@ -206,6 +216,10 @@ export class TunnelRoom {
   private channels: Map<WebSocket, TunnelChannel>;
   /** requestId → 浏览器侧 server 槽（模块方向的 ws-message/ws-close 帧反查用）。 */
   private channelsByRequestId: Map<string, WebSocket>;
+  /** 每条 dial-in 连接最后一次收到帧的时刻（#458 半开探测用；不放进 attachment，纯运行时事实）。 */
+  private lastSeen: Map<WebSocket, number>;
+  /** 半开扫描定时器（#458）：房间空即清掉，不做常驻 interval 把 DO 钉活。 */
+  private idleTimer: ReturnType<typeof setInterval> | null;
 
   constructor(state: DurableObjectState, env: TunnelEnv) {
     this.state = state;
@@ -216,6 +230,8 @@ export class TunnelRoom {
     this.pollWaiters = [];
     this.channels = new Map();
     this.channelsByRequestId = new Map();
+    this.lastSeen = new Map();
+    this.idleTimer = null;
 
     // hibernation 唤醒：accept 过的 socket 重新挂回内存表（attachment 是建连时的核验事实）。
     // 升级通道槽的 attachment 带 tunnelChannel 标记，不进 connections（通道表按需惰性重挂，
@@ -224,8 +240,11 @@ export class TunnelRoom {
       const meta = socket.deserializeAttachment() as TunnelAttachment | TunnelChannelAttachment | null;
       if (meta && !('tunnelChannel' in meta) && meta.moduleId && meta.keyHash) {
         this.connections.set(socket, meta);
+        // 唤醒时不知道睡了多久：按「刚见过」起算，死连接由后续扫描兜（不误杀重挂上来的活连接）。
+        this.lastSeen.set(socket, Date.now());
       }
     }
+    this.ensureIdleWatch();
   }
 
   /** 内部路由分发（routes/connect.ts 与数据面 entry.prod.ts 都走这里）。 */
@@ -265,6 +284,8 @@ export class TunnelRoom {
     this.state.acceptWebSocket(server);
     server.serializeAttachment({ moduleId, keyHash } satisfies TunnelAttachment);
     this.connections.set(server, { moduleId, keyHash });
+    this.lastSeen.set(server, Date.now());
+    this.ensureIdleWatch();
     server.send(
       JSON.stringify({ v: TUNNEL_PROTOCOL_VERSION, type: 'ready', moduleId }),
     );
@@ -654,6 +675,7 @@ export class TunnelRoom {
     return new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         this.pollWaiters = this.pollWaiters.filter((w) => w.resolve !== notify);
+        this.stopIdleWatchIfIdle();
         resolve();
       }, waitMs);
       const notify = () => {
@@ -669,10 +691,14 @@ export class TunnelRoom {
       clearTimeout(waiter.timer);
       waiter.resolve();
     }
+    // #458：等待者清空后才算真正空闲（无连接无等待 = 可以睡眠）。
+    this.stopIdleWatchIfIdle();
   }
 
   /** 模块 → 壳方向：响应帧配对 resolve；请求帧本期不用（壳→模块单程数据面）。 */
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer | Uint8Array): Promise<void> {
+    // #458：任何入站帧都证明这条连接还活着（ping/pong/request/response/通道数据帧一视同仁）。
+    this.touchConnection(ws);
     // 升级通道槽（#433）：message 是浏览器原始 WS 数据，不是隧道协议帧，直接转帧下行。
     const channel = this.channelFor(ws);
     if (channel) {
@@ -847,7 +873,7 @@ export class TunnelRoom {
       }
       return;
     }
-    this.connections.delete(ws);
+    this.dropConnection(ws);
     // 模块 dial-home 断了：绑这条连接的通道全部收摊（server 槽关 1011，浏览器侧自然断）。
     this.closeChannelsOnSocket(ws);
     this.rejectInFlight(ws, new Error('tunnel socket closed'));
@@ -861,7 +887,7 @@ export class TunnelRoom {
       this.channelsByRequestId.delete(channel.requestId);
       return;
     }
-    this.connections.delete(ws);
+    this.dropConnection(ws);
     this.closeChannelsOnSocket(ws);
     this.rejectInFlight(ws, new Error('tunnel socket error'));
   }
@@ -999,9 +1025,62 @@ export class TunnelRoom {
     if (oldest !== undefined) this.settled.delete(oldest);
   }
 
+  /**
+   * 半开连接判定表更新（#458）：只记 dial-in 连接（通道槽不参与扫描）。
+   * 挂在 webSocketMessage 入口，覆盖所有帧型，不必逐分支加。
+   */
+  private touchConnection(ws: WebSocket): void {
+    if (!this.connections.has(ws)) return;
+    this.lastSeen.set(ws, Date.now());
+  }
+
+  /** 移出在线表 + 清 lastSeen；房间真空了就把扫描定时器撤掉（DO 才能休眠）。 */
+  private dropConnection(ws: WebSocket): void {
+    this.connections.delete(ws);
+    this.lastSeen.delete(ws);
+    this.stopIdleWatchIfIdle();
+  }
+
+  /** 确保半开扫描在跑（有连接才起；已在跑不重复起）。 */
+  private ensureIdleWatch(): void {
+    if (this.idleTimer !== null) return;
+    if (this.connections.size === 0) return;
+    const timer = setInterval(() => this.sweepIdleConnections(), IDLE_SCAN_INTERVAL_MS);
+    // Node 测试环境：不拿定时器钉住事件循环（Workers 的定时器是数字，没有 unref）。
+    (timer as unknown as { unref?: () => void }).unref?.();
+    this.idleTimer = timer;
+  }
+
+  /**
+   * 房间空了就撤定时器（#458）：无连接且无 poll 等待者 = 没有任何事要做，
+   * 留一个常驻 interval 会把 DO 一直钉在活跃态，违背 hibernation 省费前提。
+   */
+  private stopIdleWatchIfIdle(): void {
+    if (this.idleTimer === null) return;
+    if (this.connections.size > 0 || this.pollWaiters.length > 0) return;
+    clearInterval(this.idleTimer);
+    this.idleTimer = null;
+  }
+
+  /**
+   * 半开扫描（#458）：超过 IDLE_TIMEOUT_MS 没收到任何帧的连接主动断（1000 idle timeout），
+   * 按既有断线口径清场——在途帧 reject（转发面收 504 而非空等）、绑它的通道收摊、移出在线表。
+   * 先 rejectInFlight 再 closeSocket：closeSocket 只清表关 socket，不管在途帧。
+   */
+  private sweepIdleConnections(): void {
+    const now = Date.now();
+    for (const socket of [...this.connections.keys()]) {
+      const seen = this.lastSeen.get(socket) ?? now;
+      if (now - seen <= IDLE_TIMEOUT_MS) continue;
+      this.rejectInFlight(socket, new Error('tunnel idle timeout'));
+      this.closeSocket(socket, 1000, 'idle timeout');
+    }
+    this.stopIdleWatchIfIdle();
+  }
+
   /** 按策略违规关（1008 policy violation）：清内存表 + 关 socket（已死则忽略）。 */
   private closeSocket(socket: WebSocket, code: number, reason: string): void {
-    this.connections.delete(socket);
+    this.dropConnection(socket);
     // 若这是模块 dial-home 连接，绑它的通道一并收摊（#433）；浏览器槽无通道表项则空转。
     this.closeChannelsOnSocket(socket);
     try {
