@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { CalendarDays, Check, ChevronDown, X } from 'lucide-vue-next'
+import { CalendarDays, Check, ChevronDown, MapPin, X } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CalendarEvent, EventAttendee, EventInput } from '../lib/api'
 import {
@@ -38,7 +38,7 @@ const emit = defineEmits<{
   authExpired: []
 }>()
 
-type Field = 'title' | 'time' | 'description' | 'attendees'
+type Field = 'title' | 'time' | 'description' | 'attendees' | 'location'
 
 const root = ref<HTMLElement | null>(null)
 const activeField = ref<Field | null>(null)
@@ -70,12 +70,14 @@ const base = ref<Snapshot>(snapshotOf(props.event))
 
 const title = ref('')
 const description = ref('')
+const location = ref('')
 const allDay = ref(false)
 const startDate = ref('')
 const startTime = ref('')
 const endDate = ref('')
 const endTime = ref('')
 const titleInput = ref<HTMLInputElement | null>(null)
+const lineInput = ref<HTMLInputElement | null>(null)
 const descInput = ref<HTMLTextAreaElement | null>(null)
 
 const timeFormat = computed(() => new Intl.DateTimeFormat('zh-CN', {
@@ -99,6 +101,7 @@ function resolveTimes(): { startAt: number; endAt: number } | null {
 function syncContentDraft(): void {
   title.value = base.value.title
   description.value = base.value.description ?? ''
+  location.value = base.value.location ?? ''
   allDay.value = base.value.allDay
   const start = toZonedInput(base.value.startAt, zone.value)
   // 全天存的结束是「末日的次日 0 点」，回填时要退回末日
@@ -124,6 +127,7 @@ const timesDirty = computed(() => {
 const contentDirty = computed(() => {
   if (title.value !== base.value.title) return true
   if ((description.value.trim() ? description.value : null) !== base.value.description) return true
+  if ((location.value.trim() ? location.value : null) !== base.value.location) return true
   return timesDirty.value
 })
 
@@ -288,6 +292,7 @@ function activate(field: Field): void {
   if (activeField.value === field) return
   activeField.value = field
   if (field === 'title') void nextTick(() => titleInput.value?.focus())
+  if (field === 'location') void nextTick(() => lineInput.value?.focus())
   if (field === 'description') void nextTick(() => descInput.value?.focus())
   if (field === 'attendees') {
     expandCombo()
@@ -365,7 +370,7 @@ async function save(): Promise<void> {
       const payload: EventInput = {
         title: title.value,
         description: description.value.trim() ? description.value : null,
-        location: base.value.location,
+        location: location.value.trim() ? location.value : null,
         startAt: times.startAt,
         endAt: times.endAt,
         allDay: allDay.value,
@@ -526,7 +531,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" class="fields">
-    <input
+    <!-- 第 1 组：标题 -->
+    <section class="group">
+      <input
       v-if="editable && activeField === 'title'"
       ref="titleInput"
       v-model="title"
@@ -545,8 +552,11 @@ onBeforeUnmount(() => {
       @click="activate('title')"
       @keydown.enter.prevent="activate('title')"
     >{{ title }}</h2>
+    </section>
 
-    <div v-if="editable && activeField === 'time'" class="time-editor">
+    <!-- 第 2 组：时间 + 全天 -->
+    <section class="group">
+      <div v-if="editable && activeField === 'time'" class="time-editor">
       <DateRangeField v-model:start="startDate" v-model:end="endDate" :timezone="zone" />
       <template v-if="!allDay">
         <TimeField v-model="startTime" />
@@ -570,8 +580,11 @@ onBeforeUnmount(() => {
       <CalendarDays :size="14" aria-hidden="true" />
       <span>{{ timeDisplay }}</span>
     </p>
+    </section>
 
-    <div v-if="editable || chips.length" class="attendees">
+    <!-- 第 3 组：参与人 -->
+    <section class="group">
+      <div v-if="editable || chips.length" class="attendees">
       <p class="attendees-title">参与人</p>
 
       <div v-if="editable && activeField === 'attendees'" ref="comboBox" class="combo">
@@ -709,11 +722,12 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="editable && chips.length === 0" class="attendee-empty">点这里加参与人</p>
       </div>
-    </div>
+      </div>
+    </section>
 
-    <p v-if="props.event.location" class="card-line">{{ props.event.location }}</p>
-
-    <textarea
+    <!-- 第 4 组：描述 + 地点 -->
+    <section class="group">
+      <textarea
       v-if="editable && activeField === 'description'"
       ref="descInput"
       v-model="description"
@@ -732,6 +746,30 @@ onBeforeUnmount(() => {
       @click="activate('description')"
       @keydown.enter.prevent="activate('description')"
     >{{ description || '点这里写描述' }}</p>
+
+    <input
+      v-if="editable && activeField === 'location'"
+      v-model="location"
+      class="line-input"
+      type="text"
+      aria-label="地点"
+      maxlength="200"
+      placeholder="添加地点"
+      @blur="collapseField('location')"
+    />
+    <p
+      v-else
+      class="card-line"
+      :class="{ editable, placeholder: !location }"
+      :tabindex="editable ? 0 : undefined"
+      :role="editable ? 'button' : undefined"
+      @click="activate('location')"
+      @keydown.enter.prevent="activate('location')"
+    >
+      <MapPin :size="14" aria-hidden="true" />
+      <span>{{ location || '点这里写地点' }}</span>
+    </p>
+    </section>
 
     <slot name="actions" />
 
@@ -790,6 +828,31 @@ onBeforeUnmount(() => {
   border-block-end: 1px solid var(--unself-color-primary);
   outline: none;
 }
+
+/* 地点输入：与描述输入同一口径的单行版 */
+.line-input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  margin: 0;
+  padding: 0 0 var(--unself-space-1);
+  font: inherit;
+  font-size: var(--unself-font-size-sm);
+  color: var(--unself-color-text);
+  background: transparent;
+  border: 0;
+  border-block-end: 1px solid var(--unself-color-primary);
+  outline: none;
+}
+
+/* 大类分组：统一 padding，组间长横线分层 */
+.group {
+  padding-block: var(--unself-space-3);
+  border-block-end: 1px solid var(--unself-color-border);
+}
+.group:first-child { padding-block-start: 0; }
+.group:last-of-type { border-block-end: 0; padding-block-end: 0; }
+.group :first-child { margin-block-start: 0; }
+.card-line.placeholder span:last-child { color: var(--unself-color-text-tertiary); }
 
 .card-line {
   display: flex;
