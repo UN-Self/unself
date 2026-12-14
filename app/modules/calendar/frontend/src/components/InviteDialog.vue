@@ -213,7 +213,7 @@ async function submit(): Promise<void> {
       </button>
 
       <div ref="box" class="box">
-        <div class="row" @mousedown="open && collapse()">
+        <div class="row">
           <UserPlus :size="16" class="icon" aria-hidden="true" />
           <span
             v-for="member in picked"
@@ -244,8 +244,8 @@ async function submit(): Promise<void> {
             v-model="query"
             type="text"
             role="combobox"
-            placeholder="输入名字或账号"
-            aria-label="邀请谁"
+            :placeholder="picked.length ? '' : '输入名字或账号'"
+            :aria-label="picked.length ? '继续添加成员' : '邀请谁'"
             aria-autocomplete="list"
             aria-controls="invite-members"
             :aria-expanded="open"
@@ -277,7 +277,7 @@ async function submit(): Promise<void> {
             :class="{ 'is-active': index === active }"
             role="option"
             :aria-selected="index === active"
-            @mousedown.prevent="pick(member)"
+            @mousedown.stop.prevent="pick(member)"
             @mousemove="active = index"
           >
             <img
@@ -290,8 +290,8 @@ async function submit(): Promise<void> {
             <span v-else class="avatar avatar-initial" aria-hidden="true">{{ initialOf(member) }}</span>
             <span class="name">{{ labelOf(member) }}</span>
           </li>
-          <li v-if="loading" class="empty" role="presentation">读取中…</li>
-          <li v-else-if="options.length === 0" class="empty" role="presentation">
+          <li v-if="loading" class="empty" role="presentation" @mousedown.stop.prevent>读取中…</li>
+          <li v-else-if="options.length === 0" class="empty" role="presentation" @mousedown.stop.prevent>
             {{ listError || (query.trim() ? '没有匹配的成员' : '没有可邀请的成员') }}
           </li>
         </ul>
