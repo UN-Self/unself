@@ -36,6 +36,7 @@ const emit = defineEmits<{
   saved: [event: CalendarEvent]
   patched: [event: CalendarEvent]
   authExpired: []
+  dirtyChange: [dirty: boolean]
 }>()
 
 type Field = 'title' | 'time' | 'description' | 'attendees' | 'location'
@@ -149,6 +150,7 @@ const attendeeDirty = computed(() => {
 })
 
 const dirty = computed(() => contentDirty.value || attendeeDirty.value)
+watch(dirty, (now) => emit('dirtyChange', now))
 
 const stateById = computed(() => new Map(props.attendees.map((item) => [item.userId, item.state])))
 
@@ -517,6 +519,12 @@ function onDocKeydown(event: KeyboardEvent): void {
   if (dirty.value) discard()
 }
 
+/** 父级动作排的「取消/保存」入口（脏态时按钮在父组件，逻辑在这边）。 */
+defineExpose({
+  save: () => void save(),
+  discard,
+})
+
 onMounted(() => {
   document.addEventListener('mousedown', onDocMousedown)
   document.addEventListener('keydown', onDocKeydown)
@@ -746,8 +754,11 @@ onBeforeUnmount(() => {
       @click="activate('description')"
       @keydown.enter.prevent="activate('description')"
     >{{ description || '点这里写描述' }}</p>
+    </section>
 
-    <input
+    <!-- 第 5 组：地点（次级信息，单独一组） -->
+    <section class="group">
+      <input
       v-if="editable && activeField === 'location'"
       v-model="location"
       class="line-input"
@@ -786,13 +797,6 @@ onBeforeUnmount(() => {
       。点「保存」可重试
     </p>
 
-    <div v-if="editable && dirty" class="dirty-bar">
-      <button type="button" class="bar-ghost" :disabled="saving" @click="discard">放弃</button>
-      <span class="bar-spacer" />
-      <button type="button" class="bar-primary" :disabled="saving" @click="save">
-        {{ saving ? '保存中…' : '保存' }}
-      </button>
-    </div>
   </div>
 </template>
 
@@ -1167,59 +1171,7 @@ onBeforeUnmount(() => {
 .fail-name { font-weight: 600; }
 
 /* 底部浮条：手机上卡片可滚时贴住可见底边 */
-.dirty-bar {
-  position: sticky;
-  inset-block-end: 0;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: var(--unself-space-2);
-  margin-block-start: var(--unself-space-3);
-  padding: var(--unself-space-2);
-  background: var(--unself-color-surface);
-  border: 1px solid var(--unself-color-border);
-  border-radius: var(--unself-radius-md);
-  box-shadow: var(--unself-shadow-pop);
-  animation: bar-in var(--unself-duration-fast) var(--unself-ease-out);
-}
-
-@keyframes bar-in {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
-}
-
-.bar-spacer { flex: 1; }
-
-.bar-ghost,
-.bar-primary {
-  font: inherit;
-  font-size: var(--unself-font-size-sm);
-  border-radius: var(--unself-radius-md);
-  padding: var(--unself-space-1) var(--unself-space-3);
-  cursor: pointer;
-  transition: background-color var(--unself-duration-fast) var(--unself-ease-out);
-}
-
-.bar-ghost {
-  color: var(--unself-color-text);
-  background: var(--unself-color-surface);
-  border: 1px solid var(--unself-color-border);
-}
-
-.bar-ghost:hover { background: var(--unself-color-surface-hover); }
-
-.bar-primary {
-  color: var(--unself-color-surface);
-  background: var(--unself-color-primary);
-  border: 1px solid var(--unself-color-primary);
-}
-
-.bar-primary:hover { background: var(--unself-color-primary-hover); }
-.bar-ghost:disabled,
-.bar-primary:disabled { opacity: 0.6; cursor: default; }
-
 @media (prefers-reduced-motion: reduce) {
   .chevron, .bar-ghost, .bar-primary { transition: none; }
-  .dirty-bar { animation: none; }
 }
 </style>
