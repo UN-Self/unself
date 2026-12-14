@@ -153,7 +153,7 @@ export async function verifyModuleToken(
 export interface ModuleAuthContext {
   /** 模块 id（= token aud = 注册表主键）。 */
   moduleId: string;
-  /** 发起调用的成员（= token sub）：模块代这个用户行事，需要「排除自己」的端点靠它判。 */
+  /** 发起调用的成员（= token sub）：模块代这个用户行事；要不要排除自己由模块解自己的 token claims 判，本上下文不再参与目录过滤。 */
   userId: string;
   /** 注册表 manifest 快照里声明的权限（词表成员；门禁判定输入）。 */
   permissions: ModulePermission[];
