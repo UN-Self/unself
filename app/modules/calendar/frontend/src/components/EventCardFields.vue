@@ -164,6 +164,25 @@ const chips = computed(() => draft.value.map((person) => {
   }
 }))
 
+/**
+ * 名单：发起者排第一，后面是被邀请的人。发起者不是参与关系（shares 里没有他），
+ * 按 event.organizerId 补一行，只用于显示，不进可编辑的 draft。
+ */
+const roster = computed(() => {
+  const organizerId = props.event.organizerId
+  const self = props.members.get(organizerId)
+  const organizer = {
+    id: organizerId,
+    name: self?.displayName?.trim() || organizerId,
+    avatarUrl: self?.avatarUrl ?? null,
+    isOrganizer: true,
+  }
+  const others = chips.value
+    .filter((person) => person.id !== organizerId)
+    .map((person) => ({ ...person, isOrganizer: false }))
+  return [organizer, ...others]
+})
+
 function initialOf(name: string): string {
   return name.slice(0, 1).toUpperCase()
 }
@@ -592,7 +611,7 @@ onBeforeUnmount(() => {
 
     <!-- 第 3 组：参与人 -->
     <section class="group">
-      <div v-if="editable || chips.length" class="attendees">
+      <div v-if="editable || roster.length" class="attendees">
       <p class="attendees-title">参与人</p>
 
       <div v-if="editable && activeField === 'attendees'" ref="comboBox" class="combo">
@@ -689,7 +708,7 @@ onBeforeUnmount(() => {
         @click="activate('attendees')"
         @keydown.enter.prevent="activate('attendees')"
       >
-        <div v-for="person in chips" :key="person.id" class="attendee">
+        <div v-for="person in roster" :key="person.id" class="attendee">
           <span class="attendee-avatar" :class="{ 'is-declined': stateById.get(person.id) === 'declined' }">
             <img
               v-if="person.avatarUrl && !broken.includes(person.id)"
@@ -727,6 +746,7 @@ onBeforeUnmount(() => {
             />
           </span>
           <span class="attendee-name">{{ person.name }}</span>
+          <span v-if="person.isOrganizer" class="attendee-role">发起者</span>
         </div>
         <p v-if="editable && chips.length === 0" class="attendee-empty">点这里加参与人</p>
       </div>
@@ -1022,6 +1042,18 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--unself-color-text-secondary);
+}
+
+/* 发起者徽章：名字旁的小标签，主色描边浅底，比状态角标沉一档 */
+.attendee-role {
+  flex: none;
+  padding: 0 var(--unself-space-1);
+  font-size: var(--unself-font-size-2xs);
+  line-height: 1.6;
+  color: var(--unself-color-primary);
+  background: var(--unself-color-surface);
+  border: 1px solid var(--unself-color-primary);
+  border-radius: var(--unself-radius-sm);
 }
 
 /* 参与人编辑态：一行到底不换行——放不下横向滚，卡片高度不随选人变化 */
