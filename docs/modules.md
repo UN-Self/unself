@@ -216,7 +216,7 @@ flowchart LR
   | 交付 | postMessage 握手 | 不进 URL、Cookie、日志 |
 
   **全系统只有核心对接外部 OIDC，模块只认识核心。** 踢人 = 核心停发 token + 广播停用事件，10 分钟过期兜底；登出 = 壳广播登出，模块丢弃 token。
-- **Core API**：带 `Authorization: Bearer <模块 token>` 调 `/api/module-api/*`，权限真值是服务端注册表快照里的 `permissions` 声明，**没声明就调用 → 403**。现有端点：`storage` 的 get/put/delete/list（`/api/module-api/storage/:key`、列键）、`notify`（站内通知）、`acl` 的成员目录（`GET /api/module-api/acl/members?keyword=`，回 active 成员的 `{ id, displayName, avatarUrl }`，排除调用者自己；与 `/api/admin/members` 同表，投影更窄）；`ai` / `realtime` / `mail` 门禁已生效、端点 501 预留。
+- **Core API**：带 `Authorization: Bearer <模块 token>` 调 `/api/module-api/*`，权限真值是服务端注册表快照里的 `permissions` 声明，**没声明就调用 → 403**。现有端点：`storage` 的 get/put/delete/list（`/api/module-api/storage/:key`、列键）、`notify`（站内通知）、`acl` 的成员目录（`GET /api/module-api/acl/members?keyword=`，回全部 active 成员的 `{ id, displayName, avatarUrl }`；是否排除调用者自己由模块自行决定（如日历的邀请选人框在前端排除自己）；与 `/api/admin/members` 同表，投影更窄）；`ai` / `realtime` / `mail` 门禁已生效、端点 501 预留。
 - **根路径**：模块代码按部署在根路径写，`/m/<id>/` 前缀由宿主剥掉，模块不实现前缀逻辑。
 - **CSP / CORS**：自托管模块页必须带 `frame-ancestors <壳的 origin>`；`coreOrigin` 跨域必填，禁止 `'*'`。
 - **SDK 只有一种用法**：`import { x } from '@unself/sdk'`，普通依赖，平台不注入、模块不自带副本。
