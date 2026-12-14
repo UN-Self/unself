@@ -3,13 +3,13 @@ import type { Context } from 'hono';
 import { requireAuth, type AppEnv } from '../auth';
 import { newId } from '../ids';
 import {
+  carryShare,
   deleteShare,
   findEvent,
   findOwnDuplicate,
   findShare,
   hardDeleteEvent,
   insertEvent,
-  insertShareIfAbsent,
   listSharesOfEvent,
   markReplaced,
   softDeleteEvent,
@@ -20,7 +20,7 @@ import { rowToEvent, toMs, toMsOrNull, type EventRow, type ShareState } from '..
 /**
  * 写入语义（0.5.0，每人独立日历）：
  * - 发布：去重后落库（同标题同时段我这边已有就不再建一条）；
- * - 改：发布者改 = 发一条新事件，旧的那条标成 replaced 并指过去，被邀请的人收到新的待同意；
+ * - 改：发布者改 = 发一条新事件，旧的那条标成 replaced 并指过去；参与人关系搬到新事件上，表态不重置；
  * - 删：发布者删 = 软删（被邀请人那条变划线）；参与者删 = 只删自己那条关系。
  */
 
@@ -95,7 +95,7 @@ export async function createEvent(c: Context<AppEnv>): Promise<Response> {
 
 /**
  * 改期 = 发布新事件。只有发布者能改（参与者不能，要改只能联系发布者）。
- * 旧行取代后不再可写（404），被邀请人的关系复制成新事件上的 pending（要重新点同意）。
+ * 旧行取代后不再可写（404）。参与人的关系搬到新事件上并保留原表态（accepted 还是 accepted）。
  */
 export async function patchEvent(c: Context<AppEnv>): Promise<Response> {
   const blocked = await requireAuth(c);
@@ -164,12 +164,21 @@ export async function patchEvent(c: Context<AppEnv>): Promise<Response> {
     return c.json({ error: 'not_found' }, 404);
   }
 
-  // 关系搬家：待同意与已接受的人都改挂到新事件上重新表态；拒绝过的不再打扰。
+  // 关系搬家：改期不重置表态——已经接受的人搬到新事件上仍是 accepted，待同意的仍是 pending。
+  // 时间戳一并原样带过去（没被重新问过，邀请时间与表态时间就不该变）。
+  // 拒绝过的不再打扰：他拒绝的是这条日程的这一版排期，保守起见不搬（两选一里选保守的那边）。
   // 旧行的关系一并摘掉：旧行已是 replaced，留在邀请列表里就是一条永远 400 的死条目。
   for (const share of await listSharesOfEvent(c.env.DB, row.id)) {
     await deleteShare(c.env.DB, row.id, share.user_id);
     if (share.state !== 'declined') {
-      await insertShareIfAbsent(c.env.DB, newEventId, share.user_id, now);
+      await carryShare(
+        c.env.DB,
+        newEventId,
+        share.user_id,
+        share.state,
+        share.invited_at,
+        share.responded_at,
+      );
     }
   }
 

@@ -148,6 +148,28 @@ export async function insertShareIfAbsent(
     .run();
 }
 
+/**
+ * 改期搬家：把原关系原样挂到新事件上——状态与两个时间戳都保留。
+ * 用它是为了不让「已经接受过」的人被重置成待同意（改期不重置表态）。
+ */
+export async function carryShare(
+  db: D1Database,
+  eventId: string,
+  userId: string,
+  state: ShareState,
+  invitedAt: number,
+  respondedAt: number | null,
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO calendar_event_shares (event_id, user_id, state, invited_at, responded_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(event_id, user_id) DO NOTHING`,
+    )
+    .bind(eventId, userId, state, invitedAt, respondedAt)
+    .run();
+}
+
 /** 接受/拒绝：无论原来有没有关系，一律写进目标状态。 */
 export async function setShareState(
   db: D1Database,
