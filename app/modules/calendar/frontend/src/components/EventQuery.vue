@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
 import 'temporal-polyfill/global'
-import { Check, Link2, MoreHorizontal, Plus, Search, Trash2, X } from 'lucide-vue-next'
+import { Check, Link2, LogOut, MoreHorizontal, Plus, Search, Trash2, X } from 'lucide-vue-next'
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import EventCalendar from './EventCalendar.vue'
 import EventCardFields from './EventCardFields.vue'
@@ -208,7 +208,7 @@ function fail(error: unknown): void {
     : '操作失败，请重试'
 }
 
-/** 待同意：接受或拒绝。接受后刷新列表（变成正常共享条目），拒绝后从日历消失。 */
+/** 待同意：接受或拒绝；已接受者退出也是回复拒绝。接受后刷新列表（变成正常共享条目），拒绝/退出后从日历消失。 */
 async function respond(state: 'accepted' | 'declined'): Promise<void> {
   const item = selected.value
   if (!item) return
@@ -225,7 +225,7 @@ async function respond(state: 'accepted' | 'declined'): Promise<void> {
   }
 }
 
-/** 删除：自己发的 → 对方那边变划线；别人分享的 → 只摘掉自己这条。 */
+/** 删除：自己发的 → 对方那边变划线；划线态 → 只摘掉自己这条。已接受者退出走 respond('declined')。 */
 async function remove(): Promise<void> {
   const item = selected.value
   if (!item) return
@@ -424,6 +424,12 @@ onBeforeUnmount(() => {
                 <button type="button" class="card-button danger" :disabled="actionBusy" @click="respond('declined')">
                   <X :size="14" aria-hidden="true" />
                   拒绝
+                </button>
+              </template>
+              <template v-else-if="selectedKind === 'accepted'">
+                <button type="button" class="card-button danger" :disabled="actionBusy" @click="respond('declined')">
+                  <LogOut :size="14" aria-hidden="true" />
+                  退出
                 </button>
               </template>
               <template v-else>

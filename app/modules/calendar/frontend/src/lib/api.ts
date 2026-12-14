@@ -189,7 +189,7 @@ export async function patchEvent(
   return { event: body.event, previousId: body.previousId ?? null }
 }
 
-/** 删除：发布者删 → 我这边消失、收到的人变划线；接受者删 → 只把自己这条摘掉。 */
+/** 删除：发布者删 → 我这边消失、收到的人变划线；接受者退出走 respondEventInvite('declined')，不再用删除摘关系。 */
 export async function deleteEvent(id: string): Promise<{ detached: boolean }> {
   const res = await fetch(`${apiBase()}/events/${encodeURIComponent(id)}`, {
     method: 'DELETE',
