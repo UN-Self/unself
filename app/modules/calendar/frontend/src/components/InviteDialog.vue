@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { ChevronDown, UserPlus, X } from 'lucide-vue-next'
+import { Check, ChevronDown, UserPlus, X } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, AuthExpiredError, inviteEvent } from '../lib/api'
 import { listMembers } from '../lib/directory'
@@ -26,9 +26,32 @@ const busy = ref(false)
 const input = ref<HTMLInputElement | null>(null)
 const box = ref<HTMLDivElement | null>(null)
 
-/** 已选的人（标签）；「确定」才统一提交。 */
+/** 已选的人（标签）；「确定」才统一提交，发出成功的转「已发出」，失败的可重试。 */
 const picked = ref<DirectoryMember[]>([])
 const pickedIds = computed(() => new Set(picked.value.map((member) => member.id)))
+
+/** 每个标签的发出状态：缺省 = 还没发，sent = 已发出，failed = 上次失败可重试。 */
+type SendState = 'sent' | 'failed'
+const sendStates = ref<Record<string, SendState>>({})
+
+function stateOf(member: DirectoryMember): SendState | undefined {
+  return sendStates.value[member.id]
+}
+
+function markSent(id: string): void {
+  sendStates.value = { ...sendStates.value, [id]: 'sent' }
+}
+
+function markFailed(id: string): void {
+  sendStates.value = { ...sendStates.value, [id]: 'failed' }
+}
+
+/** 还有没发出去的（含输入框里刚打的字）→ 主按钮是「确定」；全发完了 → 「完成」。 */
+const doneMode = computed(
+  () => picked.value.length > 0 && query.value.trim() === '' && picked.value.every((member) => stateOf(member) === 'sent'),
+)
+
+const primaryLabel = computed(() => (doneMode.value ? '完成' : '确定'))
 
 const DEBOUNCE_MS = 250
 let timer: ReturnType<typeof setTimeout> | null = null
@@ -164,6 +187,11 @@ function describe(err: unknown): string {
 
 async function submit(): Promise<void> {
   error.value = ''
+  // 全部发出后再点一次：这次才是关窗。
+  if (doneMode.value) {
+    emit('invited')
+    return
+  }
   // 输入框里还留着字：先对一次人，对上进标签（下拉不关），对不上报错。
   const typed = query.value.trim()
   if (typed) {
@@ -187,20 +215,35 @@ async function submit(): Promise<void> {
     input.value?.focus()
     return
   }
-  busy.value = true
-  try {
-    for (const member of picked.value) {
-      await inviteEvent(props.eventId, member.id)
-    }
+  // 只发还没成功的：上轮失败的重试，已发出的不重复发。
+  const targets = picked.value.filter((member) => stateOf(member) !== 'sent')
+  if (targets.length === 0) {
     emit('invited')
-  } catch (err) {
-    if (err instanceof AuthExpiredError) {
-      emit('authExpired')
-      return
+    return
+  }
+  busy.value = true
+  let failure: unknown = null
+  let failed = 0
+  try {
+    for (const member of targets) {
+      try {
+        await inviteEvent(props.eventId, member.id)
+        markSent(member.id)
+      } catch (err) {
+        if (err instanceof AuthExpiredError) {
+          emit('authExpired')
+          return
+        }
+        markFailed(member.id)
+        failed += 1
+        failure = err
+      }
     }
-    error.value = describe(err)
   } finally {
     busy.value = false
+  }
+  if (failed > 0) {
+    error.value = `${describe(failure)}，点「${primaryLabel.value}」可重试没发出的成员`
   }
 }
 </script>
@@ -221,6 +264,8 @@ async function submit(): Promise<void> {
             v-for="member in picked"
             :key="member.id"
             class="chip"
+            :class="{ 'is-sent': stateOf(member) === 'sent', 'is-failed': stateOf(member) === 'failed' }"
+            :title="stateOf(member) === 'sent' ? '已发出' : undefined"
           >
             <img
               v-if="member.avatarUrl"
@@ -231,7 +276,14 @@ async function submit(): Promise<void> {
             />
             <span v-else class="avatar avatar-initial" aria-hidden="true">{{ initialOf(member) }}</span>
             <span class="name">{{ labelOf(member) }}</span>
+            <Check
+              v-if="stateOf(member) === 'sent'"
+              :size="12"
+              class="chip-check"
+              aria-label="已发出"
+            />
             <button
+              v-else
               type="button"
               class="chip-x"
               :aria-label="`移除 ${labelOf(member)}`"
@@ -304,7 +356,9 @@ async function submit(): Promise<void> {
       <div class="footer">
         <span class="spacer" />
         <button type="button" class="ghost" @click="emit('close')">取消</button>
-        <button type="submit" class="primary" :disabled="busy || picked.length === 0">确定</button>
+        <button type="submit" class="primary" :disabled="busy || picked.length === 0">
+          {{ primaryLabel }}
+        </button>
       </div>
     </form>
   </div>
@@ -404,6 +458,23 @@ async function submit(): Promise<void> {
   font-size: var(--unself-font-size-sm);
   color: var(--unself-color-text);
 }
+
+/* 已发出：置灰打勾、不再可改；失败：红边留着，可重试 */
+.chip.is-sent {
+  border-color: transparent;
+  background: var(--unself-color-bg);
+  cursor: default;
+}
+
+.chip.is-sent .name { color: var(--unself-color-text-tertiary); }
+
+.chip.is-sent .avatar { filter: grayscale(1); opacity: 0.55; }
+
+.chip-check { flex: none; color: var(--unself-color-success); }
+
+.chip.is-failed { border-color: var(--unself-color-danger); }
+
+.chip.is-failed .name { color: var(--unself-color-danger); }
 
 .chip-x {
   display: grid;
