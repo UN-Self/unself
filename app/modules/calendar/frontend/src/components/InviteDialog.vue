@@ -207,10 +207,12 @@ async function submit(): Promise<void> {
 
 <template>
   <div class="scrim" @click.self="emit('close')">
-    <form class="panel" @submit.prevent="submit">
+    <form class="panel" role="dialog" aria-labelledby="invite-heading" @submit.prevent="submit">
       <button type="button" class="close" aria-label="关闭" @click="emit('close')">
         <X :size="18" aria-hidden="true" />
       </button>
+
+      <h2 class="heading" id="invite-heading">邀请</h2>
 
       <div ref="box" class="box">
         <div class="row">
@@ -331,6 +333,16 @@ async function submit(): Promise<void> {
   box-shadow: var(--unself-shadow-pop);
 }
 
+/* 功能标题：居中、与其他弹窗同一套间距与字阶 */
+.heading {
+  flex: none;
+  margin: 0 0 var(--unself-space-4);
+  text-align: center;
+  font-size: var(--unself-font-size-base);
+  font-weight: 600;
+  color: var(--unself-color-text);
+}
+
 .close {
   position: absolute;
   inset-block-start: var(--unself-space-3);
@@ -348,24 +360,27 @@ async function submit(): Promise<void> {
 
 .close:hover { background: var(--unself-color-surface-hover); }
 
-/* 组合框：标签与输入框同框，右端下拉按钮；头部给右上角关闭钮留位不重叠 */
+/* 组合框：标签与输入框同框，右端下拉按钮；水平居中，右侧留出关闭钮宽度 */
 .box {
   position: relative;
   flex: none;
-  margin-block-start: var(--unself-space-4);
-  margin-inline-end: 32px;
+  margin: 0 auto;
+  inline-size: calc(100% - 32px);
 }
 
+/* 标签区单行向右延伸：放不下出水平滚动条，容器定高，卡片布局不随选择变化 */
 .row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: var(--unself-space-1) var(--unself-space-2);
+  gap: var(--unself-space-2);
   padding: var(--unself-space-1) var(--unself-space-2);
   background: var(--unself-color-bg);
   border: 1px solid var(--unself-color-border);
   border-radius: var(--unself-radius-md);
   transition: border-color var(--unself-duration-fast) var(--unself-ease-out);
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .row:focus-within { border-color: var(--unself-color-primary); }
@@ -373,10 +388,11 @@ async function submit(): Promise<void> {
 .icon { flex: none; color: var(--unself-color-text-tertiary); }
 
 .chip {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: var(--unself-space-1);
-  padding: 2px var(--unself-space-1) 2px var(--unself-space-1);
+  padding: 2px var(--unself-space-1);
   background: var(--unself-color-surface);
   border: 1px solid var(--unself-color-border);
   border-radius: var(--unself-radius-full);
@@ -406,8 +422,7 @@ async function submit(): Promise<void> {
 .chip-x:hover { color: var(--unself-color-text); background: var(--unself-color-surface-hover); }
 
 .row input {
-  flex: 1;
-  min-inline-size: 8em;
+  flex: 1 0 8em;
   font: inherit;
   font-size: var(--unself-font-size-base);
   color: var(--unself-color-text);
