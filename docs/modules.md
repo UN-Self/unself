@@ -114,7 +114,8 @@ flowchart LR
 
 - CF 形态：core 给模块开一个**专属 D1 库**并绑定（模块不写连接串）
 - 自托管形态：core 在核心库里开**专属 schema + 专属角色**，握手时下发连接串（模块代码仍按 D1 形状写，`env.DB` 由适配层承担）
-- 文件：CF 同桶分前缀（约定式）；自托管给 S3 endpoint + 凭据
+- 头像：CF 形态用 R2 绑定 `PROFILE_FILES`（不支持 S3）；自托管走 `UNSELF_FILES` 的 S3 口（endpoint + 凭据）；未配置 = 头像能力关闭，界面不显示头像入口
+- 模块文件：CF 形态每模块独立桶 `unself-<id>-files`（`storage.provider=r2`）；`storage.provider=s3` 或自托管给 S3 endpoint + 凭据
 
 **模块自带库/桶是唯一的例外**：模块在自己 env 里显式写了外部连接，即为自管——core 不建、不碰、不迁、不删。
 
@@ -122,13 +123,13 @@ flowchart LR
 
 | core 部署在 | 模块部署在 | 平台库 | 平台文件桶 |
 |---|---|---|---|
-| CF | CF | ✅ 专属 D1 绑定 | ✅ 同一桶 + `<模块id>/` 前缀（约定式隔离；S3 令牌只能按桶授权） |
+| CF | CF | ✅ 专属 D1 绑定 | ✅ 每模块独立桶 `unself-<id>-files`（`storage.provider=r2`）；`provider=s3` 时为部署者自备 S3 |
 | 自托管（PG） | 自托管同网 | ✅ 专属 schema + 凭据 | ✅ S3 endpoint + 凭据 |
 | CF | 自托管 | ❌ D1 没有网络端点，连不上 | ✅ R2 的 S3 API + 凭据 |
 | 自托管（PG） | CF | ❌ Worker 禁连私网（要走 Hyperdrive + Tunnel / Workers VPC，归用户自担） | ✅ S3 over HTTPS |
 | 任意 | 模块自带库/桶 | — core 不碰 | — core 不碰 |
 
-约定式隔离的意思：模块拿到的是同一个桶，代码想读别的模块的 key 也读得到。要强制隔离就每模块一个桶（令牌按桶授权）。
+`provider=r2` 时模块拿到各自的独立桶，按桶隔离；`provider=s3` 时模块共用部署者给的桶与凭据，隔离由部署者按桶授权决定。
 
 让 CF 形态的 core 改用外部 PG 等于换后端（CF 数据层是 D1 形状），不在本契约范围。
 
