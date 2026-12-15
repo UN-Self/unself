@@ -82,7 +82,8 @@ team.example.com
 | core 状态 | 单独的 `CORE_DB`：用户、角色、模块注册表、会话、审计、setup token |
 | 模块业务表（CF） | 模块专属 D1 库（`unself-<id>`），绑定 `<ID>_DB`；表前缀 = 模块 id，迁移在专属库内独立记账 |
 | 平台键值（Core API `storage`） | modules 共享库的 `module_kv`，按 `module_id`（= token `aud`）子域隔离 |
-| 文件/对象 | CF 同桶 + `<模块id>/` 前缀（约定式隔离）；自托管给 S3 endpoint + 凭据（见 §4.2 矩阵） |
+| 头像 | CF 形态用 R2 绑定 `PROFILE_FILES`（bucket 取 `storage.bucket`）；自托管用 `UNSELF_FILES` 的 S3 口（endpoint + 凭据）；未配置 = 头像能力关闭，界面不显示头像入口 |
+| 模块文件（对象） | CF 形态每模块独立 R2 桶 `unself-<id>-files`（`storage.provider=r2`）；`storage.provider=s3` 或自托管给 S3 endpoint + 凭据（见 §4.2 矩阵） |
 | KV / DO | KV 共享命名空间，键前缀 `unself.<模块id>.*`；DO 每模块独立类，天然隔离 |
 | 模块自带库/桶 | **唯一例外**：模块在自己 env 里显式写了外部连接即为自管——core 不建、不碰、不迁、不删 |
 | 音频 | 原始录音永不入桶，只存成员本机；云端只有派生文字（转写/纪要） |

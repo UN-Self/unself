@@ -47,17 +47,17 @@ async function clearAvatar() {
   <div class="profile-settings">
     <div class="profile-avatar-row">
       <UAvatar :name="user.name" :src="user.avatarUrl" size="lg" />
-      <div class="profile-avatar-actions">
+      <div v-if="avatarEnabled" class="profile-avatar-actions">
         <div class="profile-buttons">
-          <UButton variant="outline" :disabled="busy || !avatarEnabled" @click="fileInput?.click()">
+          <UButton variant="outline" :disabled="busy" @click="fileInput?.click()">
             <Camera :size="16" aria-hidden="true" />更换头像
           </UButton>
           <UButton v-if="user.avatarUrl" variant="ghost" :disabled="busy" @click="clearAvatar">
             <Trash2 :size="16" aria-hidden="true" />移除
           </UButton>
         </div>
-        <p class="profile-hint">{{ avatarEnabled ? 'PNG、JPEG 或 WebP，最大 2 MB。选择后立即保存。' : '当前实例尚未配置头像存储。' }}</p>
-        <input ref="fileInput" class="profile-file" type="file" accept="image/png,image/jpeg,image/webp" aria-label="选择头像图片" :disabled="busy || !avatarEnabled" tabindex="-1" @change="chooseAvatar">
+        <p class="profile-hint">PNG、JPEG 或 WebP，最大 2 MB。选择后立即保存。</p>
+        <input ref="fileInput" class="profile-file" type="file" accept="image/png,image/jpeg,image/webp" aria-label="选择头像图片" :disabled="busy" tabindex="-1" @change="chooseAvatar">
       </div>
     </div>
     <form class="profile-name-form" @submit.prevent="saveName">

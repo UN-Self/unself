@@ -5,7 +5,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import SettingsView from './SettingsView.vue'
 
-async function setup(authenticated = true) {
+async function setup(authenticated = true, avatarUploadEnabled = true) {
   const user = { id: 'u1', name: '旧名字', avatarUrl: '', issuer: 'builtin', sub: 'u1', role: 'user' }
   let fail = false
   const writes: Array<{ path: string; method: string; body: unknown }> = []
@@ -19,7 +19,7 @@ async function setup(authenticated = true) {
       user.avatarUrl = method === 'PUT' ? 'https://team.example/api/avatars/test.png' : ''
       return Response.json({ avatarUrl: user.avatarUrl })
     }
-    return Response.json({ authenticated: true, user, mailEnabled: true, avatarUploadEnabled: true })
+    return Response.json({ authenticated: true, user, mailEnabled: true, avatarUploadEnabled })
   }))
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/settings', component: SettingsView },
@@ -55,6 +55,16 @@ describe('成员个人设置', () => {
     await flushPromises()
     expect(writes[2]).toMatchObject({ path: '/api/me/avatar', method: 'DELETE' })
     expect(wrapper.find('img').exists()).toBe(false)
+    wrapper.unmount()
+  })
+  it('头像存储未配置时不渲染上传/移除按钮、提示行与文件输入，仍显示头像占位', async () => {
+    const { wrapper } = await setup(true, false)
+    expect(wrapper.find('.profile-avatar-actions').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('更换头像')
+    expect(wrapper.findAll('button').some(b => b.text() === '移除')).toBe(false)
+    expect(wrapper.find('input[type="file"]').exists()).toBe(false)
+    expect(wrapper.find('.u-avatar').exists()).toBe(true)
+    expect(wrapper.find('.u-avatar').text()).toBe('旧')
     wrapper.unmount()
   })
   it('失败时保留输入并允许重试，未登录直接访问设置转到登录页', async () => {
