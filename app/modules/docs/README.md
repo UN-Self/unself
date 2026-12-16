@@ -25,9 +25,9 @@
 
 ```
 src/index.ts     模块本体（Hono app）：CF worker 入口，装配引擎直接 bundle 它
-src/node.ts      node 入口：建库 → 迁移 → 装配 → 三行调用 @unself/sdk/host 反连
+src/node.ts      node 入口：落点随 core 走（SQLite / 平台 PG）→ 迁移 → 装配 → 三行调用 @unself/sdk/host 反连
 src/life.ts      生命周期端点（export / purge），业务体在 life-data.ts
-migrations/      SQLite 迁移（独立账本 unself_migrations_docs，逐条执行）
+migrations/      SQLite / PostgreSQL 两套迁移（docs/ 与 docs-pg/ 同名对应，独立账本 unself_migrations_docs，逐条执行）
 frontend/        前端源码，构建产物进包内 assets/（static.ts 服务）
 .env.example     反连 + JWKS env 样例
 Dockerfile / compose.yml  docker 跑法（镜像 = 包的薄壳，数据落卷 /app/data）
@@ -41,7 +41,9 @@ Dockerfile / compose.yml  docker 跑法（镜像 = 包的薄壳，数据落卷 /
 | `UNSELF_MODULE_KEY` | 反连时 | 管理台「生成接入码」给出的凭据明文；core 只存哈希 |
 | `MODULE_ID` | 否 | 实例 id（注册时定死）：反连态由 sdk/host 握手自动下发并写入 env（同名，契约 modules.md §8）；反连建连前或本地裸跑时缺失，需验签的接口 503 |
 | `CORE_JWKS_JSON` | 否 | core 签名公钥（JWKS JSON），env 显式值优先于建连下发。默认不填：反连建连时随 connect-manifest 响应自动取回（T0 通道，契约 modules.md §8），无需手配；换钥过渡或自建地址形态可用它覆盖下发的值。两路都没有 = 带鉴权的接口一律 503；env 坏值 = 进程起不来 |
-| `DOCS_DB_PATH` | 否 | SQLite 路径，默认 `data/docs.sqlite`（相对包根；compose 卷正好接住） |
+| `MODULE_DB_DSN` | 否 | 显式平台库连接串（core 为 PG 后端时下发专属 schema）；填了就不等握手直接连 PG |
+| `UNSELF_PROVISION_TIMEOUT_MS` | 否 | 等平台库开通信号的上限（毫秒，默认 `10000`；超时/失败按没拿到处理，仍用自带 SQLite） |
+| `DOCS_DB_PATH` | 否 | 未拿到平台库 DSN 时的 SQLite 路径，默认 `data/docs.sqlite`（相对包根；compose 卷正好接住） |
 | `UNSELF_MODULE_ADDR` | 否 | 本地监听地址，默认 `127.0.0.1:8790`（sdk/host 认领；compose 跑法已显式覆盖为 `0.0.0.0:8791`，否则端口映射不通） |
 
 宿主只认进程 env、不读 .env 文件；文件加载归调用方（dev 用 `--env-file-if-exists`，
@@ -94,6 +96,7 @@ docker compose up --build -d
 
 ## 清单要点
 
-数据落点由模块自带 SQLite 自管：库文件自己建（`DOCS_DB_PATH`）、迁移自己跑（`migrations/`
-按文件名记账，账本 `unself_migrations_docs`）、导出与清除自己实现（`/life/export`、
-`/life/purge`）。core 不建、不碰、不迁、不删这份库——换 core 后端、换部署环境都不影响它。
+数据落点随 core 走：模块两种落点都支持——握手拿到平台 PG 连接串（`MODULE_DB_DSN`，core 为
+PG 后端时下发专属 schema）就用平台库，否则落模块自带 SQLite（库文件自己建，`DOCS_DB_PATH`
+可覆盖）。两套迁移各自跑（`migrations/docs` 与 `migrations/docs-pg` 同名对应，账本
+`unself_migrations_docs`）、导出与清除自己实现（`/life/export`、`/life/purge`）。
