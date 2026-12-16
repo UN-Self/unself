@@ -29,7 +29,8 @@ export { makeApiError }
 
 export type MemberStatus = 'active' | 'disabled'
 
-export type MemberMailStatus = 'ok' | 'failed'
+/** 邮箱联动结果：pending=请求已发出结果未回；ok / failed = 最近一次结果；null=无需联动。 */
+export type MemberMailStatus = 'pending' | 'ok' | 'failed'
 
 export interface AdminMember {
   id: string

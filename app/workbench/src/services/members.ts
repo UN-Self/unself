@@ -4,8 +4,11 @@
  * 本文件只 re-export 邮件装配判定，保住 settings 路由等既有 import 路径不断。
  */
 
-/** 邮箱联动结果（#385）：null=无邮箱或未配置开户，无需联动；ok=最近一次成功；failed=最近一次失败。 */
-export type MemberMailStatus = 'ok' | 'failed';
+/**
+ * 邮箱联动结果（#385）：null=无邮箱或未配置开户，无需联动；pending=邮箱请求已发出、结果未回；
+ * ok=最近一次成功；failed=最近一次失败（成员本地状态已生效，等管理员去邮局后台处理）。
+ */
+export type MemberMailStatus = 'pending' | 'ok' | 'failed';
 
 /** 管理端成员列表的数据库行。 */
 export interface Member {
@@ -91,9 +94,9 @@ export async function getMemberStatusTarget(
 }
 
 /**
- * 更新成员状态并取回邮箱与邮箱联动结果（#385）。
- * mailStatus 省略 = 只翻本地状态（联动进行中的第一步）；null = 无需联动并清掉旧结果；
- * 'ok' / 'failed' = 写入最近一次联动结果。
+ * 翻转成员状态并写入本次邮箱联动意图（#385）。
+ * mailStatus 省略 = 只翻本地状态，mail_status 不动；null = 无需联动并清掉旧结果；
+ * 'pending' = 邮箱请求已同时发出、结果未回（本地状态此刻已生效）。
  */
 export async function setMemberStatus(
   db: D1Database,
@@ -113,6 +116,23 @@ export async function setMemberStatus(
     )
     .bind(status, mailStatus, userId)
     .first<Pick<Member, 'id' | 'email' | 'status' | 'mail_status'>>();
+}
+
+/**
+ * 只写回邮箱联动的最终结果（#385）：后台的邮箱请求跑完后调用。
+ * 不碰 status——期间管理员可能又翻转过成员，那次翻转的本地状态不能被这里覆盖；
+ * 仅当该成员仍处于「本次要联动的那一侧」时才落结果，否则留 pending 给下一次翻转去覆盖。
+ */
+export async function settleMemberMailStatus(
+  db: D1Database,
+  userId: string,
+  status: MemberStatus,
+  mailStatus: Exclude<MemberMailStatus, 'pending'>,
+): Promise<void> {
+  await db
+    .prepare('UPDATE users SET mail_status = ? WHERE id = ? AND status = ? AND mail_status = ?')
+    .bind(mailStatus, userId, status, 'pending')
+    .run();
 }
 
 /**

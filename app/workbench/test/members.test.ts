@@ -73,6 +73,14 @@ function seedHello(db: CoreTestDb): void {
   );
 }
 
+/**
+ * #385：邮箱请求与本地状态翻转同时发出、结果后台回填。接口不等邮箱服务器就响应，
+ * 这里把后台那条链路跑完再断言最终 mail_status 与审计。
+ */
+async function settleMail(): Promise<void> {
+  for (let i = 0; i < 5; i++) await new Promise<void>((done) => setImmediate(done));
+}
+
 function fakeProvisioner(calls: string[]): MailProvisioner {
   return {
     createAccount: async () => ({ email: 'created@example.com' }),
@@ -167,15 +175,20 @@ describe('管理端成员生命周期（#49）', () => {
       env,
     );
     expect(disabled.status).toBe(200);
+    // #385：响应不等邮箱服务器——此刻 mail_status=pending，成员本地状态已生效
     expect(await disabled.json()).toEqual({
       id: 'u_member',
       status: 'disabled',
-      mail_status: 'ok',
+      mail_status: 'pending',
     });
     expect(db.first<{ status: string }>('SELECT status FROM users WHERE id = ?', 'u_member')).toEqual({
       status: 'disabled',
     });
     expect(calls).toEqual(['disable:member@example.com']);
+    await settleMail();
+    expect(db.first<{ mail_status: string | null }>('SELECT mail_status FROM users WHERE id = ?', 'u_member')).toEqual({
+      mail_status: 'ok',
+    });
 
     const disabledMe = await app.request(
       'https://team.example.com/api/me',
@@ -199,6 +212,10 @@ describe('管理端成员生命周期（#49）', () => {
     expect(await enabled.json()).toEqual({
       id: 'u_member',
       status: 'active',
+      mail_status: 'pending',
+    });
+    await settleMail();
+    expect(db.first<{ mail_status: string | null }>('SELECT mail_status FROM users WHERE id = ?', 'u_member')).toEqual({
       mail_status: 'ok',
     });
     expect(calls).toEqual(['disable:member@example.com', 'enable:member@example.com']);
@@ -259,7 +276,7 @@ describe('管理端成员生命周期（#49）', () => {
     expect(calls).toEqual([]);
   });
 
-  it('邮件轴联动失败仍返回 200（#385）：结构化 code 归类写审计，成员行标 mail_status=failed', async () => {
+  it('邮件轴联动失败仍返回 200 且不等服务器（#385）：后台结算 mail_status=failed，结构化 code 归类写审计', async () => {
     const calls: string[] = [];
     const errors: unknown[] = [
       new MailProvisionerError('ACCOUNT_NOT_FOUND', 'Stalwart 中找不到账户 member@example.com'),
@@ -305,7 +322,7 @@ describe('管理端成员生命周期（#49）', () => {
     );
 
     for (let step = 0; step < errors.length; step++) {
-      // disable：五类错误都返回 200 + mail_status=failed，成员本地状态照常落地；
+      // disable：五类错误都返回 200，成员本地状态照常落地；邮箱失败在后台结算为 failed；
       // 分类结果与原因写进失败审计 target（结构化字段决定归类，裸文案兜底）。
       const disabled = await app.request(
         'https://team.example.com/api/admin/members/u_member/disable',
@@ -313,11 +330,17 @@ describe('管理端成员生命周期（#49）', () => {
         env,
       );
       expect(disabled.status).toBe(200);
+      // #385：响应不等邮箱服务器——回 pending；后台失败后结算 failed 并落审计
       expect(await disabled.json()).toEqual({
         id: 'u_member',
         status: 'disabled',
-        mail_status: 'failed',
+        mail_status: 'pending',
       });
+      // 响应返回时本地状态已生效（成员立即无法登录），不等邮箱结果
+      expect(db.first<{ status: string }>('SELECT status FROM users WHERE id = ?', 'u_member')).toEqual({
+        status: 'disabled',
+      });
+      await settleMail();
       // 错误分类（结构化 code / 裸文案兜底）落入失败审计 target 的 HTTP 状态
       expect(
         db.first<{ target: string | null }>(
@@ -342,8 +365,9 @@ describe('管理端成员生命周期（#49）', () => {
       expect(await enabled.json()).toEqual({
         id: 'u_member',
         status: 'active',
-        mail_status: 'failed',
+        mail_status: 'pending',
       });
+      await settleMail();
       expect(
         db.first<{ status: string; mail_status: string | null }>(
           'SELECT status, mail_status FROM users WHERE id = ?',

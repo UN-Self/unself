@@ -111,22 +111,27 @@ async function onResetConfirm(password: string): Promise<void> {
 
 function disableHint(member: AdminMember): string {
   const name = member.display_name ?? member.email ?? member.id
-  return `确定停用 ${name}？停用后该成员将无法登录；邮箱会同时尝试停用，若邮件请求失败会在成员列表标出「邮件未成功」，需到邮局后台手动处理。`
+  return `确定停用 ${name}？停用后该成员将无法登录；邮箱会同时请求停用，结果在成员列表显示，失败时标「邮件未成功」，需到邮局后台手动处理。`
 }
 
 function statusText(status: AdminMember['status']): string {
   return status === 'active' ? '正常' : '已停用'
 }
 
-/** 邮箱侧状态文案（#385）：未配置开户或无邮箱时 mail_status 为 null，不提示失败。 */
+/**
+ * 邮箱侧状态文案（#385）：邮件请求与成员状态翻转同时发出、结果后台回填。
+ * 未配置开户或无邮箱时 mail_status 为 null，不提示失败。
+ */
 function mailStatusText(member: AdminMember): string {
   if (member.mail_status === 'failed') return '邮件未成功'
+  if (member.mail_status === 'pending') return '邮箱处理中'
   if (member.mail_status === 'ok') return member.status === 'disabled' ? '邮箱已停用' : '邮箱已启用'
   return member.email ? '邮箱未联动' : '无邮箱'
 }
 
 function mailStatusTitle(member: AdminMember): string {
   if (member.mail_status === 'failed') return '邮箱联动失败，请到邮局后台手动处理'
+  if (member.mail_status === 'pending') return '邮箱请求已发出，刷新列表查看结果'
   if (member.mail_status === 'ok') return '最近一次邮箱联动成功'
   return '未配置邮箱开户或该成员无邮箱，无需联动'
 }
