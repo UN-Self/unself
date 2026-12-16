@@ -207,7 +207,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocumentPoin
   font: inherit;
   color: var(--unself-color-text);
   background: var(--unself-color-bg);
-  border: 1px solid var(--unself-color-border);
+  border: 1px solid var(--unself-color-border-strong);
   border-radius: var(--unself-radius-md);
   text-align: left;
   transition: border-color var(--unself-duration-fast) var(--unself-ease-out);
@@ -250,7 +250,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocumentPoin
   overflow: auto;
   padding: var(--unself-space-1);
   background: var(--unself-color-surface);
-  border: 1px solid var(--unself-color-border);
+  border: 1px solid var(--unself-color-border-strong);
   border-radius: var(--unself-radius-md);
   box-shadow: var(--unself-shadow-pop);
 }

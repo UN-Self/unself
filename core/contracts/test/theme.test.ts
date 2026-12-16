@@ -17,7 +17,7 @@ import { findRepoRoot } from './helpers/repo-root';
 
 /** SPEC §6.5.2 语义令牌清单（锁死「只增不改」；真值在 docs/PRODUCT_SPEC.md，此处为契约镜像）。 */
 const SPEC_COLORS = [
-  'bg', 'surface', 'surface-hover', 'surface-active', 'border', 'text', 'text-secondary',
+  'bg', 'surface', 'surface-hover', 'surface-active', 'border', 'border-strong', 'text', 'text-secondary',
   'text-tertiary', 'primary', 'primary-hover', 'primary-soft', 'danger', 'danger-soft',
   'success', 'info', 'warning', 'scrim',
 ] as const;
@@ -188,4 +188,100 @@ describe('var() 引用体检（§6.5.8 未解析即红）', () => {
     const { used } = analyzeTokenUsage(':root { --unself-color-bg: #fff; }');
     expect(used).toEqual([]);
   });
+});
+
+describe('颜色对比度（WCAG 2.1 AA）', () => {
+  /** 按 hex 通道线性化后算相对亮度（WCAG 2.1 定义）。 */
+  function channel(c: number): number {
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  }
+
+  function luminance(hexColor: string): number {
+    const h = hexColor.slice(1);
+    const [r, g, b] = [0, 2, 4].map((i) => channel(parseInt(h.slice(i, i + 2), 16) / 255)) as [
+      number,
+      number,
+      number,
+    ];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function contrast(a: string, b: string): number {
+    const [l1, l2] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (l1! + 0.05) / (l2! + 0.05);
+  }
+
+  const tok = (name: string): string => {
+    const value = DEFAULT_THEME[`unself.color.${name}`];
+    expect(value, `unself.color.${name}`).toMatch(/^#[0-9a-fA-F]{6}$/);
+    return value!;
+  };
+
+  /** 正文文字配对（阈值 4.5）：只列实际在用的配对；info/warning 当前无文字用法，未纳入。 */
+  const TEXT_PAIRS: [fg: string, bg: string, min: number][] = [
+    ['text', 'bg', 4.5],
+    ['text', 'surface', 4.5],
+    ['text', 'surface-hover', 4.5],
+    ['text', 'surface-active', 4.5],
+    ['text', 'primary-soft', 4.5],
+    ['text-secondary', 'bg', 4.5],
+    ['text-secondary', 'surface', 4.5],
+    ['text-secondary', 'surface-hover', 4.5],
+    ['text-secondary', 'surface-active', 4.5],
+    ['text-tertiary', 'bg', 4.5],
+    ['text-tertiary', 'surface', 4.5],
+    ['text-tertiary', 'surface-hover', 4.5],
+    ['text-tertiary', 'surface-active', 4.5],
+    ['primary', 'bg', 4.5],
+    ['primary', 'surface', 4.5],
+    ['primary', 'surface-hover', 4.5],
+    ['primary', 'surface-active', 4.5],
+    ['primary', 'primary-soft', 4.5],
+    ['danger', 'bg', 4.5],
+    ['danger', 'surface', 4.5],
+    ['danger', 'surface-hover', 4.5],
+    ['danger', 'danger-soft', 4.5],
+    ['success', 'bg', 4.5],
+    ['success', 'surface', 4.5],
+  ];
+
+  /** 图形/实底配对（阈值 3.0）：控件外框用 border-strong；hover/active 面差按 WCAG 1.4.11 豁免。 */
+  const GRAPHIC_PAIRS: [fg: string, bg: string, min: number][] = [
+    ['border-strong', 'bg', 3.0],
+    ['border-strong', 'surface', 3.0],
+    ['border-strong', 'surface-active', 3.0],
+    ['surface', 'primary', 3.0],
+    ['surface', 'primary-hover', 3.0],
+    ['surface', 'danger', 3.0],
+    ['surface', 'warning', 3.0],
+    ['surface', 'info', 3.0],
+    ['bg', 'warning', 3.0],
+    ['bg', 'danger', 3.0],
+    ['primary', 'primary-soft', 3.0],
+  ];
+
+  it('非 HEX 颜色令牌仅 scrim（rgb() 不参与对比度断言）', () => {
+    const skipped = Object.entries(DEFAULT_THEME)
+      .filter(([key]) => key.startsWith('unself.color.'))
+      .filter(([, value]) => !/^#[0-9a-fA-F]{6}$/.test(value))
+      .map(([key]) => key.replace('unself.color.', ''));
+    expect(skipped).toEqual(['scrim']);
+  });
+
+  it('soft 令牌只作背景，不作前景', () => {
+    const colorNames = Object.keys(DEFAULT_THEME)
+      .filter((key) => key.startsWith('unself.color.'))
+      .map((key) => key.replace('unself.color.', ''));
+    const softTokens = colorNames.filter((name) => name.endsWith('-soft'));
+    expect(softTokens.length).toBeGreaterThan(0);
+    for (const [fg] of [...TEXT_PAIRS, ...GRAPHIC_PAIRS]) {
+      expect(fg.endsWith('-soft'), `${fg} 不得作前景`).toBe(false);
+    }
+  });
+
+  for (const [fg, bg, min] of [...TEXT_PAIRS, ...GRAPHIC_PAIRS]) {
+    it(`${fg} on ${bg} ≥ ${min}:1`, () => {
+      expect(contrast(tok(fg), tok(bg))).toBeGreaterThanOrEqual(min);
+    });
+  }
 });

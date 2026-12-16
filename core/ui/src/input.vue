@@ -196,7 +196,7 @@ function onInput(event: Event) {
 .u-input {
   height: 40px;
   padding: 0 var(--unself-space-3);
-  border: 1px solid var(--unself-color-border);
+  border: 1px solid var(--unself-color-border-strong);
   border-radius: var(--unself-radius-md);
   background: var(--unself-color-bg);
   color: var(--unself-color-text);

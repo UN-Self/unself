@@ -186,7 +186,7 @@ watch(() => props.events, items => {
       .toZonedDateTimeISO(props.timezone)
     const dateOf = (ms: number, timezone: string) => globalThis.Temporal.Instant
       .fromEpochMilliseconds(ms).toZonedDateTimeISO(timezone).toPlainDate()
-    // 三种状态靠视觉区分：待同意半透明、已接受与普通条目一样、划线换配色 + 删除线
+    // 三种状态靠视觉区分：待同意虚线边框、已接受与普通条目一样、划线换配色 + 删除线
     const pending = item.relation === 'shared' && !item.struck && item.shareState !== 'accepted'
     return {
       id,
@@ -402,8 +402,8 @@ watch(() => props.events, items => {
   padding-inline: var(--unself-space-1);
 }
 
-/* 待同意：整条半透明，一眼看出来还没接 */
-.grid :deep(.sx__event.is-pending) { opacity: 0.55; }
+/* 待同意：虚线边框标出还没接，文字保持 AA 对比度 */
+.grid :deep(.sx__event.is-pending) { border: 1px dashed var(--unself-color-text-secondary); }
 
 /* 划线：标题加删除线，颜色由 struck 那套配色退一档 */
 .grid :deep(.sx__event.is-struck .sx__time-grid-event-title),

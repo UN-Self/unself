@@ -198,7 +198,7 @@ defineExpose({ insertText, insertAttachment, insertMention, setText, setParts, f
   </div>
 </template>
 <style>
-.u-rich-input { flex: 1; min-width: 0; border: 1px solid var(--unself-color-border); border-radius: var(--unself-radius-md); background: var(--unself-color-bg); color: var(--unself-color-text); }
+.u-rich-input { flex: 1; min-width: 0; border: 1px solid var(--unself-color-border-strong); border-radius: var(--unself-radius-md); background: var(--unself-color-bg); color: var(--unself-color-text); }
 .u-rich-input:focus-within { outline: var(--unself-focus-ring); outline-offset: 1px; }
 .u-rich-input[aria-disabled="true"] { background: var(--unself-color-surface); }
 .u-rich-editable { min-height: var(--unself-touch-target); max-height: 14rem; overflow-y: auto; padding: var(--unself-space-2) var(--unself-space-3); outline: none; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; font-size: var(--unself-font-size-base); }

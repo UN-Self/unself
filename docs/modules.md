@@ -241,13 +241,15 @@ flowchart LR
 
 | 类别 | 令牌 |
 |---|---|
-| 颜色 | bg / surface / surface-hover / surface-active / border / text / text-secondary / text-tertiary / primary / primary-hover / primary-soft / danger / danger-soft / success / info / warning / scrim |
+| 颜色 | bg / surface / surface-hover / surface-active / border / border-strong / text / text-secondary / text-tertiary / primary / primary-hover / primary-soft / danger / danger-soft / success / info / warning / scrim |
 | 间距 | space-1 / 2 / 3 / 4 / 5 / 6 / 8 |
 | 圆角 | radius-sm / md / lg / full |
 | 字号 | font-size-xs / sm / base / lg / xl / 2xl |
 | 阴影 | shadow-card / shadow-pop |
 | 其他 | focus-ring |
 | 动效 | duration-fast / normal / slow / shake / spin / shimmer / wave；ease-out / ease-page-turn / ease-spring；motion-press-scale / motion-lift-y |
+
+边框分工：`border` 给卡片、分割线、日历网格；`border-strong` 给输入框、选择框等交互控件外框。
 
 前缀一律 `--unself-`。数值骨架属契约，组合用法归模块作者；全部动效带 `prefers-reduced-motion` 降级。
 
