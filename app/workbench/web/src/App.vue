@@ -1,7 +1,16 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { LogOut, LayoutDashboard, KeyRound, Settings, ShieldCheck, User } from 'lucide-vue-next'
+import {
+  LogOut,
+  LayoutDashboard,
+  KeyRound,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  ShieldCheck,
+  User,
+} from 'lucide-vue-next'
 import { RouterLink } from 'vue-router'
 import { UAvatar, UButton, UErrorCard, USkeleton } from '@unself/ui'
 import type { ThemeTokens } from '@unself/contracts'
@@ -15,6 +24,7 @@ import { fetchEnabledModules, type ApiError, type RegistryModule } from './lib/r
 import { fetchMe, logout, type SessionUser } from './lib/session-api'
 import { moduleIconUrl, moduleInitial } from './lib/module-icon'
 import { useLayerFocus } from './lib/use-layer-focus'
+import { readSidebarCollapsed, writeSidebarCollapsed } from './lib/shell-prefs'
 import { currentThemeTokens } from './lib/theme'
 import { FRAME_IDLE_TTL_MS } from './lib/use-module-frame'
 
@@ -23,7 +33,7 @@ import { FRAME_IDLE_TTL_MS } from './lib/use-module-frame'
  * （#307 注：本文件无 <router-view>——整页路由视图在 main.ts 根 RouterView，
  * 路由切换 Transition 落在那里；壳内主区是 iframe 模块宿主，切换不做动画——
  * iframe 重载期间动画只会放大白屏感知。）
- * - 桌面 = 220px 左栏（顶部实例名 / 中部模块列表 / 底部用户区+退出），无顶栏无首页
+ * - 桌面 = 左栏（展开 220px / 折叠 56px 图标窄栏；顶部实例名 / 中部模块列表 / 底部用户区+退出），无顶栏无首页
  * - 窄屏 = 底部标签栏（同一份 nav 数据、第二渲染器）+「我的」动作单（手机端登出入口）
  * - 管理台入口（#166）：仅 admin 可见（role 来自 /api/me），桌面在用户区、手机在「我的」动作单
  * - 应用密码入口（#168）：仅 mailEnabled（来自 /api/me）可见，位置同用户区/「我的」——成员功能，非管理功能
@@ -48,6 +58,17 @@ const mailEnabled = ref(false)
 
 /** 当前选中 nav id（'workspace' 或模块 id）。 */
 const selectedId = ref('workspace')
+
+/**
+ * 桌面左栏折叠状态（#444）：在 script setup 同步读取 localStorage，首帧渲染前即应用，
+ * 避免挂载后再套类名闪一帧；默认展开。
+ */
+const sidebarCollapsed = ref(readSidebarCollapsed())
+
+function toggleSidebarCollapsed() {
+  sidebarCollapsed.value = !sidebarCollapsed.value
+  writeSidebarCollapsed(sidebarCollapsed.value)
+}
 
 interface ModuleHostHandle {
   retryFrame: () => Promise<void>
@@ -246,12 +267,24 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="shell">
-    <!-- 桌面左栏（220px，§6.5）：顶部实例名 / 中部模块列表 / 底部用户区+退出 -->
-    <aside class="shell-sidebar">
+    <!-- 桌面左栏（展开 220px / 折叠 56px 图标窄栏，§6.5）：顶部实例名 / 中部模块列表 / 底部用户区+退出 -->
+    <aside class="shell-sidebar" :class="{ 'shell-sidebar-collapsed': sidebarCollapsed }">
       <div class="shell-sidebar-header">
         <span class="shell-instance-name">{{ instanceName }}</span>
         <!-- 工作台头部铃铛（#19）：桌面在左栏头部，窄屏切到顶部栏 -->
-        <NotificationBell />
+        <NotificationBell :collapsed="sidebarCollapsed" />
+        <button
+          type="button"
+          class="shell-sidebar-toggle"
+          data-test="sidebar-toggle"
+          :aria-label="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+          :title="sidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+          :aria-pressed="sidebarCollapsed"
+          @click="toggleSidebarCollapsed"
+        >
+          <PanelLeftOpen v-if="sidebarCollapsed" :size="16" aria-hidden="true" />
+          <PanelLeftClose v-else :size="16" aria-hidden="true" />
+        </button>
       </div>
 
       <nav class="shell-nav" aria-label="模块导航">
@@ -261,6 +294,8 @@ onBeforeUnmount(() => {
           type="button"
           class="shell-nav-item"
           :class="{ 'shell-nav-item-active': selectedId === item.id }"
+          :aria-label="item.label"
+          :title="item.label"
           @click="onModuleNavClick(item.id)"
         >
           <LayoutDashboard v-if="item.id === 'workspace'" :size="16" aria-hidden="true" />
@@ -279,14 +314,28 @@ onBeforeUnmount(() => {
 
       <div class="shell-sidebar-footer">
         <!-- 应用密码入口（#168）：仅邮件轴开启时渲染（成员可见，位置同管理台） -->
-        <RouterLink v-if="mailEnabled" class="shell-mail-entry" data-test="mail-entry" :to="APP_PASSWORD_HOME">
+        <RouterLink
+          v-if="mailEnabled"
+          class="shell-mail-entry"
+          data-test="mail-entry"
+          aria-label="应用密码"
+          title="应用密码"
+          :to="APP_PASSWORD_HOME"
+        >
           <KeyRound :size="16" aria-hidden="true" />
-          应用密码
+          <span class="shell-entry-label">应用密码</span>
         </RouterLink>
         <!-- 管理台入口（#166）：仅 admin 渲染（非 admin 无此 DOM，不只是视觉隐藏） -->
-        <RouterLink v-if="isAdmin" class="shell-admin-entry" data-test="admin-entry" :to="ADMIN_HOME">
+        <RouterLink
+          v-if="isAdmin"
+          class="shell-admin-entry"
+          data-test="admin-entry"
+          aria-label="管理台"
+          title="管理台"
+          :to="ADMIN_HOME"
+        >
           <ShieldCheck :size="16" aria-hidden="true" />
-          管理台
+          <span class="shell-entry-label">管理台</span>
         </RouterLink>
         <div class="shell-user-row">
           <div class="shell-user">
@@ -296,9 +345,16 @@ onBeforeUnmount(() => {
           <RouterLink to="/settings" class="shell-profile-edit" aria-label="个人设置" title="个人设置">
             <Settings :size="16" aria-hidden="true" />
           </RouterLink>
-          <button type="button" class="shell-logout" data-test="logout" aria-label="退出登录" @click="onLogout">
+          <button
+            type="button"
+            class="shell-logout"
+            data-test="logout"
+            aria-label="退出登录"
+            title="退出登录"
+            @click="onLogout"
+          >
             <LogOut :size="16" aria-hidden="true" />
-            退出
+            <span class="shell-logout-label">退出</span>
           </button>
         </div>
       </div>
@@ -444,7 +500,7 @@ onBeforeUnmount(() => {
   background: var(--unself-color-bg);
 }
 
-/* ---------- 桌面左栏（220px） ---------- */
+/* ---------- 桌面左栏（展开 220px / 折叠 56px 图标窄栏） ---------- */
 .shell-sidebar {
   display: flex;
   flex-direction: column;
@@ -452,6 +508,86 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   border-right: 1px solid var(--unself-color-border);
   background: var(--unself-color-surface);
+  transition: width var(--unself-duration-normal) var(--unself-ease-out);
+}
+.shell-sidebar-collapsed {
+  width: 56px;
+}
+.shell-sidebar-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: var(--unself-radius-md);
+  background: transparent;
+  color: var(--unself-color-text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--unself-duration-fast) var(--unself-ease-out),
+    color var(--unself-duration-fast) var(--unself-ease-out);
+}
+.shell-sidebar-toggle:hover {
+  background: var(--unself-color-surface-hover);
+  color: var(--unself-color-text);
+}
+.shell-sidebar-toggle:focus-visible {
+  outline: var(--unself-focus-ring);
+  outline-offset: 2px;
+}
+/* 折叠态：只留图标（实例名/导航文字/footer 文字隐藏） */
+.shell-sidebar-collapsed .shell-sidebar-header {
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+}
+.shell-sidebar-collapsed :deep(.notification-bell-trigger) {
+  width: 28px;
+  height: 28px;
+}
+.shell-sidebar-collapsed .shell-sidebar-toggle {
+  flex-basis: 28px;
+  width: 28px;
+  height: 28px;
+}
+.shell-sidebar-collapsed .shell-instance-name,
+.shell-sidebar-collapsed .shell-nav-label,
+.shell-sidebar-collapsed .shell-user-name,
+.shell-sidebar-collapsed .shell-entry-label,
+.shell-sidebar-collapsed .shell-logout-label {
+  display: none;
+}
+.shell-sidebar-collapsed .shell-nav {
+  align-items: center;
+  padding: var(--unself-space-2) 0;
+}
+.shell-sidebar-collapsed .shell-nav-item {
+  justify-content: center;
+  padding: 0;
+}
+.shell-sidebar-collapsed .shell-sidebar-footer {
+  align-items: center;
+  padding: var(--unself-space-3) 0;
+}
+.shell-sidebar-collapsed .shell-admin-entry,
+.shell-sidebar-collapsed .shell-mail-entry {
+  justify-content: center;
+  width: 32px;
+  padding: 0;
+}
+.shell-sidebar-collapsed .shell-user-row {
+  flex-direction: column;
+  gap: var(--unself-space-2);
+}
+.shell-sidebar-collapsed .shell-user {
+  justify-content: center;
+}
+.shell-sidebar-collapsed .shell-logout {
+  justify-content: center;
+  width: 32px;
+  padding: 0;
 }
 .shell-sidebar-header {
   display: flex;
@@ -828,6 +964,9 @@ onBeforeUnmount(() => {
 }
 /* 降低动效偏好：动作单瞬切（原先未限幅，随本次改动补齐） */
 @media (prefers-reduced-motion: reduce) {
+  .shell-sidebar {
+    transition: none;
+  }
   .shell-sheet {
     animation: none;
   }
