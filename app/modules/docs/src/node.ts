@@ -120,7 +120,7 @@ const verifierBox: { get: () => TokenVerifier | null; set: (v: TokenVerifier | n
 
 // ---- 数据面：落点随 core 走（迁移文本打进产物，账本 unself_migrations_docs）----
 // 显式 MODULE_DB_DSN 非空 → 直接 PG；否则先开自带 SQLite，握手拿到平台库 DSN 后再切 PG，
-// 拿不到（或不编 timeout 内没兑现）仍按 SQLite 单跑。两套清单都来自 src/migrations.ts 的文本 import。
+// 拿不到（或超时内没兑现）仍按 SQLite 单跑。两套清单都来自 src/migrations.ts 的文本 import。
 const PROVISION_TIMEOUT_MS = Number(process.env.UNSELF_PROVISION_TIMEOUT_MS ?? 10_000);
 
 /** 业务侧（app/life）拿到的门面：切换只换背后的目标，已装配的 app 不用重建。 */

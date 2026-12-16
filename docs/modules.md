@@ -117,10 +117,9 @@ flowchart LR
 - 头像：CF 形态用 R2 绑定 `PROFILE_FILES`（不支持 S3）；自托管走 `UNSELF_FILES` 的 S3 口（endpoint + 凭据）；未配置 = 头像能力关闭，界面不显示头像入口
 - 模块文件：CF 形态每模块独立桶 `unself-<id>-files`（`storage.provider=r2`）；`storage.provider=s3` 或自托管给 S3 endpoint + 凭据
 
-`docs` 模块两种落点都支持：core 握手为 PG 后端时接平台下发的专属 schema（`MODULE_DB_DSN`），否则落模块自带 SQLite（`DOCS_DB_PATH`）。
-
 **模块自带库/桶是唯一的例外**：模块在自己 env 里显式写了外部连接，即为自管——core 不建、不碰、不迁、不删。
 
+`docs` 模块两种落点都支持：core 握手为 PG 后端时接平台下发的专属 schema（`MODULE_DB_DSN`），否则落模块自带 SQLite（`DOCS_DB_PATH`）。
 **混搭（模块与 core 不同环境）不承诺支持**，但留缝：模块侧可用第 4 节的「直连」接入（登记模块 id + 地址，https 强制、localhost 豁免），存储面不跨环境——跨环境时模块自带存储。有意排除的组合见下表。
 
 | core 部署在 | 模块部署在 | 平台库 | 平台文件桶 |
