@@ -12,13 +12,14 @@
  *   两路都没有 = 带 token 的 /api/docs、/life/* 请求回 503 `jwks_unavailable`（不带 token 仍是 401）；
  *   env 有值但不是合法公钥集（JSON 坏、没有 keys、任一键残缺）则直接起不来——否则运行期每个请求
  *   都会被当成「令牌无效」回 401，把配置错误伪装成用户问题。
- * - `DOCS_DB_PATH`：SQLite 文件路径，默认 `data/docs.sqlite`（相对包根）
+ * - `MODULE_DB_DSN`：显式平台库连接串（core 为 PG 后端时下发专属 schema；填了就不等握手，直接连 PG）
+ * - `DOCS_DB_PATH`：未拿到平台库 DSN 时的 SQLite 文件路径，默认 `data/docs.sqlite`（相对包根）
+ * - `UNSELF_PROVISION_TIMEOUT_MS`：等平台库开通信号的上限（毫秒，默认 10000；超时按没拿到处理）
  * - `UNSELF_MODULE_ADDR`：本地监听地址（sdk/host 认领）
  *
  * 页面：包内 assets/（前端构建产物）由 static.ts 服务，挂在业务路由之前。
  */
 import { existsSync, mkdirSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,10 +27,12 @@ import { createLocalJWKSet } from 'jose';
 
 import { verifyModuleToken } from '@unself/sdk';
 import { startDialHome, type StartDialHomeOptions } from '@unself/sdk/host';
+import { createPostgresD1 } from '@unself/sdk/host/pg';
+import { createSqliteD1 } from '@unself/sdk/host/sqlite';
 
 import { createDocsApp } from './app';
 import type { TokenVerifier } from './auth/bearer';
-import { createSqliteExecutor } from './d1-sqlite';
+import type { D1Executable } from './d1';
 import { createHealthApp } from './health';
 import { createLifeApp } from './life';
 import { loadModuleManifest } from './manifest';
@@ -115,18 +118,102 @@ const verifierBox: { get: () => TokenVerifier | null; set: (v: TokenVerifier | n
 })();
 
 
-// ---- 数据面：建库文件 → 迁移（独立账本 unself_migrations_docs）----
-const dbPath = resolve(PACKAGE_ROOT, process.env.DOCS_DB_PATH ?? 'data/docs.sqlite');
-mkdirSync(dirname(dbPath), { recursive: true });
-// 一个库文件只给一个进程用；忙等待只是兜住「上一个进程还没完全退出」的瞬间，不是支持多进程共写
-const sqlite = new DatabaseSync(dbPath, { timeout: 5000 });
-const outcome = await applyDocsMigrations(createSqliteExecutor(sqlite));
-console.log(`docs 迁移就绪：新增 ${outcome.applied.length}，已跳过 ${outcome.skipped.length}（${dbPath}）`);
+// ---- 数据面：落点随 core 走（迁移文本打进产物，账本 unself_migrations_docs）----
+// 显式 MODULE_DB_DSN 非空 → 直接 PG；否则先开自带 SQLite，握手拿到平台库 DSN 后再切 PG，
+// 拿不到（或不编 timeout 内没兑现）仍按 SQLite 单跑。两套清单都来自 src/migrations.ts 的文本 import。
+const PROVISION_TIMEOUT_MS = Number(process.env.UNSELF_PROVISION_TIMEOUT_MS ?? 10_000);
+
+/** 业务侧（app/life）拿到的门面：切换只换背后的目标，已装配的 app 不用重建。 */
+interface DbBinding {
+  prepare(sql: string): ReturnType<D1Executable['prepare']>;
+  batch(statements: readonly unknown[]): Promise<unknown>;
+  exec(sql: string): Promise<unknown>;
+  readonly dialect?: 'sqlite' | 'postgres';
+  use(next: D1Executable): void;
+}
+
+function createSwitchableDb(initial: D1Executable): DbBinding {
+  let active: D1Executable = initial;
+  return {
+    prepare: (sql: string) => active.prepare(sql),
+    batch: (statements: readonly unknown[]) =>
+      (active as unknown as { batch(s: readonly unknown[]): Promise<unknown> }).batch(statements),
+    exec: (sql: string) => active.exec(sql),
+    /** 切换到 PG 后这里跟着变：业务 SQL 每次请求现算，读的是当下目标。 */
+    get dialect() {
+      return active.dialect;
+    },
+    use(next: D1Executable) {
+      active = next;
+    },
+  };
+}
+
+/** 打开自带 SQLite 库文件（一个库文件只给一个进程用；忙等待只兜住上一进程未完全退出的瞬间）。 */
+async function openSqliteStore() {
+  const dbPath = resolve(PACKAGE_ROOT, process.env.DOCS_DB_PATH ?? 'data/docs.sqlite');
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const store = createSqliteD1({ path: dbPath });
+  const outcome = await applyDocsMigrations(store.db as unknown as D1Executable);
+  console.log(`docs 迁移就绪：新增 ${outcome.applied.length}，已跳过 ${outcome.skipped.length}（${dbPath}）`);
+  return store;
+}
+
+/** 打开 core 下发的专属 PG schema（search_path 由 core 的连接串给出）并跑 PostgreSQL 形态迁移。 */
+async function openPostgresStore(dsn: string) {
+  const store = createPostgresD1({ dsn });
+  try {
+    const outcome = await applyDocsMigrations(store.db as unknown as D1Executable);
+    console.log(
+      `docs 迁移就绪：新增 ${outcome.applied.length}，已跳过 ${outcome.skipped.length}（postgres 专属 schema）`,
+    );
+    return store;
+  } catch (error) {
+    await store.close().catch(() => {});
+    throw error;
+  }
+}
+
+const explicitDsn = (process.env.MODULE_DB_DSN ?? '').trim();
+let activeLanding: 'sqlite' | 'postgres' = 'sqlite';
+let sqliteStore: ReturnType<typeof createSqliteD1> | null = null;
+let postgresStore: ReturnType<typeof createPostgresD1> | null = null;
+
+if (explicitDsn) {
+  postgresStore = await openPostgresStore(explicitDsn);
+  activeLanding = 'postgres';
+  console.log('docs 使用 MODULE_DB_DSN 指定的专属 PG schema');
+} else {
+  sqliteStore = await openSqliteStore();
+}
+
+const db = createSwitchableDb((postgresStore ?? sqliteStore)!.db as unknown as D1Executable);
+
+/** 平台库开通信号：超时按「还没开通」处理，启动不阻塞。 */
+async function waitProvisionedDsn(
+  dial: ReturnType<typeof startDialHome>,
+): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((done) => {
+    timer = setTimeout(() => done(null), PROVISION_TIMEOUT_MS);
+  });
+  try {
+    const provisioned = await Promise.race([dial.provisioned(), timeout]);
+    return provisioned?.dbDsn?.trim() || null;
+  } catch (error) {
+    console.warn(
+      `docs: 平台库开通信号失败（${error instanceof Error ? error.message : String(error)}），按自带 sqlite 单跑`,
+    );
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // ---- 应用装配：健康检查 + 生命周期 + 业务路由，同一个 Hono ----
-const app = createDocsApp({ verifierSource: verifierBox.get, db: createSqliteExecutor(sqlite) });
+const app = createDocsApp({ verifierSource: verifierBox.get, db });
 app.route('/', createHealthApp({ version: manifest?.version }));
-app.route('/', createLifeApp({ verifierSource: verifierBox.get, db: createSqliteExecutor(sqlite), moduleIdSource: moduleIdBox.get }));
+app.route('/', createLifeApp({ verifierSource: verifierBox.get, db, moduleIdSource: moduleIdBox.get }));
 
 // 页面请求（assets/ 下的静态文件 + 单页回退）先于业务路由；/api/*、/life/* 不被认领，落回 Hono
 const assetsDir = join(PACKAGE_ROOT, 'assets');
@@ -176,18 +263,39 @@ function logReady(): void {
     setImmediate(logReady);
     return;
   }
-  console.log(`docs 模块已就绪：http://${addr}/（${moduleIdBox.get() ?? manifest?.id ?? 'docs'} v${manifest?.version ?? '?'}，数据落 self）`);
+  console.log(`docs 模块已就绪：http://${addr}/（${moduleIdBox.get() ?? manifest?.id ?? 'docs'} v${manifest?.version ?? '?'}，数据落 ${activeLanding}）`);
   if (process.env.UNSELF_CORE_URL && process.env.UNSELF_MODULE_KEY) {
     console.log(`已开始反连 ${process.env.UNSELF_CORE_URL}`);
   } else {
     console.log('未配置 UNSELF_CORE_URL / UNSELF_MODULE_KEY：只跑本地 HTTP，不拨号');
   }
 }
+if (!postgresStore) {
+  const provisionedDsn = await waitProvisionedDsn(handle);
+  if (provisionedDsn) {
+    try {
+      const provisionedStore = await openPostgresStore(provisionedDsn);
+      db.use(provisionedStore.db as unknown as D1Executable);
+      postgresStore = provisionedStore;
+      activeLanding = 'postgres';
+      sqliteStore?.close();
+      sqliteStore = null;
+      console.log('docs 已切到 core 下发的专属 PG schema（自带 sqlite 库已关闭）');
+    } catch (error) {
+      console.warn(
+        `docs: 平台库连接失败（${error instanceof Error ? error.message : String(error)}），继续用自带 sqlite`,
+      );
+    }
+  } else {
+    console.log('docs 使用自带 sqlite 库（未拿到平台库 DSN）');
+  }
+}
 logReady();
 
-const shutdown = () => {
+const shutdown = async () => {
   handle.stop();
-  sqlite.close();
+  sqliteStore?.close();
+  if (postgresStore) await postgresStore.close().catch(() => {});
   process.exit(0);
 };
 process.on('SIGINT', shutdown);
