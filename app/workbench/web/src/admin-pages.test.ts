@@ -92,6 +92,7 @@ const adminMember = {
   display_name: '黄一',
   email: 'h1@example.com',
   status: 'active' as const,
+  mail_status: null,
   role: 'user',
   created_at: '2026-09-01 08:00:00',
 }
@@ -146,7 +147,7 @@ describe('MembersPage 停用/启用（#17 + #192 F6）', () => {
     vi.clearAllMocks()
     // 每例新对象：用例内的状态翻转不得泄漏到下一例
     vi.mocked(fetchMembers).mockResolvedValue([{ ...adminMember }])
-    vi.mocked(setMemberStatus).mockResolvedValue({})
+    vi.mocked(setMemberStatus).mockResolvedValue({ id: 'u1', status: 'active', mail_status: null })
     vi.mocked(resetMemberPassword).mockResolvedValue(undefined)
     // #192 F6：原生弹窗已退场；两个 spy 返回「取消」值，旧路径一旦回归用例必红
     vi.spyOn(window, 'confirm').mockReturnValue(false)

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Ban, CircleCheck, KeyRound, Mail } from 'lucide-vue-next'
+import { Ban, CircleCheck, KeyRound, Mail, TriangleAlert } from 'lucide-vue-next'
 
 import { UButton, UErrorCard, USkeleton } from '@unself/ui'
 
@@ -66,8 +66,9 @@ async function runToggle(member: AdminMember, disabling: boolean): Promise<void>
   actionError.value = null
   actionNotice.value = null
   try {
-    await setMemberStatus(member.id, disabling ? 'disabled' : 'active')
+    const result = await setMemberStatus(member.id, disabling ? 'disabled' : 'active')
     member.status = disabling ? 'disabled' : 'active'
+    member.mail_status = result.mail_status
   } catch (err) {
     actionError.value = (err as ApiError).message
   } finally {
@@ -110,11 +111,30 @@ async function onResetConfirm(password: string): Promise<void> {
 
 function disableHint(member: AdminMember): string {
   const name = member.display_name ?? member.email ?? member.id
-  return `确定停用 ${name}？停用后该成员将无法登录，邮箱账户同步停用。`
+  return `确定停用 ${name}？停用后该成员将无法登录；邮箱会同时尝试停用，若邮件请求失败会在成员列表标出「邮件未成功」，需到邮局后台手动处理。`
 }
 
 function statusText(status: AdminMember['status']): string {
   return status === 'active' ? '正常' : '已停用'
+}
+
+/** 邮箱侧状态文案（#385）：未配置开户或无邮箱时 mail_status 为 null，不提示失败。 */
+function mailStatusText(member: AdminMember): string {
+  if (member.mail_status === 'failed') return '邮件未成功'
+  if (member.mail_status === 'ok') return member.status === 'disabled' ? '邮箱已停用' : '邮箱已启用'
+  return member.email ? '邮箱未联动' : '无邮箱'
+}
+
+function mailStatusTitle(member: AdminMember): string {
+  if (member.mail_status === 'failed') return '邮箱联动失败，请到邮局后台手动处理'
+  if (member.mail_status === 'ok') return '最近一次邮箱联动成功'
+  return '未配置邮箱开户或该成员无邮箱，无需联动'
+}
+
+function mailStatusBadgeClass(member: AdminMember): string {
+  if (member.mail_status === 'failed') return 'badge-warn'
+  if (member.mail_status === 'ok') return 'badge-ok'
+  return 'badge-muted'
 }
 </script>
 
@@ -145,6 +165,15 @@ function statusText(status: AdminMember['status']): string {
         </div>
         <span class="badge" :class="member.status === 'active' ? 'badge-ok' : 'badge-muted'">
           {{ statusText(member.status) }}
+        </span>
+        <span
+          class="badge mail-badge"
+          :class="mailStatusBadgeClass(member)"
+          :title="mailStatusTitle(member)"
+          data-test="mail-status"
+        >
+          <TriangleAlert v-if="member.mail_status === 'failed'" :size="12" aria-hidden="true" />
+          {{ mailStatusText(member) }}
         </span>
         <span class="badge" :class="member.role === 'admin' ? 'badge-admin' : 'badge-muted'">
           {{ member.role === 'admin' ? '管理员' : '成员' }}
@@ -200,6 +229,9 @@ function statusText(status: AdminMember['status']): string {
 <style scoped>
 @import './page.css';
 
+.mail-badge {
+  gap: var(--unself-space-1);
+}
 .member-list {
   display: flex;
   flex-direction: column;

@@ -10,9 +10,11 @@ import {
 import { buildStoredCredential } from '../services/passwords';
 import {
   configuredMailProvisioner,
+  getMemberStatusTarget,
   listMembers,
   setMemberStatus,
   type CreateMailProvisioner,
+  type MemberMailStatus,
   type MemberStatus,
 } from '../services/members';
 import { readSession } from '../session';
@@ -132,43 +134,70 @@ async function updateMemberStatus(
   status: MemberStatus,
   createMailProvisioner: CreateMailProvisioner | undefined,
 ): Promise<Response> {
-  const member = await setMemberStatus(c.env.CORE_DB, memberId, status);
+  const db = c.env.CORE_DB;
+  const target = await getMemberStatusTarget(db, memberId);
+  if (!target) {
+    return c.json({ error: 'member not found' }, 404);
+  }
+  const provisioner =
+    target.email !== null ? await configuredMailProvisioner(db, createMailProvisioner) : null;
+
+  // 需要联动邮箱（有 email 且实例配了开户）：本地状态更新与邮箱请求同时发出、互不等待（#385）。
+  if (target.email !== null && provisioner !== null) {
+    const [localResult, mailResult] = await Promise.allSettled([
+      setMemberStatus(db, memberId, status),
+      status === 'disabled'
+        ? provisioner.disableAccount({ email: target.email })
+        : provisioner.enableAccount({ email: target.email }),
+    ]);
+    if (localResult.status === 'rejected') {
+      throw localResult.reason;
+    }
+    const member = localResult.value;
+    if (!member) {
+      return c.json({ error: 'member not found' }, 404);
+    }
+    const actorId = (await readSession(c))!.uid;
+    await audit(
+      db,
+      actorId,
+      status === 'disabled' ? 'member_disabled' : 'member_enabled',
+      member.id,
+    );
+
+    let mailStatus: MemberMailStatus;
+    if (mailResult.status === 'fulfilled') {
+      mailStatus = 'ok';
+    } else {
+      mailStatus = 'failed';
+      // 邮件失败不让成员动作回 5xx：本地状态已生效，按错误轴归类写结构化失败审计
+      // （member_disable_failed / member_enable_failed），由成员列表标「邮件未成功」提醒管理员
+      // 自己去邮局后台处理；不做后台重试或定期对账（#385 口径）。
+      const failure = classifyProvisionerFailure(mailResult.reason, target.email);
+      await audit(
+        db,
+        actorId,
+        status === 'disabled' ? 'member_disable_failed' : 'member_enable_failed',
+        memberSyncFailureTarget(target.email, failure, mailResult.reason),
+      );
+    }
+    await setMemberStatus(db, memberId, status, mailStatus);
+    return c.json({ id: member.id, status: member.status, mail_status: mailStatus });
+  }
+
+  // 无 email 或未配置开户：无需联动，状态列写 null，不构建/调用 provisioner。
+  const member = await setMemberStatus(db, memberId, status, null);
   if (!member) {
     return c.json({ error: 'member not found' }, 404);
   }
   const actorId = (await readSession(c))!.uid;
   await audit(
-    c.env.CORE_DB,
+    db,
     actorId,
     status === 'disabled' ? 'member_disabled' : 'member_enabled',
     member.id,
   );
-  if (member.email) {
-    const provisioner = await configuredMailProvisioner(c.env.CORE_DB, createMailProvisioner);
-    if (provisioner) {
-      // 邮件轴联动失败不再裸 500（#115）：按错误轴映射——ACCOUNT_NOT_FOUND→409（Stalwart 后台核对）、
-      // 认证失败（HTTP 401/403）→502+API Key 指引、其它→502 透传原因。成员状态翻转已落库，不回滚：
-      // 修好 Stalwart 后反向 enable/disable 或后台手工对齐即可；同时落一行失败审计（#188 S5），
-      // 否则「库说 disabled、邮箱还在用」的偏差在后台无痕可查。
-      try {
-        if (status === 'disabled') {
-          await provisioner.disableAccount({ email: member.email });
-        } else {
-          await provisioner.enableAccount({ email: member.email });
-        }
-      } catch (error) {
-        const failure = classifyProvisionerFailure(error, member.email);
-        await audit(
-          c.env.CORE_DB,
-          actorId,
-          status === 'disabled' ? 'member_disable_failed' : 'member_enable_failed',
-          memberSyncFailureTarget(member.email, failure, error),
-        );
-        return c.json({ error: 'member sync failed', detail: failure.detail }, failure.status);
-      }
-    }
-  }
-  return c.json({ id: member.id, status: member.status });
+  return c.json({ id: member.id, status: member.status, mail_status: null });
 }
 
 /**

@@ -419,6 +419,7 @@ describe('OIDC 登录路由', () => {
       'created_at',
       'profile_revision',
       'avatar_key',
+      'mail_status',
     ]);
     const e = { ...oidcEnv(baseEnv), JWT_PRIVATE_KEY: pair.privateKeyPem };
 

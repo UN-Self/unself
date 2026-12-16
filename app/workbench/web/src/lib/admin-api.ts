@@ -29,11 +29,14 @@ export { makeApiError }
 
 export type MemberStatus = 'active' | 'disabled'
 
+export type MemberMailStatus = 'ok' | 'failed'
+
 export interface AdminMember {
   id: string
   display_name: string | null
   email: string | null
   status: MemberStatus
+  mail_status: MemberMailStatus | null
   role: string
   created_at: string
 }
@@ -42,12 +45,22 @@ export function fetchMembers(): Promise<AdminMember[]> {
   return request<AdminMember[]>('/api/admin/members', undefined, { messagePolicy: statusOnlyMessage })
 }
 
-/** 停用/启用成员（服务端联动邮箱账户 + 审计）。 */
-export function setMemberStatus(id: string, status: Exclude<MemberStatus, 'active'> | 'active'): Promise<unknown> {
+/** 停用/启用成员（服务端并行联动邮箱账户 + 审计；邮件失败不回滚成员状态）。 */
+export interface MemberStatusResult {
+  id: string
+  status: MemberStatus
+  mail_status: MemberMailStatus | null
+}
 
-  return request(`/api/admin/members/${encodeURIComponent(id)}/${status === 'active' ? 'enable' : 'disable'}`, {
-    method: 'POST',
-  }, { messagePolicy: statusOnlyMessage })
+export function setMemberStatus(
+  id: string,
+  status: Exclude<MemberStatus, 'active'> | 'active',
+): Promise<MemberStatusResult> {
+  return request<MemberStatusResult>(
+    `/api/admin/members/${encodeURIComponent(id)}/${status === 'active' ? 'enable' : 'disable'}`,
+    { method: 'POST' },
+    { messagePolicy: statusOnlyMessage },
+  )
 }
 
 // ---------------------------------------------------------------------------

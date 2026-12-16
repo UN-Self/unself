@@ -1186,6 +1186,7 @@ describe('邀请域 HTTP（#18）', () => {
       '0017_registry_mode_two_values.sql', // #369：registry mode 三值→两值（cloudflare/docker → direct）
       '0018_drop_storage_level.sql', // PR #421：删 storage_level 列（落点由部署环境提供，docs/modules.md §4.2）
       '0019_registry_db_dsn.sql', // #422：registry db_dsn（自托管专属库连接串落点，握手重下发）
+      '0020_users_mail_status.sql', // #385：users mail_status（成员停用/启用邮箱联动结果）
     ]);
 
     const sqlite = new DatabaseSync(':memory:');

@@ -4,12 +4,16 @@
  * 本文件只 re-export 邮件装配判定，保住 settings 路由等既有 import 路径不断。
  */
 
+/** 邮箱联动结果（#385）：null=无邮箱或未配置开户，无需联动；ok=最近一次成功；failed=最近一次失败。 */
+export type MemberMailStatus = 'ok' | 'failed';
+
 /** 管理端成员列表的数据库行。 */
 export interface Member {
   id: string;
   display_name: string | null;
   email: string | null;
   status: MemberStatus;
+  mail_status: MemberMailStatus | null;
   role: string;
   created_at: string;
 }
@@ -29,7 +33,7 @@ export type { CreateMailProvisioner } from './mail-config';
 /** 列出实例全部成员；M1 团队规模不分页。 */
 export async function listMembers(db: D1Database): Promise<Member[]> {
   const result = await db
-    .prepare('SELECT id, display_name, email, status, role, created_at FROM users')
+    .prepare('SELECT id, display_name, email, status, mail_status, role, created_at FROM users')
     .all<Member>();
   return result.results;
 }
@@ -75,16 +79,40 @@ export async function getMemberAccess(db: D1Database, userId: string): Promise<M
     .first<MemberAccess>();
 }
 
-/** 更新成员状态并取回邮箱，以便完整实例联动可选 provisioner。 */
+/** 读取待翻转成员的 id 与邮箱（#385：本地状态与邮箱联动并行前先拿目标邮箱）。 */
+export async function getMemberStatusTarget(
+  db: D1Database,
+  userId: string,
+): Promise<{ id: string; email: string | null } | null> {
+  return db
+    .prepare('SELECT id, email FROM users WHERE id = ?')
+    .bind(userId)
+    .first<{ id: string; email: string | null }>();
+}
+
+/**
+ * 更新成员状态并取回邮箱与邮箱联动结果（#385）。
+ * mailStatus 省略 = 只翻本地状态（联动进行中的第一步）；null = 无需联动并清掉旧结果；
+ * 'ok' / 'failed' = 写入最近一次联动结果。
+ */
 export async function setMemberStatus(
   db: D1Database,
   userId: string,
   status: MemberStatus,
-): Promise<Pick<Member, 'id' | 'email' | 'status'> | null> {
+  mailStatus?: MemberMailStatus | null,
+): Promise<Pick<Member, 'id' | 'email' | 'status' | 'mail_status'> | null> {
+  if (mailStatus === undefined) {
+    return db
+      .prepare('UPDATE users SET status = ? WHERE id = ? RETURNING id, email, status, mail_status')
+      .bind(status, userId)
+      .first<Pick<Member, 'id' | 'email' | 'status' | 'mail_status'>>();
+  }
   return db
-    .prepare('UPDATE users SET status = ? WHERE id = ? RETURNING id, email, status')
-    .bind(status, userId)
-    .first<Pick<Member, 'id' | 'email' | 'status'>>();
+    .prepare(
+      'UPDATE users SET status = ?, mail_status = ? WHERE id = ? RETURNING id, email, status, mail_status',
+    )
+    .bind(status, mailStatus, userId)
+    .first<Pick<Member, 'id' | 'email' | 'status' | 'mail_status'>>();
 }
 
 /**
