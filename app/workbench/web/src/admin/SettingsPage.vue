@@ -601,8 +601,8 @@ async function refreshMe(): Promise<void> {
           name="oidc-client-secret"
           type="password"
           :placeholder="oidcSecretConfigured ? SECRET_MASK : '未配置'"
+          :hint="oidcSecretConfigured ? '已配置，留空表示不修改' : '尚未配置'"
         />
-        <p class="secret-hint">{{ oidcSecretConfigured ? '已配置，留空表示不修改' : '尚未配置' }}</p>
         <UInput v-model="scope" label="Scope" name="oidc-scope" placeholder="openid profile email" />
       </SettingsConfigDialog>
 
@@ -625,8 +625,8 @@ async function refreshMe(): Promise<void> {
           name="stalwart-apikey"
           type="password"
           :placeholder="stalwartApiKeyConfigured ? SECRET_MASK : '未配置'"
+          :hint="stalwartApiKeyConfigured ? '已配置，留空表示不修改' : '尚未配置'"
         />
-        <p class="secret-hint">{{ stalwartApiKeyConfigured ? '已配置，留空表示不修改' : '尚未配置' }}</p>
         <UInput v-model="stalwartDomain" label="邮箱域名" name="stalwart-domain" placeholder="example.com" />
         <UInput
           v-model="stalwartPortalUrl"
@@ -634,10 +634,8 @@ async function refreshMe(): Promise<void> {
           name="stalwart-portal"
           type="url"
           placeholder="留空 = 按邮箱域名自动推导"
+          hint="成员「应用密码说明页」的跳转目标；留空则按邮箱域名推导（https://mail.&lt;域名&gt;）。"
         />
-        <p class="secret-hint">
-          成员「应用密码说明页」的跳转目标；留空则按邮箱域名推导（https://mail.&lt;域名&gt;）。
-        </p>
       </SettingsConfigDialog>
 
       <SettingsConfigDialog
@@ -668,8 +666,8 @@ async function refreshMe(): Promise<void> {
           name="smtp-password"
           type="password"
           :placeholder="smtpPasswordConfigured ? SECRET_MASK : '未配置'"
+          :hint="smtpPasswordConfigured ? '已配置，留空表示不修改' : '尚未配置'"
         />
-        <p class="secret-hint">{{ smtpPasswordConfigured ? '已配置，留空表示不修改' : '尚未配置' }}</p>
         <UInput v-model="smtpFrom" label="发件地址" name="smtp-from" placeholder="no-reply@example.com" />
       </SettingsConfigDialog>
     </template>
@@ -722,20 +720,9 @@ async function refreshMe(): Promise<void> {
 .settings-row-alert {
   margin-top: var(--unself-space-3);
 }
-.secret-hint {
-  grid-column: 2;
-  margin: calc(-1 * var(--unself-space-2)) 0 var(--unself-space-2);
-  padding: 0 var(--unself-space-1);
-  font-size: var(--unself-font-size-xs);
-  color: var(--unself-color-text-tertiary);
-}
-
 @media (max-width: 768px) {
   .settings-row {
     flex-wrap: wrap;
-  }
-  .secret-hint {
-    grid-column: 1;
   }
 }
 </style>

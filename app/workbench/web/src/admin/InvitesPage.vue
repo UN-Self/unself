@@ -3,7 +3,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { Ban, CircleCheck, Check, Copy, MailPlus } from 'lucide-vue-next'
 
-import { UButton, UCard, UErrorCard, USkeleton } from '@unself/ui'
+import { UButton, UCard, UErrorCard, UField, UInput, UMotionSelect, USkeleton, type SelectOption } from '@unself/ui'
 
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import {
@@ -26,6 +26,10 @@ import { useAsyncLoad } from '../lib/use-async-load'
 
 /** 有效期选项（天）；默认 7 天（与后端 DEFAULT_INVITE_EXPIRES_DAYS 同值）。 */
 const EXPIRES_OPTIONS = [1, 3, 7, 14, 30] as const
+const expiresOptions: SelectOption[] = EXPIRES_OPTIONS.map((days) => ({
+  value: String(days),
+  label: `${days} 天`,
+}))
 
 /**
  * #307 复制反馈回弹窗口（beUI StatefulButton 口径 2s）。
@@ -45,7 +49,7 @@ const rowNotice = ref<Record<string, string>>({})
 
 // 生成弹层（#192 F5：Esc 关闭 + 焦点入内/回触发元素）
 const showGenerate = ref(false)
-const expiresDays = ref<number>(7)
+const expiresDays = ref('7')
 const generating = ref(false)
 const generateError = ref<string | null>(null)
 const inviteUrl = ref<string | null>(null)
@@ -120,7 +124,7 @@ async function onRejectConfirm(): Promise<void> {
 
 function openGenerate(): void {
   showGenerate.value = true
-  expiresDays.value = 7
+  expiresDays.value = '7'
   generating.value = false
   generateError.value = null
   inviteUrl.value = null
@@ -137,7 +141,7 @@ async function onGenerate(): Promise<void> {
   generating.value = true
   generateError.value = null
   try {
-    const result = await createInvite(expiresDays.value)
+    const result = await createInvite(Number(expiresDays.value))
     inviteUrl.value = result.inviteUrl
   } catch (err) {
     generateError.value = humanError(err)
@@ -292,10 +296,14 @@ function applicantLine(invite: AdminInvite): string {
           <h2 id="invite-generate-title" class="invite-modal-title">生成邀请</h2>
 
           <template v-if="!inviteUrl">
-            <label class="invite-modal-label" for="invite-days">有效期</label>
-            <select id="invite-days" v-model.number="expiresDays" class="invite-select">
-              <option v-for="days in EXPIRES_OPTIONS" :key="days" :value="days">{{ days }} 天</option>
-            </select>
+            <UField label="有效期">
+              <UMotionSelect
+                v-model="expiresDays"
+                :options="expiresOptions"
+                label="有效期"
+                data-test="invite-days"
+              />
+            </UField>
 
             <p v-if="generateError" class="form-alert invite-message" role="alert">{{ generateError }}</p>
 
@@ -308,13 +316,12 @@ function applicantLine(invite: AdminInvite): string {
           <template v-else>
             <p class="invite-modal-hint">链接只显示一次，请立即复制并发给对方</p>
             <div class="invite-link-row">
-              <input
+              <UInput
                 data-test="invite-url"
-                class="invite-link"
-                :value="inviteUrl"
+                :model-value="inviteUrl ?? ''"
+                label="邀请链接"
                 readonly
-                aria-label="邀请链接"
-              >
+              />
               <UButton
                 variant="outline"
                 class="invite-copy-btn"
@@ -457,29 +464,6 @@ function applicantLine(invite: AdminInvite): string {
   font-weight: 600;
   color: var(--unself-color-text);
 }
-.invite-modal-label {
-  display: block;
-  margin-bottom: var(--unself-space-1);
-  padding: 0 var(--unself-space-1);
-  font-size: var(--unself-font-size-sm);
-  font-weight: 500;
-  color: var(--unself-color-text);
-}
-.invite-select {
-  width: 100%;
-  height: 40px;
-  padding: 0 var(--unself-space-3);
-  border: 1px solid var(--unself-color-border);
-  border-radius: var(--unself-radius-md);
-  background: var(--unself-color-bg);
-  color: var(--unself-color-text);
-  font-size: var(--unself-font-size-base);
-}
-.invite-select:focus {
-  outline: none;
-  border-color: var(--unself-color-primary);
-  box-shadow: 0 0 0 3px var(--unself-color-primary-soft);
-}
 .invite-modal-hint {
   margin: 0 0 var(--unself-space-3);
   font-size: var(--unself-font-size-sm);
@@ -487,19 +471,12 @@ function applicantLine(invite: AdminInvite): string {
 }
 .invite-link-row {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: var(--unself-space-2);
 }
-.invite-link {
+.invite-link-row > :first-child {
   flex: 1;
   min-width: 0;
-  height: 40px;
-  padding: 0 var(--unself-space-3);
-  border: 1px solid var(--unself-color-border);
-  border-radius: var(--unself-radius-md);
-  background: var(--unself-color-surface);
-  color: var(--unself-color-text);
-  font-size: var(--unself-font-size-sm);
 }
 .invite-modal-actions {
   display: flex;
