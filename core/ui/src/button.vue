@@ -109,7 +109,7 @@ const sizeClass = computed(() => {
 .u-btn-outline {
   background: var(--unself-color-bg);
   color: var(--unself-color-text);
-  border-color: var(--unself-color-border);
+  border-color: var(--unself-color-border-strong);
 }
 .u-btn-outline:hover:not(:disabled) {
   background: var(--unself-color-surface);
