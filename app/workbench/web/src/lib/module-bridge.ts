@@ -14,6 +14,8 @@ import { SdkMessageSchema, type ThemeTokens } from '@unself/contracts'
 
 export interface BridgeHandle {
   detach: () => void
+  /** 主题变化时更新令牌并立即向该帧重发通道 B 消息（#446 常驻帧）。 */
+  updateTokens: (tokens: ThemeTokens) => void
 }
 
 /** 挂载桥：监听该 iframe 的 ready 并供 token。返回句柄用于卸载。 */
@@ -30,6 +32,14 @@ export function attachModuleBridge(options: {
   onToken?: () => void
 }): BridgeHandle {
   let detached = false
+  let currentTokens = options.tokens
+
+  function postTokens(): void {
+    options.iframe.contentWindow?.postMessage(
+      { type: 'tokens', tokens: currentTokens },
+      options.frameOrigin,
+    )
+  }
 
   const onMessage = async (event: MessageEvent) => {
     if (detached || event.origin !== options.frameOrigin) return
@@ -39,10 +49,7 @@ export function attachModuleBridge(options: {
 
     try {
       // 通道 B（§6.5.5）：主题先于 token 投递——token 接口失败也不阻断主题生效
-      options.iframe.contentWindow?.postMessage(
-        { type: 'tokens', tokens: options.tokens },
-        options.frameOrigin,
-      )
+      postTokens()
       const issued = await fetchModuleToken(options.moduleId)
       if (detached) return
       options.iframe.contentWindow?.postMessage(
@@ -57,6 +64,11 @@ export function attachModuleBridge(options: {
 
   window.addEventListener('message', onMessage)
   return {
+    updateTokens: (tokens: ThemeTokens) => {
+      if (detached) return
+      currentTokens = tokens
+      postTokens()
+    },
     detach: () => {
       detached = true
       window.removeEventListener('message', onMessage)
