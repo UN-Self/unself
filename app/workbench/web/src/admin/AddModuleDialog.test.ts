@@ -40,6 +40,7 @@ vi.mock('../lib/admin-api', () => ({
 const mod = (over: Partial<AdminModule> = {}): AdminModule => ({
   id: 'hello',
   enabled: true,
+  lifecycle: 'active',
   version: '0.1.0',
   mode: 'direct',
   entry: null,
@@ -452,6 +453,39 @@ describe('AddModuleDialog（#349 双模式）', () => {
     expect(wrapper.find('[data-test="cf-token-tip"]').text()).toContain('Workers Scripts')
     await wrapper.find('[data-test="cf-token-help"]').trigger('mouseleave')
     expect(tipVisible()).toBe(false)
+  })
+})
+
+describe('继续 pending 模块（#420）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    clipboardWriteText.mockReset()
+    clipboardWriteText.mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: clipboardWriteText }, configurable: true })
+    vi.mocked(generateConnectKey).mockResolvedValue({ key: 'new-key', keyHash: 'b'.repeat(64) })
+    vi.mocked(registerConnectModule).mockResolvedValue({ id: 'bridge', mode: 'connect', enabled: false })
+    vi.mocked(fetchAdminModules).mockResolvedValue([
+      mod({ id: 'bridge', enabled: false, lifecycle: 'pending', mode: 'connect', entry: 'https://t/m/bridge/' }),
+    ])
+  })
+
+  it('resumeId 打开即反连 tab + id 预填且未生成；生成接入码允许覆盖 pending 行哈希', async () => {
+    const wrapper = mount(AddModuleDialog, { props: { modelValue: false, resumeId: 'bridge' } })
+    await wrapper.setProps({ modelValue: true })
+
+    expect(wrapper.find('[data-test="add-module-connect"]').exists()).toBe(true)
+    expect((wrapper.find('[data-test="connect-id"]').element as HTMLInputElement).value).toBe('bridge')
+    expect(wrapper.find('[data-test="connect-generate"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="connect-env"]').exists()).toBe(false)
+
+    await wrapper.find('[data-test="connect-generate"]').trigger('click')
+    await flushPromises()
+    expect(generateConnectKey).toHaveBeenCalled()
+    expect(registerConnectModule).toHaveBeenCalledWith({ moduleId: 'bridge', keyHash: 'b'.repeat(64) })
+    expect(wrapper.find('[data-test="connect-env"]').exists()).toBe(true)
+    // 安全口径不变：关窗即丢弃明文，DOM 不再有 env
+    await wrapper.setProps({ modelValue: false })
+    expect(wrapper.find('[data-test="connect-env"]').exists()).toBe(false)
   })
 })
 

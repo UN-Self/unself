@@ -39,6 +39,7 @@ vi.mock('../lib/modules-install-api', () => ({
 const mod = (over: Partial<AdminModule> = {}): AdminModule => ({
   id: 'hello',
   enabled: true,
+  lifecycle: 'active',
   version: '0.1.0',
   mode: 'direct',
   entry: null,
@@ -489,6 +490,40 @@ describe('ModulesPage 行内移除（U10，#349）', () => {
     expect(removeModule).toHaveBeenCalledWith('bridge')
     expect(wrapper.find('[role="alert"]').text()).toContain('请求失败（500）')
     expect(wrapper.findAll('[data-test="module-row"]')).toHaveLength(2)
+    wrapper.unmount()
+  })
+})
+
+describe('ModulesPage pending 行（#420）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(fetchAdminModules).mockResolvedValue([
+      mod({ id: 'bridge', enabled: false, lifecycle: 'pending', mode: 'connect', entry: 'https://team.example.com/m/bridge/' }),
+    ])
+    vi.mocked(fetchConnectStatus).mockResolvedValue({ moduleId: 'bridge', online: true })
+  })
+
+  it('pending 行显示「接入未完成」+「继续」，不渲染启用/停用；点继续打开反连弹窗并预填 id', async () => {
+    const wrapper = mount(ModulesPage)
+    await flushPromises()
+
+    const row = wrapper.find('[data-test="module-row"]')
+    expect(row.text()).toContain('接入未完成')
+    expect(row.text()).not.toContain('已停用')
+    expect(row.find('[data-test="module-resume"]').exists()).toBe(true)
+    expect(row.find('[data-test="module-toggle"]').exists()).toBe(false)
+    const labels = row.findAll('button').map((b) => b.text())
+    expect(labels).not.toContain('启用')
+    expect(labels).not.toContain('停用')
+    expect(row.find('[data-test="test-connection"]').exists()).toBe(true)
+    expect(row.find('[data-test="module-remove"]').exists()).toBe(true)
+
+    await row.find('[data-test="module-resume"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="add-module-dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="add-module-connect"]').exists()).toBe(true)
+    expect((wrapper.find('[data-test="connect-id"]').element as HTMLInputElement).value).toBe('bridge')
+    expect(wrapper.find('[data-test="connect-generate"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

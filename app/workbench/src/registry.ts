@@ -7,7 +7,10 @@ import {
   checkProvisioning,
   DEPLOY_MODES,
   type DeployMode,
+  type ModuleLifecycle,
 } from '@unself/control-plane/types';
+
+export type { ModuleLifecycle } from '@unself/control-plane/types';
 import { ModuleManifestSchema, type ModuleManifest } from '@unself/contracts';
 
 /**
@@ -107,10 +110,6 @@ export function connectPendingManifest(moduleId: string): z.infer<typeof ModuleM
     route: `/m/${moduleId}`,
   });
 }
-
-/** 模块生命周期（0016）：pending=记账待激活（仍可拨号测试）、active=已启用、disabled=已停用。 */
-export const MODULE_LIFECYCLES = ['pending', 'active', 'disabled'] as const;
-export type ModuleLifecycle = (typeof MODULE_LIFECYCLES)[number];
 
 /** 注册表行（API 响应形状；enabled 以 boolean 暴露，映射 D1 INTEGER 0/1）。 */
 export interface RegistryEntry {
