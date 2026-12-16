@@ -3,8 +3,9 @@
 // #220 增补（unself 集成层）：逐条已读回执上报（flows.md 链路 2）；GET 分页每条消息富化 readReceipts。
 import { listMessages } from '../data/messages.js';
 import { getPinnedMessage } from '../data/pins.js';
-import { advanceRoomReadCursor, listCursorReadReceipts } from '../data/unread.js';
+import { advanceRoomReadCursor } from '../data/unread.js';
 import { activeUserSql } from '../user-status.js';
+import { recordReadReceipts, listReadReceipts } from '../data/read-receipts.js';
 import { submitRoomReadCursor } from '../do-bridge.js';
 import { authorizeRoom, isRoomKind } from '../room-access.js';
 import { errorResponse, sanitizeLimit } from '../utils.js';
@@ -14,8 +15,9 @@ const MAX_RECEIPT_BATCH = 200;
 
 /**
  * GET /api/messages 出参富化：每条 message 增 readReceipts {count, readBy[]}。
- * 口径（#220 定案）：count=该消息已读人数（read_receipts 真实行）；分母=可达收件人
- * （成员∧未删∧active，发件人恒已读不计入分母），每页一条成员基数查询+一条回执 IN 查询，不 N+1。
+ * 口径（#220 定案，#376 改为逐条回执）：count=该消息已读人数（read_receipts 真实行），
+ * readAt 取首次落库时间；分母=可达收件人（成员∧未删∧active，发件人恒已读不计入分母），
+ * 每页一条成员基数查询+一条回执 IN 查询，不 N+1。
  */
 async function attachReadReceipts(env, roomId, messages, currentUserId) {
   if (messages.length === 0) {
@@ -23,7 +25,7 @@ async function attachReadReceipts(env, roomId, messages, currentUserId) {
   }
   const visibleMessages = messages.filter((message) => !message.deleted);
   const [receiptsByMessage, memberCountResult] = await Promise.all([
-    listCursorReadReceipts(env.DB, roomId, visibleMessages),
+    listReadReceipts(env.DB, visibleMessages.map((message) => message.id)),
     env.DB.prepare(`SELECT COUNT(*) AS recipient_count FROM channel_members cm JOIN users u ON u.id = cm.user_id WHERE cm.channel_id = ? AND u.deleted_at IS NULL AND ${activeUserSql('u')}`).bind(Number(roomId)).all()
   ]);
   const memberCount = Number(memberCountResult.results[0]?.recipient_count || 0);
@@ -126,21 +128,31 @@ export function registerMessageRoutes(app) {
 
     let lastReadMessageId = 0;
     let changed = false;
+    let receipts = [];
     if (ids.length > 0) {
       const cursor = Math.max(...ids);
+      // #376：一个 DO 请求内同时推进频道游标（未读数）与逐条落 read_receipts（已读名单）。
       const response = await submitRoomReadCursor(c.env, {
         room: access.room,
         principal: session,
-        messageId: cursor
+        messageId: cursor,
+        messageIds: ids
       });
       if (response.ok) {
         const body = await response.json().catch(() => null);
         lastReadMessageId = Number(body?.lastReadMessageId || cursor);
         changed = body?.changed === true;
+        receipts = Array.isArray(body?.receipts) ? body.receipts : [];
       } else {
         const result = await advanceRoomReadCursor(c.env.DB, { channelId: roomId, userId: session.userId, messageId: cursor });
         lastReadMessageId = result.lastReadMessageId;
         changed = result.changed;
+        // DO 不可用回落：逐条回执仍要落库（幂等，重放零新增）。
+        receipts = await recordReadReceipts(c.env.DB, {
+          channelId: roomId,
+          userId: session.userId,
+          messageIds: ids
+        });
       }
     }
 
@@ -149,7 +161,7 @@ export function registerMessageRoutes(app) {
       lastReadMessageId,
       cursor: lastReadMessageId,
       changed,
-      receipts: []
+      receipts
     });
   });
 }

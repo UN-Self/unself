@@ -163,15 +163,18 @@ describe('chat 已读回执（#220：上报/幂等/口径/推送/兜底）', () 
     for (const id of ids) db.run('INSERT INTO messages (id, channel_id, sender_id, content) VALUES (?, 1, ?, ?)', id, aliceId, 'batch');
     const first = await reportRead(token, { kind: 'public', roomId: 1, messageIds: ids });
     expect(first.status).toBe(200);
-    expect(first.json.receipts).toEqual([]);
+    expect(first.json.receipts).toHaveLength(200);
+    expect(first.json.receipts?.some((receipt) => receipt.messageId === ids[0])).toBe(true);
     expect(first.json.cursor).toBe(ids.at(-1));
-    expect(db.first<{ count: number }>('SELECT COUNT(*) AS count FROM read_receipts WHERE user_id = ?', bobId)?.count).toBe(0);
+    expect(db.first<{ count: number }>('SELECT COUNT(*) AS count FROM read_receipts WHERE user_id = ?', bobId)?.count).toBe(200);
     expect(db.first<{ last_read_message_id: number }>('SELECT last_read_message_id FROM message_reads WHERE channel_id = 1 AND user_id = ?', bobId)?.last_read_message_id).toBe(ids.at(-1));
     db.run("UPDATE message_reads SET updated_at = '2020-01-01 00:00:00' WHERE user_id = ?", bobId);
+    db.run("UPDATE read_receipts SET read_at = '2020-01-01 00:00:00' WHERE user_id = ?", bobId);
     const replay = await reportRead(token, { kind: 'public', roomId: 1, messageIds: ids });
     expect(replay.status).toBe(200);
     expect(replay.json.receipts).toEqual([]);
     expect(db.first<{ updated_at: string }>('SELECT updated_at FROM message_reads WHERE user_id = ?', bobId)?.updated_at).toBe('2020-01-01 00:00:00');
+    expect(db.first<{ read_at: string }>('SELECT read_at FROM read_receipts WHERE message_id = ? AND user_id = ?', ids[0], bobId)?.read_at).toBe('2020-01-01 00:00:00');
   });
 
   it('上报正例：成员批量上报回 receipts 含 readAt，行真落库（db.query 直查）', async () => {
@@ -190,12 +193,34 @@ describe('chat 已读回执（#220：上报/幂等/口径/推送/兜底）', () 
 
     expect(status).toBe(200);
     expect(json.ok).toBe(true);
-    expect(json.receipts).toEqual([]);
+    expect(json.receipts).toEqual([expect.objectContaining({ messageId, readAt: expect.any(String) })]);
     expect(json.cursor).toBe(messageId);
     expect(json.changed).toBe(true);
     expect(db.first<{ last_read_message_id: number }>('SELECT last_read_message_id FROM message_reads WHERE channel_id = 1 AND user_id = ?', bobId)?.last_read_message_id).toBe(messageId);
-    expect(db.first('SELECT 1 FROM read_receipts WHERE message_id = ? AND user_id = ?', messageId, bobId)).toBeNull();
+    expect(db.first('SELECT 1 FROM read_receipts WHERE message_id = ? AND user_id = ?', messageId, bobId)).not.toBeNull();
     void aliceId;
+  });
+
+  it('游标以下的未上报消息不算已读：只报 [m1,m3] 时 m2 不在已读名单', async () => {
+    const mint = await mintSetup();
+    makeToken = mint;
+    await joinGeneral('u_alice376', '爱丽丝');
+    const bobId = await joinGeneral('u_bob376', '阿鲍');
+    const m1 = await sendMessage('u_alice376', '爱丽丝', 'public', 1);
+    const m2 = await sendMessage('u_alice376', '爱丽丝', 'public', 1);
+    const m3 = await sendMessage('u_alice376', '爱丽丝', 'public', 1);
+    const bobToken = await makeToken({ sub: 'u_bob376', name: '阿鲍' });
+
+    const reported = await reportRead(bobToken, { kind: 'public', roomId: 1, messageIds: [m1, m3] });
+    expect(reported.status).toBe(200);
+    expect(reported.json.cursor).toBe(m3);
+    expect(db.first<{ last_read_message_id: number }>('SELECT last_read_message_id FROM message_reads WHERE channel_id = 1 AND user_id = ?', bobId)?.last_read_message_id).toBe(m3);
+
+    const aliceToken = await makeToken({ sub: 'u_alice376', name: '爱丽丝' });
+    const { messages } = await listMessages(aliceToken, 'public', 1);
+    expect(messages.find((m) => m.id === m1)?.readReceipts?.count).toBe(1);
+    expect(messages.find((m) => m.id === m2)?.readReceipts?.count).toBe(0);
+    expect(messages.find((m) => m.id === m3)?.readReceipts?.count).toBe(1);
   });
 
   it('幂等：同批重放 → 零新增行、DO 零广播事件（第二个 socket 收不到第二帧）', async () => {
@@ -221,7 +246,7 @@ describe('chat 已读回执（#220：上报/幂等/口径/推送/兜底）', () 
 
     const first = await reportRead(bobToken, { kind: 'public', roomId: 1, messageIds: [messageId] });
     expect(first.status).toBe(200);
-    expect(first.json.receipts).toEqual([]);
+    expect(first.json.receipts).toHaveLength(1);
     expect(socket.sent).toHaveLength(1); // 新增>0 → 一帧聚合广播
 
     // 同批重放：零新增行、零事件（验收锚点）
@@ -236,7 +261,7 @@ describe('chat 已读回执（#220：上报/幂等/口径/推送/兜底）', () 
       messageId,
       bobId,
     );
-    expect(rows[0]!.n).toBe(0);
+    expect(rows[0]!.n).toBe(1);
   });
 
   it('负例：未入房成员上报 private 频道 → 403；批 >200 → 413', async () => {
@@ -534,7 +559,7 @@ describe('chat 已读回执服务端兜底（#229：发件人自读恒不计）'
       messageIds: [myMsg, bobMsg],
     });
     expect(status).toBe(200);
-    expect(json.receipts).toEqual([]);
+    expect(json.receipts).toEqual([expect.objectContaining({ messageId: bobMsg })]);
     expect(json.cursor).toBe(bobMsg);
 
     const mine = db.first<{ user_id: number }>(
@@ -543,6 +568,6 @@ describe('chat 已读回执服务端兜底（#229：发件人自读恒不计）'
       aliceId,
     );
     expect(mine).toBeNull();
-    expect(db.first('SELECT user_id FROM read_receipts WHERE message_id = ? AND user_id = ?', bobMsg, aliceId)).toBeNull();
+    expect(db.first('SELECT user_id FROM read_receipts WHERE message_id = ? AND user_id = ?', bobMsg, aliceId)).not.toBeNull();
   });
 });

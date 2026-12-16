@@ -78,11 +78,11 @@ flowchart TB
   A --> B --> C --> D --> E --> F
 ```
 
-频道级未读走 `message_reads`；逐条回执是另一张表 `read_receipts(message_id, user_id, read_at)`，两列主键，与频道游标并存、互不改写。
+频道级未读游标走 `message_reads`；逐条回执是另一张表 `read_receipts(message_id, user_id, read_at)`，两列主键。上报时同一个 DO 请求既推进游标又逐条落回执；已读名单和 `readAt` 只从 `read_receipts` 读，不按游标推导，`readAt` 是首次落库时间、重放不改写。
 
 `已读 n/m` 的分母 = 这条消息的可达收件人：房间里未删、仍 active 的成员，去掉访客、停用的人和发件人；私聊分母为 1，已读就是 ✓✓。
 
-上报走 HTTP `POST /api/messages/read`，一批最多 200 条、`INSERT OR IGNORE`，非本房间成员 403，不走 WS 上行。只有新行才广播一帧 `read_receipts`（带 `messageIds[]`），重复上报不产生事件。拉历史时每条消息带 `readReceipts{count, readBy[], total}`。已连上的 socket 换 token 走控制帧 `{type:'token_refresh', token}`，验过再换绑，无效就关连接。
+上报走 HTTP `POST /api/messages/read`，一批最多 200 条、`INSERT OR IGNORE`，非本房间成员 403，不走 WS 上行。同一请求推进频道游标（只用于未读数）并逐条落 `read_receipts`。只有回执表有新行才广播一帧 `read_receipts`（带 `messageIds[]`），重复上报不产生事件。拉历史时每条消息带 `readReceipts{count, readBy[], total}`，名单来自 `read_receipts`。已连上的 socket 换 token 走控制帧 `{type:'token_refresh', token}`，验过再换绑，无效就关连接。
 
 ## 链路 2b：一条消息的转发
 

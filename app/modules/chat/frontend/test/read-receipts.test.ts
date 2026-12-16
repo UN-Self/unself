@@ -320,8 +320,11 @@ describe('store 回执状态与上报（#220）', () => {
     store.closeSockets()
   })
 
-  it('read_cursor 帧按游标覆盖较早消息，但不把游标发送者自己的消息算作已读', async () => {
+  it('read_receipts 帧只更新带到的 messageIds，不推断游标以下消息已读', async () => {
     const api = createMockChatApi(buildMockWorld())
+    for (const rows of api.world.messagesByRoom.values()) {
+      for (const row of rows) row.readReceipts = { count: 0, readBy: [] }
+    }
     const store = createChatStore({
       api,
       storage: createChatStorageInert(),
@@ -332,13 +335,15 @@ describe('store 回执状态与上报（#220）', () => {
     await flushPromises()
     store.receiveRoomFrame({
       protocolVersion: 1,
-      type: 'read_cursor',
-      room: { kind: 'public', id: 1 },
+      type: 'read_receipts',
+      messageId: 3,
       userId: 2,
-      messageId: 2,
       readAt: '2026-09-16T10:00:00',
+      messageIds: [3],
     })
-    expect(store.state.readReceipts[1]?.readBy.some((receipt) => receipt.userId === 2)).toBe(true)
+    expect(store.state.readReceipts[3]?.readBy.some((receipt) => receipt.userId === 2)).toBe(true)
+    // 消息 1、2 在游标 3 以下但不在本帧 messageIds：不算已读。
+    expect(store.state.readReceipts[1]?.readBy.some((receipt) => receipt.userId === 2)).toBe(false)
     expect(store.state.readReceipts[2]?.readBy.some((receipt) => receipt.userId === 2)).toBe(false)
     store.closeSockets()
   })
