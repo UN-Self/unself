@@ -51,7 +51,7 @@ const mod = (over: Partial<AdminModule> = {}): AdminModule => ({
 const clipboardWriteText = vi.fn()
 
 async function generateKey(wrapper: ReturnType<typeof mount>) {
-  await wrapper.find('[data-test="connect-id"]').setValue('bridge')
+  await wrapper.find('[data-test="connect-id"] input').setValue('bridge')
   await wrapper.find('[data-test="connect-generate"]').trigger('click')
   await flushPromises()
 }
@@ -107,9 +107,9 @@ describe('AddModuleDialog（#349 双模式）', () => {
     const cf = mountDialog()
     await cf.find('[data-test="add-module-tab-cloudflare"]').trigger('click')
     expect(cf.text()).not.toContain('存储落点')
-    await cf.find('[data-test="cf-npmspec"]').setValue('@unself/hello@0.1.0')
-    await cf.find('[data-test="cf-account"]').setValue('acc-1')
-    await cf.find('[data-test="cf-token"]').setValue('cf-plain-token')
+    await cf.find('[data-test="cf-npmspec"] input').setValue('@unself/hello@0.1.0')
+    await cf.find('[data-test="cf-account"] input').setValue('acc-1')
+    await cf.find('[data-test="cf-token"] input').setValue('cf-plain-token')
     await cf.find('[data-test="cf-install"]').trigger('click')
     await flushPromises()
     expect(installCloudflareModule).toHaveBeenCalledWith(
@@ -241,7 +241,7 @@ describe('AddModuleDialog（#349 双模式）', () => {
 
   it('模块 id 不合法：直接人话报错，不打接口', async () => {
     const wrapper = mountDialog()
-    await wrapper.find('[data-test="connect-id"]').setValue('Bridge_1')
+    await wrapper.find('[data-test="connect-id"] input').setValue('Bridge_1')
     await wrapper.find('[data-test="connect-generate"]').trigger('click')
     await flushPromises()
 
@@ -252,7 +252,7 @@ describe('AddModuleDialog（#349 双模式）', () => {
   it('生成前查已有模块：id 重名就人话拦下，不生成也不注册', async () => {
     vi.mocked(fetchAdminModules).mockResolvedValue([mod({ id: 'bridge' })])
     const wrapper = mountDialog()
-    await wrapper.find('[data-test="connect-id"]').setValue('bridge')
+    await wrapper.find('[data-test="connect-id"] input').setValue('bridge')
     await wrapper.find('[data-test="connect-generate"]').trigger('click')
     await flushPromises()
 
@@ -267,7 +267,7 @@ describe('AddModuleDialog（#349 双模式）', () => {
   it('服务端回 409：界面说人话（这个 id 已经有了），不把状态码抛给用户', async () => {
     vi.mocked(registerConnectModule).mockRejectedValue(makeApiError(409, '请求失败（409）'))
     const wrapper = mountDialog()
-    await wrapper.find('[data-test="connect-id"]').setValue('bridge')
+    await wrapper.find('[data-test="connect-id"] input').setValue('bridge')
     await wrapper.find('[data-test="connect-generate"]').trigger('click')
     await flushPromises()
 
@@ -284,7 +284,7 @@ describe('AddModuleDialog（#349 双模式）', () => {
     await flushPromises()
     expect(wrapper.find('[data-test="connect-save"]').attributes('disabled')).toBeUndefined()
 
-    await wrapper.find('[data-test="connect-id"]').setValue('bridge2')
+    await wrapper.find('[data-test="connect-id"] input').setValue('bridge2')
     await flushPromises()
 
     // 回 idle：绿字消失、水位回落、保存不可用
@@ -335,11 +335,11 @@ describe('AddModuleDialog（#349 双模式）', () => {
   it('CF 部署：token 是密码框；部署后组件状态里不再留着它', async () => {
     const wrapper = mountDialog()
     await wrapper.find('[data-test="add-module-tab-cloudflare"]').trigger('click')
-    expect(wrapper.find('[data-test="cf-token"]').attributes('type')).toBe('password')
+    expect(wrapper.find('[data-test="cf-token"] input').attributes('type')).toBe('password')
 
-    await wrapper.find('[data-test="cf-npmspec"]').setValue('@unself/hello@0.1.0')
-    await wrapper.find('[data-test="cf-account"]').setValue('acc-1')
-    await wrapper.find('[data-test="cf-token"]').setValue('cf-plain-token')
+    await wrapper.find('[data-test="cf-npmspec"] input').setValue('@unself/hello@0.1.0')
+    await wrapper.find('[data-test="cf-account"] input').setValue('acc-1')
+    await wrapper.find('[data-test="cf-token"] input').setValue('cf-plain-token')
     await wrapper.find('[data-test="cf-install"]').trigger('click')
     await flushPromises()
 
@@ -349,7 +349,7 @@ describe('AddModuleDialog（#349 双模式）', () => {
       accountId: 'acc-1',
       mount: { kind: 'workers-dev' },
     })
-    expect((wrapper.find('[data-test="cf-token"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.find('[data-test="cf-token"] input').element as HTMLInputElement).value).toBe('')
     expect(wrapper.emitted('done')).toHaveLength(1)
   })
 
@@ -366,17 +366,17 @@ describe('AddModuleDialog（#349 双模式）', () => {
     await chooseMount(wrapper, 'existing')
 
     // 管理员自己的 worker 已经部署好了：不需要 npm 包
-    expect(wrapper.find('[data-test="cf-npmspec"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="cf-module-id"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="cf-entry"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="cf-token"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="cf-account"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="cf-npmspec"] input').exists()).toBe(false)
+    expect(wrapper.find('[data-test="cf-module-id"] input').exists()).toBe(true)
+    expect(wrapper.find('[data-test="cf-entry"] input').exists()).toBe(true)
+    expect(wrapper.find('[data-test="cf-token"] input').exists()).toBe(false)
+    expect(wrapper.find('[data-test="cf-account"] input').exists()).toBe(false)
     const installButton = wrapper.find('[data-test="cf-install"]')
     expect(installButton.text()).toContain('注册')
     expect(installButton.text()).not.toContain('部署')
 
-    await wrapper.find('[data-test="cf-module-id"]').setValue('hello')
-    await wrapper.find('[data-test="cf-entry"]').setValue('https://modules.example.com/hello/')
+    await wrapper.find('[data-test="cf-module-id"] input').setValue('hello')
+    await wrapper.find('[data-test="cf-entry"] input').setValue('https://modules.example.com/hello/')
     await installButton.trigger('click')
     await flushPromises()
 
@@ -394,11 +394,11 @@ describe('AddModuleDialog（#349 双模式）', () => {
     await wrapper.find('[data-test="add-module-tab-cloudflare"]').trigger('click')
     await chooseMount(wrapper, 'existing')
 
-    await wrapper.find('[data-test="cf-entry"]').setValue('https://modules.example.com/hello/')
+    await wrapper.find('[data-test="cf-entry"] input').setValue('https://modules.example.com/hello/')
     // 没有 id：不可提交（id 是注册表主键，不能从包里读）
     expect(wrapper.find('[data-test="cf-install"]').attributes('disabled')).toBeDefined()
 
-    await wrapper.find('[data-test="cf-module-id"]').setValue('Hello_1')
+    await wrapper.find('[data-test="cf-module-id"] input').setValue('Hello_1')
     await wrapper.find('[data-test="cf-install"]').trigger('click')
     await flushPromises()
     expect(installCloudflareModule).not.toHaveBeenCalled()
@@ -408,13 +408,13 @@ describe('AddModuleDialog（#349 双模式）', () => {
   it('从「我已有地址」切回上传形态：npm 包原值还在，可继续部署', async () => {
     const wrapper = mountDialog()
     await wrapper.find('[data-test="add-module-tab-cloudflare"]').trigger('click')
-    await wrapper.find('[data-test="cf-npmspec"]').setValue('@unself/hello@0.1.0')
+    await wrapper.find('[data-test="cf-npmspec"] input').setValue('@unself/hello@0.1.0')
 
     await chooseMount(wrapper, 'existing')
-    expect(wrapper.find('[data-test="cf-npmspec"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="cf-npmspec"] input').exists()).toBe(false)
 
     await chooseMount(wrapper, 'workers-dev')
-    expect((wrapper.find('[data-test="cf-npmspec"]').element as HTMLInputElement).value).toBe('@unself/hello@0.1.0')
+    expect((wrapper.find('[data-test="cf-npmspec"] input').element as HTMLInputElement).value).toBe('@unself/hello@0.1.0')
   })
 
   it('挂到「账号下已有域名」：读取账号域名后可选；部署请求带 zone + domain', async () => {
@@ -422,9 +422,9 @@ describe('AddModuleDialog（#349 双模式）', () => {
     await wrapper.find('[data-test="add-module-tab-cloudflare"]').trigger('click')
     await chooseMount(wrapper, 'zone')
 
-    await wrapper.find('[data-test="cf-npmspec"]').setValue('@unself/hello@0.1.0')
-    await wrapper.find('[data-test="cf-account"]').setValue('acc-1')
-    await wrapper.find('[data-test="cf-token"]').setValue('cf-plain-token')
+    await wrapper.find('[data-test="cf-npmspec"] input').setValue('@unself/hello@0.1.0')
+    await wrapper.find('[data-test="cf-account"] input').setValue('acc-1')
+    await wrapper.find('[data-test="cf-token"] input').setValue('cf-plain-token')
     // 未读域名前不能提交
     expect(wrapper.find('[data-test="cf-install"]').attributes('disabled')).toBeDefined()
 
@@ -474,7 +474,7 @@ describe('继续 pending 模块（#420）', () => {
     await wrapper.setProps({ modelValue: true })
 
     expect(wrapper.find('[data-test="add-module-connect"]').exists()).toBe(true)
-    expect((wrapper.find('[data-test="connect-id"]').element as HTMLInputElement).value).toBe('bridge')
+    expect((wrapper.find('[data-test="connect-id"] input').element as HTMLInputElement).value).toBe('bridge')
     expect(wrapper.find('[data-test="connect-generate"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="connect-env"]').exists()).toBe(false)
 

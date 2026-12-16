@@ -10,7 +10,7 @@
  */
 import { computed, ref, watch } from 'vue'
 
-import { UButton } from '@unself/ui'
+import { UButton, UInput } from '@unself/ui'
 
 import { useLayerFocus } from '../lib/use-layer-focus'
 
@@ -83,6 +83,16 @@ const canConfirm = computed(() => {
   return password.value.length >= 8 && passwordConfirm.value === password.value
 })
 
+function onPasswordInput(value: string): void {
+  password.value = value
+  touched.value = true
+}
+
+function onPasswordConfirmInput(value: string): void {
+  passwordConfirm.value = value
+  touched.value = true
+}
+
 function onCancel(): void {
   open.value = false
 }
@@ -117,24 +127,22 @@ function onConfirm(): void {
       <p v-if="message" class="u-confirm-message">{{ message }}</p>
 
       <template v-if="withPassword">
-        <label class="u-confirm-label" for="u-confirm-password">新密码（至少 8 位）</label>
-        <input
-          id="u-confirm-password"
-          v-model="password"
-          class="u-confirm-input"
+        <UInput
+          :model-value="password"
+          label="新密码（至少 8 位）"
           type="password"
           autocomplete="new-password"
-          @input="touched = true"
-        >
-        <label class="u-confirm-label" for="u-confirm-password-2">再输入一次</label>
-        <input
-          id="u-confirm-password-2"
-          v-model="passwordConfirm"
-          class="u-confirm-input"
+          data-test="confirm-password"
+          @update:model-value="onPasswordInput"
+        />
+        <UInput
+          :model-value="passwordConfirm"
+          label="再输入一次"
           type="password"
           autocomplete="new-password"
-          @input="touched = true"
-        >
+          data-test="confirm-password-2"
+          @update:model-value="onPasswordConfirmInput"
+        />
         <p v-if="passwordError" class="u-confirm-error" role="alert">{{ passwordError }}</p>
       </template>
 
@@ -200,25 +208,6 @@ function onConfirm(): void {
   margin: 0;
   font-size: var(--unself-font-size-base);
   color: var(--unself-color-text-secondary);
-}
-.u-confirm-label {
-  font-size: var(--unself-font-size-sm);
-  font-weight: 500;
-  color: var(--unself-color-text);
-}
-.u-confirm-input {
-  height: 40px;
-  padding: 0 var(--unself-space-3);
-  border: 1px solid var(--unself-color-border);
-  border-radius: var(--unself-radius-md);
-  background: var(--unself-color-bg);
-  color: var(--unself-color-text);
-  font-size: var(--unself-font-size-base);
-}
-.u-confirm-input:focus {
-  outline: none;
-  border-color: var(--unself-color-primary);
-  box-shadow: 0 0 0 3px var(--unself-color-primary-soft);
 }
 .u-confirm-error {
   margin: 0;

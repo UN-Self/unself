@@ -522,7 +522,7 @@ describe('ModulesPage pending 行（#420）', () => {
     await flushPromises()
     expect(wrapper.find('[data-test="add-module-dialog"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="add-module-connect"]').exists()).toBe(true)
-    expect((wrapper.find('[data-test="connect-id"]').element as HTMLInputElement).value).toBe('bridge')
+    expect((wrapper.find('[data-test="connect-id"] input').element as HTMLInputElement).value).toBe('bridge')
     expect(wrapper.find('[data-test="connect-generate"]').exists()).toBe(true)
     wrapper.unmount()
   })

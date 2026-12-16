@@ -22,7 +22,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { CircleHelp, Eye, EyeOff } from 'lucide-vue-next'
 
-import { UButton, UMotionSelect, type SelectOption } from '@unself/ui'
+import { UButton, UField, UInput, UMotionSelect, type SelectOption } from '@unself/ui'
 
 import AquaDialog from '../components/aqua-dialog.vue'
 
@@ -389,10 +389,7 @@ function close(): void {
 
     <!-- 反连：模块自己拨号回家，NAT 后也能接（决策 #108） -->
     <div v-if="tab === 'connect'" class="add-dialog-fields" data-test="add-module-connect">
-      <label class="add-field">
-        <span class="add-field-label">模块 id</span>
-        <input v-model="connectId" class="add-field-input" data-test="connect-id" placeholder="如 bridge" />
-      </label>
+      <UInput v-model="connectId" label="模块 id" data-test="connect-id" placeholder="如 bridge" />
 
       <span v-if="!connectKey" class="add-help-row">
         <UButton
@@ -450,75 +447,78 @@ function close(): void {
 
     <!-- 模式一：core 运行时拉包部署 + 挂载选择（装配后增补单模块，决策 #109；#369 挂到哪） -->
     <div v-else class="add-dialog-fields" data-test="add-module-cloudflare">
-      <div class="add-field">
-        <span class="add-field-label" id="cf-mount-label">挂到</span>
+      <UField label="挂到">
         <UMotionSelect
           v-model="cfMount"
           :options="cfMountOptions"
           label="挂到"
-          aria-labelledby="cf-mount-label"
           data-test="cf-mount"
         />
-      </div>
+      </UField>
 
       <!-- 上两种要先拉 npm 包上传；已有地址不读包（worker 已部署），第一个输入换成管理员声明的模块 id -->
-      <label v-if="cfMount !== 'existing'" class="add-field">
-        <span class="add-field-label">npm 包</span>
-        <input v-model="npmSpec" class="add-field-input" data-test="cf-npmspec" placeholder="@unself/hello@0.1.0" />
-      </label>
-      <label v-else class="add-field">
-        <span class="add-field-label">模块 id</span>
-        <input v-model="cfModuleId" class="add-field-input" data-test="cf-module-id" placeholder="如 hello" />
-      </label>
+      <UInput
+        v-if="cfMount !== 'existing'"
+        v-model="npmSpec"
+        label="npm 包"
+        data-test="cf-npmspec"
+        placeholder="@unself/hello@0.1.0"
+      />
+      <UInput
+        v-else
+        v-model="cfModuleId"
+        label="模块 id"
+        data-test="cf-module-id"
+        placeholder="如 hello"
+      />
 
-      <div v-if="cfMount === 'zone'" class="add-field">
-        <span class="add-field-label" id="cf-domain-label">域名</span>
+      <UField v-if="cfMount === 'zone'" label="域名">
         <div class="add-mount-row">
           <UMotionSelect
             v-model="cfDomain"
             :options="cfDomainOptions"
             label="域名"
-            aria-labelledby="cf-domain-label"
             placeholder="先读取账号域名"
             data-test="cf-domain"
           />
           <UButton variant="outline" :loading="busy" data-test="cf-load-zones" @click="onLoadZones">读取账号域名</UButton>
         </div>
-      </div>
+      </UField>
 
-      <label v-if="cfMount === 'existing'" class="add-field">
-        <span class="add-field-label">模块地址</span>
-        <input
-          v-model="cfEntry"
-          class="add-field-input"
-          data-test="cf-entry"
-          placeholder="https://modules.example.com/hello/"
-        />
-      </label>
+      <UInput
+        v-if="cfMount === 'existing'"
+        v-model="cfEntry"
+        label="模块地址"
+        data-test="cf-entry"
+        placeholder="https://modules.example.com/hello/"
+      />
 
       <template v-if="needsCfCredentials">
-        <label class="add-field">
-          <span class="add-field-label">Cloudflare 账号 ID</span>
-          <input v-model="accountId" class="add-field-input" data-test="cf-account" placeholder="32 位十六进制" />
-        </label>
+        <UInput v-model="accountId" label="Cloudflare 账号 ID" data-test="cf-account" placeholder="32 位十六进制" />
         <div class="add-field">
-          <span class="add-field-label">
-            API Token（用后即焚）
-            <button
-              type="button"
-              class="add-help-icon"
-              aria-label="Token 需要哪些权限"
-              aria-describedby="cf-token-tip"
-              data-test="cf-token-help"
-              @focus="cfTokenTip = true"
-              @blur="cfTokenTip = false"
-              @mouseenter="cfTokenTip = true"
-              @mouseleave="cfTokenTip = false"
-            >
-              <CircleHelp aria-hidden="true" :size="14" />
-            </button>
-          </span>
-          <input v-model="cfToken" type="password" class="add-field-input" data-test="cf-token" autocomplete="off" />
+          <UInput
+            v-model="cfToken"
+            label="API Token（用后即焚）"
+            type="password"
+            autocomplete="off"
+            data-test="cf-token"
+          >
+            <template #leading>
+              <button
+                type="button"
+                class="add-help-icon"
+                aria-label="Token 需要哪些权限"
+                aria-describedby="cf-token-tip"
+                data-test="cf-token-help"
+                @focus="cfTokenTip = true"
+                @blur="cfTokenTip = false"
+                @mouseenter="cfTokenTip = true"
+                @mouseleave="cfTokenTip = false"
+              >
+                <CircleHelp aria-hidden="true" :size="14" />
+              </button>
+            </template>
+          </UInput>
           <span v-show="cfTokenTip" id="cf-token-tip" role="tooltip" class="add-tooltip" data-test="cf-token-tip">
             需要 Workers Scripts 写；挂到自有域名还要 Zone 读 + Workers Routes 写；workers.dev 形态不需要 zone 权限
           </span>
@@ -582,19 +582,6 @@ function close(): void {
   display: flex;
   flex-direction: column;
   gap: var(--unself-space-1);
-}
-.add-field-label {
-  font-size: var(--unself-font-size-sm);
-  color: var(--unself-color-text-secondary);
-}
-.add-field-input {
-  height: 40px;
-  padding: 0 var(--unself-space-3);
-  border: 1px solid var(--unself-color-border);
-  border-radius: var(--unself-radius-md);
-  background: var(--unself-color-bg);
-  color: var(--unself-color-text);
-  font-size: var(--unself-font-size-base);
 }
 .add-env-box {
   position: relative;

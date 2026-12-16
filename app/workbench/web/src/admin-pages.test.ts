@@ -235,8 +235,8 @@ describe('MembersPage 停用/启用（#17 + #192 F6）', () => {
 
     // 站内输入替代 window.prompt（#192 F6）
     expect(window.prompt).not.toHaveBeenCalled()
-    await wrapper.find('#u-confirm-password').setValue('new-password-9')
-    await wrapper.find('#u-confirm-password-2').setValue('new-password-9')
+    await wrapper.find('[data-test="confirm-password"] input').setValue('new-password-9')
+    await wrapper.find('[data-test="confirm-password-2"] input').setValue('new-password-9')
     await clickDialogButton(wrapper, '重置')
 
     expect(resetMemberPassword).toHaveBeenCalledWith('u1', 'new-password-9')
@@ -250,8 +250,8 @@ describe('MembersPage 停用/启用（#17 + #192 F6）', () => {
     await wrapper.findAll('button').find((b) => b.text().includes('重置密码'))!.trigger('click')
     await flushPromises()
 
-    await wrapper.find('#u-confirm-password').setValue('short')
-    await wrapper.find('#u-confirm-password-2').setValue('short')
+    await wrapper.find('[data-test="confirm-password"] input').setValue('short')
+    await wrapper.find('[data-test="confirm-password-2"] input').setValue('short')
     await clickDialogButton(wrapper, '重置')
 
     expect(wrapper.find('.u-confirm').text()).toContain('密码长度至少 8 位')
@@ -265,8 +265,8 @@ describe('MembersPage 停用/启用（#17 + #192 F6）', () => {
     await wrapper.findAll('button').find((b) => b.text().includes('重置密码'))!.trigger('click')
     await flushPromises()
 
-    await wrapper.find('#u-confirm-password').setValue('new-password-9')
-    await wrapper.find('#u-confirm-password-2').setValue('new-password-8')
+    await wrapper.find('[data-test="confirm-password"] input').setValue('new-password-9')
+    await wrapper.find('[data-test="confirm-password-2"] input').setValue('new-password-8')
     await clickDialogButton(wrapper, '重置')
 
     expect(wrapper.find('.u-confirm').text()).toContain('两次输入的密码不一致')
@@ -293,8 +293,8 @@ describe('MembersPage 停用/启用（#17 + #192 F6）', () => {
 
     await wrapper.findAll('button').find((b) => b.text().includes('重置密码'))!.trigger('click')
     await flushPromises()
-    await wrapper.find('#u-confirm-password').setValue('new-password-9')
-    await wrapper.find('#u-confirm-password-2').setValue('new-password-9')
+    await wrapper.find('[data-test="confirm-password"] input').setValue('new-password-9')
+    await wrapper.find('[data-test="confirm-password-2"] input').setValue('new-password-9')
     await clickDialogButton(wrapper, '重置')
 
     expect(wrapper.find('[role="alert"]').text()).toContain('该成员无内置登录')
@@ -1267,13 +1267,13 @@ describe('InvitesPage 审批与生成（#18）', () => {
 
     await wrapper.findAll('button').find((b) => b.text().includes('生成邀请'))!.trigger('click')
     await flushPromises()
-    expect((wrapper.find('#invite-days').element as HTMLSelectElement).value).toBe('7')
+    expect(wrapper.find('[data-test="invite-days"] [aria-haspopup=listbox]').text()).toContain('7 天')
 
     await wrapper.findAll('button').find((b) => b.text() === '生成')!.trigger('click')
     await flushPromises()
 
     expect(createInvite).toHaveBeenCalledWith(7)
-    expect((wrapper.find('[data-test="invite-url"]').element as HTMLInputElement).value).toBe(
+    expect((wrapper.find('[data-test="invite-url"] input').element as HTMLInputElement).value).toBe(
       'https://unself.example.com/invite/abc123',
     )
     expect(wrapper.text()).toContain('链接只显示一次，请立即复制并发给对方')
@@ -1284,7 +1284,8 @@ describe('InvitesPage 审批与生成（#18）', () => {
     await flushPromises()
 
     await wrapper.findAll('button').find((b) => b.text().includes('生成邀请'))!.trigger('click')
-    await wrapper.find('#invite-days').setValue('30')
+    await wrapper.find('[data-test="invite-days"] [aria-haspopup=listbox]').trigger('click')
+    await wrapper.findAll('[role=option]').find((o) => o.text() === '30 天')!.trigger('click')
     await wrapper.findAll('button').find((b) => b.text() === '生成')!.trigger('click')
     await flushPromises()
 
