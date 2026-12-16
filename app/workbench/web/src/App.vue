@@ -1,18 +1,22 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { LogOut, LayoutDashboard, KeyRound, Settings, ShieldCheck, User } from 'lucide-vue-next'
 import { RouterLink } from 'vue-router'
 import { UAvatar, UButton, UErrorCard, USkeleton } from '@unself/ui'
+import type { ThemeTokens } from '@unself/contracts'
 
 import ModuleHost from './ModuleHost.vue'
 import NotificationBell from './NotificationBell.vue'
-import { resolveLanding } from './lib/landing'
+import { resolveLandingWithLastModule } from './lib/landing'
+import { readLastModuleId, rememberLastModuleId } from './lib/last-module'
 import { buildNav, isHostView, type NavItem } from './lib/nav'
 import { fetchEnabledModules, type ApiError, type RegistryModule } from './lib/registry-api'
 import { fetchMe, logout, type SessionUser } from './lib/session-api'
 import { moduleIconUrl, moduleInitial } from './lib/module-icon'
 import { useLayerFocus } from './lib/use-layer-focus'
+import { currentThemeTokens } from './lib/theme'
+import { FRAME_IDLE_TTL_MS } from './lib/use-module-frame'
 
 /**
  * 工作台壳（#12，§6.5 动线；#83 拆分后只剩布局与导航）：
@@ -24,6 +28,8 @@ import { useLayerFocus } from './lib/use-layer-focus'
  * - 管理台入口（#166）：仅 admin 可见（role 来自 /api/me），桌面在用户区、手机在「我的」动作单
  * - 应用密码入口（#168）：仅 mailEnabled（来自 /api/me）可见，位置同用户区/「我的」——成员功能，非管理功能
  * - 会话/模块清单引导在此（骨架/失败卡/空态）；iframe 生命周期归 ModuleHost
+ * - 模块常驻帧池（#446）：访问过的模块宿主保留，切换只改显示（display:none）；
+ *   超过 10 分钟未访问回收；同 id 再点只重挂该模块自己的 iframe（保留 #306 语义）
  * - 登录未检查完 / 未登录 → 登录页（会话真值在服务端，§6.5）
  */
 
@@ -43,22 +49,73 @@ const mailEnabled = ref(false)
 /** 当前选中 nav id（'workspace' 或模块 id）。 */
 const selectedId = ref('workspace')
 
-/**
- * 模块宿主重挂计数（#306）：点击「已选中的同一个模块」时递增，逼 ModuleHost 重挂
- * iframe 重新走握手。#306 现场：停用→启用后，用户回工作台点 hello——`selectedId`
- * 本来就是 hello（落地即选它），赋值同值不触发 ModuleHost 的 watch，界面卡在上一轮的
- * 失败/握手中，用户「点了没反应」。同 id 再点 = 明确的「再试一次」意图，必须落地为
- * 一次真实重挂（frameKey 变化），而不是 no-op。
- */
-const hostReload = ref(0)
+interface ModuleHostHandle {
+  retryFrame: () => Promise<void>
+  applyTokens: (tokens: ThemeTokens) => void
+  retokens: () => void
+}
 
-/** 导航点击（桌面左栏与窄屏标签栏共用）：同 id 再点 = 对该模块强制重握手。 */
+/**
+ * 常驻帧池（#446）：访问过的模块宿主按 id 保留，切走只隐藏不卸载；
+ * 空闲超过 FRAME_IDLE_TTL_MS 回收，避免 N 个模块各自常挂 WS/心跳。
+ */
+const residentIds = ref<string[]>([])
+const hostRefs = new Map<string, ModuleHostHandle>()
+const idleTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function setHostRef(id: string, el: unknown) {
+  if (el) {
+    hostRefs.set(id, el as ModuleHostHandle)
+  } else {
+    hostRefs.delete(id)
+  }
+}
+
+function moduleById(id: string): RegistryModule | null {
+  return modules.value.find((m) => m.id === id) ?? null
+}
+
+function clearIdleTimer(id: string) {
+  const timer = idleTimers.get(id)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    idleTimers.delete(id)
+  }
+}
+
+/** 回收常驻帧：从池中移除（宿主卸载 → iframe 销毁）。正在前台的模块不回收。 */
+function recycleModule(id: string) {
+  clearIdleTimer(id)
+  if (selectedId.value === id) return
+  residentIds.value = residentIds.value.filter((residentId) => residentId !== id)
+  hostRefs.delete(id)
+}
+
+/** 刷新模块访问时间并重置其空闲回收定时器。 */
+function touchModuleActivity(id: string) {
+  if (isHostView(id)) return
+  clearIdleTimer(id)
+  const timer = setTimeout(() => {
+    idleTimers.delete(id)
+    if (selectedId.value === id) return
+    recycleModule(id)
+  }, FRAME_IDLE_TTL_MS)
+  idleTimers.set(id, timer)
+}
+
+/** 导航点击（桌面左栏与窄屏标签栏共用）：同 id 再点 = 只重挂该模块自己的 iframe。 */
 function onModuleNavClick(id: string) {
   if (selectedId.value === id) {
-    hostReload.value += 1
+    if (!isHostView(id)) void hostRefs.get(id)?.retryFrame()
     return
   }
+  const previous = selectedId.value
   selectedId.value = id
+  if (!isHostView(previous)) touchModuleActivity(previous)
+  if (isHostView(id)) return
+  rememberLastModuleId(id)
+  if (!residentIds.value.includes(id)) residentIds.value.push(id)
+  touchModuleActivity(id)
 }
 
 /** 手机端「我的」动作单开合（底部标签栏 → 用户名 + 退出）。 */
@@ -83,10 +140,6 @@ const nav = computed<NavItem[]>(() =>
   buildNav(modules.value.map((m) => ({ id: m.id, enabled: m.enabled, icon: m.manifest?.icon }))),
 )
 
-const activeModule = computed(() => {
-  if (isHostView(selectedId.value)) return null
-  return modules.value.find((m) => m.id === selectedId.value) ?? null
-})
 
 /** 非模块格：标签栏固定「我的」入口（§6.5 手机可登出）。 */
 const ME_TAB: NavItem = { id: 'me', label: '我的' }
@@ -118,18 +171,25 @@ async function loadModules(): Promise<void> {
     phase.value = 'error'
     return
   }
-  // ③ 落地规则：直访 / 落第一个启用模块；全部停用空态（§6.5；#83 唯一真值 = lib/landing）
+  // ③ 落地规则：优先上次所在模块（仍启用才生效），否则第一个启用模块；全停用空态
+  // （§6.5；#83 唯一真值 = lib/landing；#446 记录优先纯函数）
   const enabledIds = modules.value.filter((m) => m.enabled).map((m) => m.id)
-  const landingId = landingModuleId(resolveLanding(undefined, enabledIds).path)
+  for (const id of residentIds.value) {
+    if (!enabledIds.includes(id)) clearIdleTimer(id)
+  }
+  residentIds.value = residentIds.value.filter((id) => enabledIds.includes(id))
+  const landingId = landingModuleId(
+    resolveLandingWithLastModule(enabledIds, readLastModuleId()).path,
+  )
   if (isHostView(selectedId.value) && landingId) {
-    selectedId.value = landingId
+    onModuleNavClick(landingId)
   }
   phase.value = modules.value.length === 0 ? 'empty' : 'ready'
   // 模块重拉成功后重试图标：一次瞬时失败（网络抖动/模块重启）不该在 SPA 生命周期内锁死首字
   iconsFailed.value.clear()
 }
 
-/** resolveLanding 产物是站内路径；壳选中态用模块 id，从 /m/<id>/ 契约格式还原。 */
+/** 落地产物是站内路径；壳选中态用模块 id，从 /m/<id>/ 契约格式还原。 */
 function landingModuleId(path: string): string | null {
   return /^\/m\/([^/]+)\/$/.exec(path)?.[1] ?? null
 }
@@ -166,6 +226,22 @@ function onTabClick(item: NavItem) {
   }
   onModuleNavClick(item.id)
 }
+
+/**
+ * 主题令牌变化时给所有常驻帧重发令牌（#446）：通道 A 更新 style#unself-tokens，
+ * 通道 B postMessage {type:'tokens'}。theme.ts 当前没有变化源，入口先接好，
+ * 由未来主题取数方在值变化时触发（不造假的主题切换器）。
+ */
+function retokensResidentFrames(tokens: ThemeTokens = currentThemeTokens()) {
+  for (const host of hostRefs.values()) host.applyTokens(tokens)
+}
+
+defineExpose({ retokensResidentFrames })
+
+onBeforeUnmount(() => {
+  for (const id of [...idleTimers.keys()]) clearIdleTimer(id)
+  hostRefs.clear()
+})
 </script>
 
 <template>
@@ -262,7 +338,7 @@ function onTabClick(item: NavItem) {
         </div>
       </div>
 
-      <!-- 工作台视图 / 模块宿主 -->
+      <!-- 工作台视图 / 常驻模块宿主池（#446）：切走只隐藏（display:none），iframe 不销毁 -->
       <template v-else>
         <div v-if="isHostView(selectedId)" class="shell-center">
           <div class="shell-empty-state">
@@ -271,7 +347,13 @@ function onTabClick(item: NavItem) {
           </div>
         </div>
 
-        <ModuleHost v-else :key="`${selectedId}#${hostReload}`" :module="activeModule" />
+        <ModuleHost
+          v-for="id in residentIds"
+          :key="id"
+          :ref="(el) => setHostRef(id, el)"
+          :module="moduleById(id)"
+          :active="selectedId === id"
+        />
       </template>
     </main>
 

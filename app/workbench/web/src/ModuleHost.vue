@@ -11,11 +11,17 @@ import { isDisabledFrameError, useModuleFrame } from './lib/use-module-frame'
  * 只管装载生命周期视图——握手骨架 / 异常卡 / iframe（key 重挂），
  * 行为状态机在 useModuleFrame；样式只用 tokens。
  */
-const props = defineProps<{ module: RegistryModule | null }>()
-
-const { frameState, frameError, frameSrc, frameKey, frameEl, retryFrame } = useModuleFrame(
-  toRef(props, 'module'),
+const props = withDefaults(
+  defineProps<{
+    module: RegistryModule | null
+    /** 是否在前台可见；常驻帧隐藏时根容器 display:none（#446）。 */
+    active?: boolean
+  }>(),
+  { active: true },
 )
+
+const { frameState, frameError, frameSrc, frameKey, frameEl, retryFrame, applyTokens, retokens } =
+  useModuleFrame(toRef(props, 'module'), toRef(props, 'active'))
 
 /** iframe 模板 ref（函数式绑定：noUnusedLocals 下模板字符串 ref 不计入使用）。 */
 function onFrameEl(el: unknown) {
@@ -26,10 +32,13 @@ function onFrameEl(el: unknown) {
 const errorTitle = computed(() =>
   isDisabledFrameError(frameError.value) ? '此模块已停用' : '模块加载失败',
 )
+
+/** 供 App.vue 常驻帧池调用：#306 同 id 再点只重挂该帧；主题变化重发令牌（#446）。 */
+defineExpose({ retryFrame, applyTokens, retokens })
 </script>
 
 <template>
-  <div class="mh-frame-wrap">
+  <div class="mh-frame-wrap" :class="{ 'mh-frame-wrap-inactive': !props.active }">
     <!-- 加载中骨架（握手期间，15s 超时转到失败卡） -->
     <div v-if="frameState === 'handshaking'" class="mh-frame-skeleton" aria-busy="true">
       <USkeleton class="mh-frame-skeleton-lines" />
@@ -75,6 +84,10 @@ const errorTitle = computed(() =>
   position: relative;
   flex: 1;
   min-height: 0;
+}
+/* 常驻帧切换隐藏：display:none 移出布局/可视区，iframe 文档保留不销毁（#446） */
+.mh-frame-wrap-inactive {
+  display: none;
 }
 .mh-frame {
   display: block;

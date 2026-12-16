@@ -23,14 +23,16 @@ export function tokensStyleSource(tokens: ThemeTokens): string {
 
 /**
  * 给模块 iframe 挂通道 A 注入：iframe 加载（load 事件）后向 contentDocument
- * 注入 style#unself-tokens（幂等：已存在即跳过，重复 load 不累积）。
+ * 注入 style#unself-tokens（同一文档内保证只有一个，重复 load 不累积）。
  * 挂载时点晚于 iframe 加载（readyState complete）则立即注入。
+ * 常驻帧主题更新：update(tokens) 更新闭包里保存的令牌，并立即重写已存在的
+ * style#unself-tokens（或在下一次 load 注入），不重建 style 节点（#446）。
  * contentDocument 不可访问（跨域第三方模块）或为 null → 返回 null（走通道 B），不抛。
  */
 export function attachFrameTokens(
   iframe: HTMLIFrameElement,
   tokens: ThemeTokens,
-): { detach: () => void } | null {
+): { detach: () => void; update: (tokens: ThemeTokens) => void } | null {
   let doc: Document | null
   try {
     doc = iframe.contentDocument
@@ -38,6 +40,8 @@ export function attachFrameTokens(
     return null
   }
   if (doc === null) return null
+
+  let currentTokens = tokens
 
   function inject(): void {
     // 重读 contentDocument：挂接后 iframe 可能已导航/跨域（此时静默放弃）
@@ -47,10 +51,16 @@ export function attachFrameTokens(
     } catch {
       return
     }
-    if (current === null || current.getElementById(FRAME_TOKENS_STYLE_ID)) return
+    if (current === null) return
+    const existing = current.getElementById(FRAME_TOKENS_STYLE_ID)
+    const source = tokensStyleSource(currentTokens)
+    if (existing) {
+      if (existing.textContent !== source) existing.textContent = source
+      return
+    }
     const style = current.createElement('style')
     style.id = FRAME_TOKENS_STYLE_ID
-    style.textContent = tokensStyleSource(tokens)
+    style.textContent = source
     ;(current.head ?? current.documentElement).appendChild(style)
   }
 
@@ -60,6 +70,10 @@ export function attachFrameTokens(
   iframe.addEventListener('load', onLoad)
 
   return {
+    update: (nextTokens: ThemeTokens) => {
+      currentTokens = nextTokens
+      inject()
+    },
     detach: () => {
       iframe.removeEventListener('load', onLoad)
     },

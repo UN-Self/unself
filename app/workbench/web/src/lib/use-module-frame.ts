@@ -12,12 +12,16 @@ import { attachModuleBridge, frameOriginFor, type BridgeHandle } from './module-
 import { attachFrameTokens } from './frame-tokens'
 import { currentThemeTokens } from './theme'
 import { moduleFrameSrc, type RegistryModule } from './registry-api'
+import type { ThemeTokens } from '@unself/contracts'
 import type { ApiError } from './token-api'
 
 export type FrameState = 'idle' | 'handshaking' | 'ready' | 'failed'
 
 /** 握手超时（§6.5 异常卡：加载中骨架 → 失败卡）。 */
 export const HANDSHAKE_TIMEOUT_MS = 15_000
+
+/** 常驻帧闲置回收时限（#446）：超过 10 分钟未被访问即卸载回收。 */
+export const FRAME_IDLE_TTL_MS = 10 * 60_000
 
 /**
  * 壳侧握手诊断号前缀（#306）：超时/本地失败没有服务端响应，也就没有 x-request-id。
@@ -45,9 +49,14 @@ export function isDisabledFrameError(err: unknown): boolean {
 
 /**
  * 装载模块 iframe 的生命周期状态机。
- * @param module 当前选中模块（null = 壳内工作台视图，iframe 卸载）。
+ * @param module 当前宿主承载的模块（null = 无模块 / 壳内工作台视图）。
+ * @param active 该宿主是否在前台可见（常驻帧隐藏时为 false，#446）：
+ *   隐藏态握手超时不算失败，切回前台仍未就绪则重新进入握手并重新计时。
  */
-export function useModuleFrame(module: Ref<RegistryModule | null>) {
+export function useModuleFrame(
+  module: Ref<RegistryModule | null>,
+  active: Ref<boolean> = ref(true),
+) {
   const frameState = ref<FrameState>('idle')
   const frameError = ref<ApiError | Error | null>(null)
   /** 重挂计数（#71 根因 2）：retry 自增 → frameKey 变化 → iframe 按 key 重挂 → SDK 重新发 ready。 */
@@ -60,8 +69,10 @@ export function useModuleFrame(module: Ref<RegistryModule | null>) {
 
   let bridge: BridgeHandle | null = null
   /** 通道 A（§6.5.5）直注句柄：与桥同生命周期，detach 拆掉旧 iframe 的 load 监听。 */
-  let frameTokens: { detach: () => void } | null = null
+  let frameTokens: { detach: () => void; update: (tokens: ThemeTokens) => void } | null = null
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined
+  /** 当前主题令牌（可在常驻期间经 applyTokens 更新，再经通道 A/B 重发）。 */
+  let currentTokens: ThemeTokens = currentThemeTokens()
 
   function detachBridge() {
     bridge?.detach()
@@ -104,6 +115,9 @@ export function useModuleFrame(module: Ref<RegistryModule | null>) {
     handshakeTimer = setTimeout(() => {
       handshakeTimer = undefined
       if (frameState.value !== 'handshaking') return
+      // 后台帧（常驻但隐藏）握手超时不算失败：留在 handshaking，
+      // 用户切回前台时由 active watch 重新进入握手（#446）。
+      if (!active.value) return
       const error = Error('模块加载超时，请稍后重试') as ApiError
       // status 0 = 本地/网络不可达语义（与 api-client 的 NETWORK_UNAVAILABLE 同口径），
       // 不冒充服务端状态码；requestId 由壳发放，供成员报障引用。
@@ -125,6 +139,13 @@ export function useModuleFrame(module: Ref<RegistryModule | null>) {
    * flush 'post' 保证回调在 DOM 更新（iframe 挂载）之后执行；
    * 回调内再等一拍取 frameEl；若仍未挂载则等模板 ref 就位，不再静默判 failed。
    */
+  /** 切回前台时若仍在握手（含后台超时未判失败），重新进入握手并重新计时（#446）。 */
+  watch(active, (isActive) => {
+    if (!isActive) return
+    if (!module.value) return
+    if (frameState.value === 'handshaking') enterHandshaking()
+  })
+
   watch(
     module,
     async (mod) => {
@@ -182,7 +203,7 @@ export function useModuleFrame(module: Ref<RegistryModule | null>) {
     if (module.value !== mod) return
     detachBridge()
     detachFrameTokens()
-    const tokens = currentThemeTokens()
+    const tokens = currentTokens
     bridge = attachModuleBridge({
       iframe,
       moduleId: mod.id,
@@ -197,6 +218,22 @@ export function useModuleFrame(module: Ref<RegistryModule | null>) {
     })
     // 通道 A（§6.5.5）：同源模块直注 style#unself-tokens；跨域返回 null 走通道 B，不记句柄
     frameTokens = attachFrameTokens(iframe, tokens)
+  }
+
+  /**
+   * 主题令牌更新（#446）：存最新值，并同时重发两条通道——
+   * 通道 A 更新已存在的 style#unself-tokens，通道 B postMessage {type:'tokens'}。
+   * 未挂桥/跨域时对应句柄为空，静默跳过。
+   */
+  function applyTokens(tokens: ThemeTokens): void {
+    currentTokens = tokens
+    bridge?.updateTokens(tokens)
+    frameTokens?.update(tokens)
+  }
+
+  /** 按当前主题取数重发令牌（显式入口，由壳在主题变化时调用）。 */
+  function retokens(): void {
+    applyTokens(currentThemeTokens())
   }
 
   /**
@@ -221,5 +258,5 @@ export function useModuleFrame(module: Ref<RegistryModule | null>) {
     clearHandshakeTimer()
   })
 
-  return { frameState, frameError, frameSrc, frameKey, frameEl, retryFrame }
+  return { frameState, frameError, frameSrc, frameKey, frameEl, retryFrame, applyTokens, retokens }
 }

@@ -110,7 +110,50 @@ describe('useModuleFrame 握手超时（#306）', () => {
     }
   })
 
-  it('切到工作台（module → null）停表：不残留上一轮定时器把 idle 误判超时', async () => {
+  it('隐藏（active=false）时握手超时不算失败；切回前台仍未就绪则重新进入握手并重新计时（#446）', async () => {
+    vi.useFakeTimers()
+    try {
+      let api: ReturnType<typeof useModuleFrame>
+      const module = ref<RegistryModule | null>(MODULE)
+      const active = ref(true)
+      const Host = defineComponent({
+        setup() {
+          api = useModuleFrame(module, active)
+          return () => h('div')
+        },
+      })
+      const wrapper = mount(Host)
+      await flushPromises()
+      await nextTick()
+      await flushPromises()
+      expect(api!.frameState.value).toBe('handshaking')
+
+      // 常驻帧切到后台（隐藏）：15s 超时触发也不转 failed，仍在 handshaking
+      active.value = false
+      await nextTick()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(HANDSHAKE_TIMEOUT_MS + 1)
+      await nextTick()
+      expect(api!.frameState.value).toBe('handshaking')
+
+      // 切回前台仍未就绪：重新进入握手并重新上 15s 计时器（未满 15s 不失败）
+      active.value = true
+      await nextTick()
+      await flushPromises()
+      expect(api!.frameState.value).toBe('handshaking')
+      await vi.advanceTimersByTimeAsync(HANDSHAKE_TIMEOUT_MS - 1000)
+      expect(api!.frameState.value).toBe('handshaking')
+      await vi.advanceTimersByTimeAsync(1001)
+      expect(api!.frameState.value).toBe('failed')
+      expect(api!.frameError.value?.message).toContain('模块加载超时')
+
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('module → null（无模块/工作台视图）：停表并回 idle', async () => {
     vi.useFakeTimers()
     try {
       let api: ReturnType<typeof useModuleFrame>
@@ -127,7 +170,6 @@ describe('useModuleFrame 握手超时（#306）', () => {
       await flushPromises()
       expect(api!.frameState.value).toBe('handshaking')
 
-      // 用户切回工作台（取消搬运）：iframe 卸载，不该再被判超时
       module.value = null
       await nextTick()
       await flushPromises()
