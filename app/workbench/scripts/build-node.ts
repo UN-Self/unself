@@ -7,9 +7,10 @@
  *
  * 与 Worker 打包（`build-worker.ts`，platform neutral）分开：Node 入口不能进 Worker bundle。
  * `pg`/`ws` 与 workspace 源码打成一体，容器里 `node dist/node/cli.cjs` 直接跑；
- * 只有平台专属/可选原生依赖保持 external（`cloudflare:sockets` 是动态导入，Node 侧按需
- * 触发——SMTP 发信当前仍是 CF 运行面的能力；`bufferutil`/`utf-8-validate`/`pg-native`
- * 是可选加速件，缺了 ws/pg 各自有回退）。
+ * Node 运行体注入的 SMTP 连接工厂走 `node:tls`/`node:stream`（Node 内置模块，platform=node
+ * 下按内置解析）；`cloudflare:sockets` 动态导入只留给 Worker 缺省路径，仍保持 external
+ * （Node 侧所有生产装配点都传入 node-tls 连接工厂，不触发该导入）。`bufferutil`/
+ * `utf-8-validate`/`pg-native` 是可选加速件，缺了 ws/pg 各自有回退。
  *
  * 为什么是 CJS 不是 ESM：`pg` 是 CJS 包且内部有循环 require，打成 ESM bundle 会把 `Pool`
  * 的基类在循环里打空（运行时 `Class extends value that is not a constructor`）；CJS bundle

@@ -20,7 +20,7 @@ import {
   type ModuleMount,
 } from '../services/cf-routing';
 import { moduleRoutePattern, type ModuleManifest } from '@unself/contracts';
-import { configuredMailSender, deliverNotification } from '../services/notifications';
+import { configuredMailSender, deliverNotification, type CreateMailSender } from '../services/notifications';
 
 /** 模块图标代理的上限（#443）：抓取超时与最大字节——图标是几十字节到几 KB，超限当没有图标。 */
 const ICON_FETCH_TIMEOUT_MS = 3000;
@@ -143,6 +143,7 @@ async function installWithMount(input: InstallInput, mount: ModuleMount): Promis
 async function handleModuleToggle(
   c: Context<{ Bindings: Bindings }>,
   moduleId: string,
+  createMailSender?: CreateMailSender,
 ): Promise<Response> {
   const body = (await c.req.json().catch(() => null)) as { enabled?: unknown } | null;
   if (typeof body?.enabled !== 'boolean') {
@@ -162,7 +163,7 @@ async function handleModuleToggle(
   // module_toggled 只站内）；投递只依赖 db，邮件失败在通知域内落审计，不影响启停响应。
   await deliverNotification(
     c.env.CORE_DB,
-    await configuredMailSender(c.env.CORE_DB),
+    await configuredMailSender(c.env.CORE_DB, createMailSender),
     'module_toggled',
     { moduleId, enabled: body.enabled },
     { broadcast: true },
@@ -171,7 +172,10 @@ async function handleModuleToggle(
 }
 
 /** 挂载模块域（/api/modules/*、/api/admin/modules*）与公钥端点。 */
-export function registerModuleRoutes(app: Hono<{ Bindings: Bindings }>): void {
+export function registerModuleRoutes(
+  app: Hono<{ Bindings: Bindings }>,
+  createMailSender?: CreateMailSender,
+): void {
   /**
    * 模块 token 签发（§5.2）：
    * 壳持有会话后为 iframe 模块取 token 的端点；aud=模块 id，10 分钟有效。
@@ -303,10 +307,14 @@ export function registerModuleRoutes(app: Hono<{ Bindings: Bindings }>): void {
   });
 
   /** 翻转启停（#7 遗留端点，行为不变）：运行时秒级生效（边栏隐藏 + token 门禁拒发，§5.5）。 */
-  app.patch('/api/admin/modules/:id/enabled', (c) => handleModuleToggle(c, c.req.param('id')));
+  app.patch('/api/admin/modules/:id/enabled', (c) =>
+    handleModuleToggle(c, c.req.param('id'), createMailSender),
+  );
 
   /** 模块启停写端点（#49 归属切分；#17 管理界面消费）：与 PATCH 同语义，二选一即可。 */
-  app.post('/api/admin/modules/:id/toggle', (c) => handleModuleToggle(c, c.req.param('id')));
+  app.post('/api/admin/modules/:id/toggle', (c) =>
+    handleModuleToggle(c, c.req.param('id'), createMailSender),
+  );
 
   /**
    * 卸载模块（#270 T6）：注册表移除 = token 失效。

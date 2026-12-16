@@ -2,7 +2,8 @@
 //
 // SMTP 发信客户端（465 隐式 TLS，单一路径）：
 //   连接 → 220 问候 → EHLO → AUTH LOGIN → MAIL FROM → RCPT TO → DATA → QUIT
-// 不做 STARTTLS/587、队列、重试、附件、抄送。错误只在会话边界抛人话 Error（含状态码）。
+// 不做 STARTTLS/587、队列、重试、附件、抄送。错误只在会话边界抛人话 MailSendError
+// （含状态码与结构化 stage/code；缺省连接走 Worker 的 cloudflare:sockets，Node 注入 node:tls）。
 import type { Socket, connect as CloudflareConnect } from 'cloudflare:sockets';
 
 /** SMTP 连接配置（来自实例配置 mail 段）。 */
@@ -33,18 +34,31 @@ interface Reply {
 
 export type MailSendStage = 'connect' | 'greeting' | 'response' | 'write';
 
-/** SMTP 阶段超时，供上层审计消费结构化原因。 */
+/** SMTP 结构化错误码：阶段超时用 TIMEOUT，协议应答用状态码，连接边界用字符串码。 */
+export type MailSendCode = string | number;
+
+/** SMTP 失败（阶段超时或会话边界错误），供上层审计消费结构化 stage + code。 */
 export class MailSendError extends Error {
   readonly stage: MailSendStage;
+  readonly code: MailSendCode;
   readonly elapsedMs: number;
 
-  constructor(stage: MailSendStage, elapsedMs: number) {
+  constructor(
+    stage: MailSendStage,
+    elapsedMs: number,
+    detail?: { code?: MailSendCode; message?: string },
+  ) {
     const labels: Record<MailSendStage, string> = { connect: '连接', greeting: '问候', response: '应答', write: '写入' };
-    super(`SMTP ${labels[stage]}超时（10s）：服务器未在时限内响应`);
+    super(detail?.message ?? `SMTP ${labels[stage]}超时（10s）：服务器未在时限内响应`);
     this.name = 'MailSendError';
     this.stage = stage;
+    this.code = detail?.code ?? 'TIMEOUT';
     this.elapsedMs = elapsedMs;
   }
+}
+
+function sendError(stage: MailSendStage, code: MailSendCode, message: string): MailSendError {
+  return new MailSendError(stage, 0, { code, message });
 }
 
 const SMTP_TIMEOUT_MS = 10_000;
@@ -71,7 +85,7 @@ class LineReader {
     this.#reader = stream.getReader();
   }
 
-  async readLine(): Promise<string> {
+  async readLine(stage: MailSendStage): Promise<string> {
     for (;;) {
       const newlineAt = this.#buffer.indexOf('\n');
       if (newlineAt >= 0) {
@@ -81,7 +95,7 @@ class LineReader {
       }
       const { done, value } = await this.#reader.read();
       if (done) {
-        throw new Error('SMTP 连接中断：等待服务器响应时连接被关闭');
+        throw sendError(stage, 'CONNECTION_CLOSED', 'SMTP 连接中断：等待服务器响应时连接被关闭');
       }
       this.#buffer += decoder.decode(value, { stream: true });
     }
@@ -89,13 +103,13 @@ class LineReader {
 }
 
 /** 读一条完整 SMTP 应答（多行以 "250-…" 延续，末行第 4 字符为空格）。 */
-async function readReply(reader: LineReader): Promise<Reply> {
+async function readReply(reader: LineReader, stage: MailSendStage): Promise<Reply> {
   let code = 0;
   let text = '';
   for (;;) {
-    const line = await reader.readLine();
+    const line = await reader.readLine(stage);
     if (!/^\d{3}[ -]/.test(line)) {
-      throw new Error(`SMTP 响应格式异常：${JSON.stringify(line.slice(0, 80))}`);
+      throw sendError(stage, 'BAD_REPLY', `SMTP 响应格式异常：${JSON.stringify(line.slice(0, 80))}`);
     }
     code = Number(line.slice(0, 3));
     text += (text ? ' / ' : '') + line.slice(4);
@@ -118,9 +132,9 @@ async function command(
   if (line !== null) {
     await withTimeout(writer.write(encoder.encode(`${line}\r\n`)), 'write');
   }
-  const reply = await withTimeout(readReply(reader), responseStage);
+  const reply = await withTimeout(readReply(reader, responseStage), responseStage);
   if (reply.code < codeMin || reply.code > codeMax) {
-    throw new Error(`${errorPrefix}（${reply.code}）：${reply.text}`);
+    throw sendError(responseStage, reply.code, `${errorPrefix}（${reply.code}）：${reply.text}`);
   }
   return reply;
 }
@@ -163,7 +177,15 @@ function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** 可注入的连接工厂（生产走 cloudflare:sockets，测试注入 socket mock）。 */
+function errorCode(cause: unknown): string {
+  if (cause !== null && typeof cause === 'object' && 'code' in cause) {
+    const code = (cause as { code?: unknown }).code;
+    if (typeof code === 'string' || typeof code === 'number') return String(code);
+  }
+  return 'CONNECT_FAILED';
+}
+
+/** 可注入的连接工厂（Worker 缺省走 cloudflare:sockets，Node 注入 nodeTlsConnect，测试注入 mock）。 */
 export type Connect = typeof CloudflareConnect;
 
 /**
@@ -174,7 +196,7 @@ export async function sendMail(
   message: MailMessage,
   connectFn?: Connect,
 ): Promise<void> {
-  // 惰性加载 workerd 内置模块：仅真实发信路径触发，单测注入 mock 后不触碰该模块。
+  // 缺省惰性加载 workerd 内置模块：仅未注入连接工厂的 Worker 路径触发。
   const connectImpl = connectFn ?? (await import('cloudflare:sockets')).connect;
   let socket: Socket | undefined;
   try {
@@ -185,7 +207,9 @@ export async function sendMail(
       await socket.close().catch(() => {});
       throw cause;
     }
-    throw new Error(
+    throw sendError(
+      'connect',
+      errorCode(cause),
       `SMTP 连接失败：无法连接 ${config.host}:${config.port} —— ${errorMessage(cause)}`,
     );
   }

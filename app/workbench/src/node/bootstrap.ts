@@ -6,6 +6,8 @@
  * 首启深链接由 `workbench start`（`src/cli.ts` → `startNode`）负责：探测未封箱则签发/复用一次性 token，
  * stdout 打印醒目链接（复用 `ControlPlane.issueSetupToken`，不另写一套状态判定）。
  */
+import { createMailSenderFromConfig } from '@unself/mail-smtp';
+import { nodeTlsConnect } from '@unself/mail-smtp/node-tls-connect';
 import { createStalwartMailProvisioner, toStalwartProvisionerConfig } from '@unself/stalwart-provisioner';
 
 import { createApp, type Bindings } from '../index';
@@ -92,6 +94,9 @@ export async function bootstrapNode(
 
   const app = createApp({
     createMailProvisioner: (cfg) => createStalwartMailProvisioner(toStalwartProvisionerConfig(cfg)),
+    // Node 运行体：真实发信与设置页 SMTP 探测都经 node:tls 适配器走 465 隐式 TLS。
+    createMailSender: (cfg) => createMailSenderFromConfig(cfg, nodeTlsConnect),
+    smtpConnect: nodeTlsConnect,
     createAvatarStore: () => avatarStore,
   });
 
