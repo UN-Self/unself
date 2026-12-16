@@ -11,7 +11,10 @@
     "./button": "./src/button.vue",
     "./banner": "./src/banner.vue",
     "./skeleton": "./src/skeleton.vue",
-    "./error-card": "./src/error-card.vue"
+    "./error-card": "./src/error-card.vue",
+    "./field": "./src/field.vue",
+    "./input": "./src/input.vue",
+    "./motion-select": "./src/motion-select.vue"
   },
   "scripts": {
     "typecheck": "vue-tsc --noEmit",

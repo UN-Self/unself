@@ -9,12 +9,15 @@
  *
  * 入口两套：`.` 是桶（全量，连 tiptap/reka 一起）；只想要个别基元、又不想背整桶依赖的
  * 构建型消费者（如各模块的 frontend 子包）走 `@unself/ui/<基元名>` 子路径——
- * 目前开放 button / banner / skeleton / error-card，需要新的就按同样的 kebab 名补一条 exports。
+ * 目前开放 button / banner / skeleton / error-card / field / input / motion-select，需要新的就按同样的 kebab 名补一条 exports。
+ * 下拉请用 UMotionSelect（不另造 USelect 重复基元）。
  */
 
 export { UI_VERSION } from './version';
 export { default as UButton } from './button.vue';
 export { default as UInput } from './input.vue';
+export { default as UField } from './field.vue';
+export type { FieldProps } from './field-types';
 export { default as UCard } from './card.vue';
 export { default as UFlipCard } from './flip-card.vue';
 export { default as UMessage } from './message.vue';

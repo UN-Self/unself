@@ -5,7 +5,7 @@ import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { mount } from '@vue/test-utils'
 
-import { UButton, UCard, UErrorCard, UDrawCheck, UInput, USkeleton, USwitch } from '../src/index'
+import { UButton, UCard, UErrorCard, UDrawCheck, UField, UInput, USkeleton, USwitch } from '../src/index'
 
 /**
  * 基元测试（#60 测试标准执行 · 两问检验）：
@@ -276,5 +276,101 @@ describe('SSR 渲染契约（渲染输出 = 用户可见面）', () => {
     expect(on).toContain('aria-checked="true"')
     expect(on).toContain('u-switch-on')
     expect(on).not.toContain('u-switch-off')
+  })
+})
+
+describe('UInput 可选能力（#445：hint / readonly / multiline / leading 插槽）', () => {
+  it('hint 传了就渲染独立提示行；不传不渲染；aria-describedby 指向 hint', async () => {
+    const withHint = mount(UInput, { props: { hint: '最多 32 个字符' } })
+    expect(withHint.find('.u-field-hint-row').exists()).toBe(true)
+    expect(withHint.find('.u-field-hint').text()).toBe('最多 32 个字符')
+    expect(withHint.find('input').attributes('aria-describedby')).toBe('v-0-hint')
+
+    const withoutHint = mount(UInput)
+    expect(withoutHint.find('.u-field-hint-row').exists()).toBe(false)
+    expect(withoutHint.find('.u-field-hint').exists()).toBe(false)
+    expect(withoutHint.find('input').attributes('aria-describedby')).toBeUndefined()
+  })
+
+  it('error 与 hint 同时存在：错误文案优先显示，提示行保留占位不跳动', async () => {
+    const wrapper = mount(UInput, { props: { hint: '提示', error: '不能为空', reserveErrorLine: true } })
+    expect(wrapper.find('.u-field-error').text()).toBe('不能为空')
+    expect(wrapper.find('.u-field-hint-row').exists()).toBe(true)
+    expect(wrapper.find('.u-field-hint').exists()).toBe(false)
+    expect(wrapper.find('input').attributes('aria-describedby')).toBe('v-0-error')
+
+    await wrapper.setProps({ error: false })
+    expect(wrapper.find('.u-field-hint').text()).toBe('提示')
+    expect(wrapper.find('input').attributes('aria-describedby')).toBe('v-0-hint')
+  })
+
+  it('readonly 透传原生 readonly；不传不出现 readonly 属性', () => {
+    const ro = mount(UInput, { props: { readonly: true } })
+    expect(ro.find('input').attributes('readonly')).toBeDefined()
+    const plain = mount(UInput)
+    expect(plain.find('input').attributes('readonly')).toBeUndefined()
+  })
+
+  it('multiline 渲染 textarea（沿用 .u-input + .u-input-textarea）并透传 rows；默认仍为 input', async () => {
+    const multi = mount(UInput, { props: { multiline: true, rows: 4, modelValue: '第一行' } })
+    expect(multi.find('input').exists()).toBe(false)
+    const ta = multi.find('textarea')
+    expect(ta.exists()).toBe(true)
+    expect(ta.classes()).toContain('u-input')
+    expect(ta.classes()).toContain('u-input-textarea')
+    expect(ta.attributes('rows')).toBe('4')
+    expect((ta.element as HTMLTextAreaElement).value).toBe('第一行')
+    await ta.setValue('改过')
+    expect(multi.emitted('update:modelValue')?.at(-1)).toEqual(['改过'])
+
+    const plain = mount(UInput)
+    expect(plain.find('textarea').exists()).toBe(false)
+    expect(plain.find('input').exists()).toBe(true)
+  })
+
+  it('leading 插槽：传了渲染在控件左侧；不传不渲染包装与前导节点', () => {
+    const withLeading = mount(UInput, {
+      props: { label: '站点' },
+      slots: { leading: '<span class="lead-icon">@</span>' },
+    })
+    expect(withLeading.find('.u-input-with-leading').exists()).toBe(true)
+    expect(withLeading.find('.u-input-leading .lead-icon').text()).toBe('@')
+    const html = withLeading.html()
+    expect(html.indexOf('u-input-leading')).toBeLessThan(html.indexOf('<input'))
+
+    const withoutLeading = mount(UInput, { props: { label: '站点' } })
+    expect(withoutLeading.find('.u-input-with-leading').exists()).toBe(false)
+    expect(withoutLeading.find('.u-input-leading').exists()).toBe(false)
+  })
+})
+
+describe('UField（标签 + 任意控件插槽 + 稳定提示/错误行，类名与 UInput 同族）', () => {
+  it('label 关联 for、required 星标、默认插槽控件可见', () => {
+    const wrapper = mount(UField, {
+      props: { label: '域名', for: 'domain', required: true },
+      slots: { default: '<input id="domain" class="custom-control">' },
+    })
+    expect(wrapper.find('.u-field-label').text()).toContain('域名')
+    expect(wrapper.find('.u-field-label').attributes('for')).toBe('domain')
+    expect(wrapper.find('.u-field-required').exists()).toBe(true)
+    expect(wrapper.find('.custom-control').exists()).toBe(true)
+  })
+
+  it('hint 渲染为独立行；不传不渲染；error 优先于 hint 且保留占位', async () => {
+    const withHint = mount(UField, { props: { hint: '支持子域名', label: '域名' } })
+    expect(withHint.find('.u-field-hint').text()).toBe('支持子域名')
+    expect(withHint.find('.u-field-error-row').exists()).toBe(true)
+
+    const noHint = mount(UField)
+    expect(noHint.find('.u-field-hint-row').exists()).toBe(false)
+
+    const both = mount(UField, {
+      props: { hint: '支持子域名', error: '域名不合法', reserveLine: true },
+    })
+    expect(both.find('.u-field-error').text()).toBe('域名不合法')
+    expect(both.find('.u-field-error').attributes('role')).toBe('alert')
+    expect(both.find('.u-field-error-row-reserved').exists()).toBe(true)
+    expect(both.find('.u-field-hint-row').exists()).toBe(true)
+    expect(both.find('.u-field-hint').exists()).toBe(false)
   })
 })

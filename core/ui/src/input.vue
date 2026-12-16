@@ -3,9 +3,14 @@
 import { computed, ref, useId, watch } from 'vue'
 
 /**
- * 输入框基元：label + 可选错误行（稳定占位不跳动）+ 左侧图标插槽。
+ * 输入框基元：label + 错误行（稳定占位不跳动）+ 可选提示行 + 左侧前导插槽。
  * 移植 beUI input 的「稳定错误行 / 错误抖动」语义（§6.5 查找序）：
  * 抖动以 CSS keyframes 等价实现（时长走 `--unself-duration-shake` 令牌，#191），错误清除即复位。
+ * 可选能力（不传时 DOM 结构与旧版一致）：
+ * - hint：独立稳定提示行（不混进错误行）；有错误文案时错误优先显示，提示行保留固定高度占位不跳动；
+ * - readonly：透传原生 readonly；
+ * - multiline/rows：为真时渲染 textarea（沿用 .u-input，附加 .u-input-textarea）；
+ * - leading 插槽：渲染在控件左侧，不传不渲染。
  */
 export interface InputProps {
   modelValue?: string
@@ -20,6 +25,14 @@ export interface InputProps {
   /** 预留一行错误位，校验时不挤动布局。 */
   reserveErrorLine?: boolean
   name?: string
+  /** 稳定提示行（独立于错误行；有错误文案时被错误覆盖，但占位保留）。 */
+  hint?: string
+  /** 透传原生 readonly。 */
+  readonly?: boolean
+  /** 为真时渲染 textarea 而不是 input。 */
+  multiline?: boolean
+  /** 多行时的原生 rows。 */
+  rows?: number
 }
 
 const props = withDefaults(defineProps<InputProps>(), {
@@ -33,6 +46,10 @@ const props = withDefaults(defineProps<InputProps>(), {
   error: false,
   reserveErrorLine: false,
   name: undefined,
+  hint: undefined,
+  readonly: false,
+  multiline: false,
+  rows: undefined,
 })
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
@@ -47,6 +64,12 @@ const shaking = ref(false)
 
 const hasError = computed(() => Boolean(props.error))
 const errorMessage = computed(() => (typeof props.error === 'string' ? props.error : null))
+// 错误文案优先于提示（hint 行仍占位不显示文字），aria-describedby 同步指向当前可见说明
+const describedBy = computed(() => {
+  if (errorMessage.value) return `${inputId}-error`
+  if (props.hint) return `${inputId}-hint`
+  return undefined
+})
 
 watch(hasError, (now, was) => {
   if (now && !was) shaking.value = true
@@ -54,7 +77,7 @@ watch(hasError, (now, was) => {
 })
 
 function onInput(event: Event) {
-  emit('update:modelValue', (event.target as HTMLInputElement).value)
+  emit('update:modelValue', (event.target as HTMLInputElement | HTMLTextAreaElement).value)
 }
 </script>
 
@@ -63,7 +86,67 @@ function onInput(event: Event) {
     <label v-if="label" :for="inputId" class="u-field-label">
       {{ label }}<span v-if="required" class="u-field-required" aria-hidden="true">*</span>
     </label>
+    <template v-if="$slots.leading">
+      <div class="u-input-with-leading">
+        <span class="u-input-leading"><slot name="leading" /></span>
+        <textarea
+          v-if="multiline"
+          :id="inputId"
+          class="u-input"
+          :class="{ 'u-input-error': hasError, 'u-input-shake': shaking, 'u-input-textarea': true }"
+          :value="modelValue"
+          :rows="rows"
+          :placeholder="placeholder"
+          :required="required"
+          :autocomplete="autocomplete"
+          :disabled="disabled"
+          :name="name"
+          :readonly="readonly || undefined"
+          :aria-invalid="hasError || undefined"
+          :aria-describedby="describedBy"
+          @input="onInput"
+          @animationend="shaking = false"
+        />
+        <input
+          v-else
+          :id="inputId"
+          class="u-input"
+          :class="{ 'u-input-error': hasError, 'u-input-shake': shaking }"
+          :type="type"
+          :value="modelValue"
+          :placeholder="placeholder"
+          :required="required"
+          :autocomplete="autocomplete"
+          :disabled="disabled"
+          :name="name"
+          :readonly="readonly || undefined"
+          :aria-invalid="hasError || undefined"
+          :aria-describedby="describedBy"
+          @input="onInput"
+          @animationend="shaking = false"
+        >
+      </div>
+    </template>
+    <textarea
+      v-else-if="multiline"
+      :id="inputId"
+      class="u-input"
+      :class="{ 'u-input-error': hasError, 'u-input-shake': shaking, 'u-input-textarea': true }"
+      :value="modelValue"
+      :rows="rows"
+      :placeholder="placeholder"
+      :required="required"
+      :autocomplete="autocomplete"
+      :disabled="disabled"
+      :name="name"
+      :readonly="readonly || undefined"
+      :aria-invalid="hasError || undefined"
+      :aria-describedby="describedBy"
+      @input="onInput"
+      @animationend="shaking = false"
+    />
     <input
+      v-else
       :id="inputId"
       class="u-input"
       :class="{ 'u-input-error': hasError, 'u-input-shake': shaking }"
@@ -74,14 +157,20 @@ function onInput(event: Event) {
       :autocomplete="autocomplete"
       :disabled="disabled"
       :name="name"
+      :readonly="readonly || undefined"
       :aria-invalid="hasError || undefined"
-      :aria-describedby="errorMessage ? `${inputId}-error` : undefined"
+      :aria-describedby="describedBy"
       @input="onInput"
       @animationend="shaking = false"
     >
     <div :class="reserveErrorLine ? 'u-field-error-row-reserved' : 'u-field-error-row'">
       <p v-if="errorMessage" :id="`${inputId}-error`" role="alert" class="u-field-error">
         {{ errorMessage }}
+      </p>
+    </div>
+    <div v-if="hint" class="u-field-hint-row">
+      <p v-if="!errorMessage" :id="`${inputId}-hint`" class="u-field-hint">
+        {{ hint }}
       </p>
     </div>
   </div>
@@ -138,6 +227,32 @@ function onInput(event: Event) {
   border-color: var(--unself-color-danger);
 }
 
+/* 多行输入：沿用同一皮肤，高度随内容伸展 */
+.u-input-textarea {
+  height: auto;
+  min-height: 80px;
+  padding-top: var(--unself-space-2);
+  padding-bottom: var(--unself-space-2);
+  resize: vertical;
+}
+
+/* 前导插槽：不传插槽时该包装不渲染，基线 DOM 不变 */
+.u-input-with-leading {
+  display: flex;
+  align-items: center;
+  gap: var(--unself-space-2);
+}
+.u-input-leading {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--unself-color-text-tertiary);
+}
+.u-input-with-leading .u-input {
+  flex: 1;
+  min-width: 0;
+}
+
 /* input 错误抖动：时长走令牌（#191），位移序列照抄 beUI */
 .u-input-shake {
   animation: u-shake var(--unself-duration-shake) var(--unself-ease-out);
@@ -169,5 +284,14 @@ function onInput(event: Event) {
   padding: 0 var(--unself-space-1);
   font-size: var(--unself-font-size-xs);
   color: var(--unself-color-danger);
+}
+/* 提示行固定高度：hint ↔ error 切换不挤动下方布局 */
+.u-field-hint-row {
+  min-height: 16px;
+}
+.u-field-hint {
+  padding: 0 var(--unself-space-1);
+  font-size: var(--unself-font-size-xs);
+  color: var(--unself-color-text-tertiary);
 }
 </style>
