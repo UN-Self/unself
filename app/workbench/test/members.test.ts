@@ -121,6 +121,7 @@ describe('管理端成员生命周期（#49）', () => {
       display_name: '无邮箱成员',
       email: null,
       status: 'active',
+      mail_status: null,
       role: 'user',
       created_at: expect.any(String),
     });
@@ -129,6 +130,7 @@ describe('管理端成员生命周期（#49）', () => {
       'display_name',
       'email',
       'id',
+      'mail_status',
       'role',
       'status',
     ]);
@@ -165,7 +167,11 @@ describe('管理端成员生命周期（#49）', () => {
       env,
     );
     expect(disabled.status).toBe(200);
-    expect(await disabled.json()).toEqual({ id: 'u_member', status: 'disabled' });
+    expect(await disabled.json()).toEqual({
+      id: 'u_member',
+      status: 'disabled',
+      mail_status: 'ok',
+    });
     expect(db.first<{ status: string }>('SELECT status FROM users WHERE id = ?', 'u_member')).toEqual({
       status: 'disabled',
     });
@@ -190,7 +196,11 @@ describe('管理端成员生命周期（#49）', () => {
       env,
     );
     expect(enabled.status).toBe(200);
-    expect(await enabled.json()).toEqual({ id: 'u_member', status: 'active' });
+    expect(await enabled.json()).toEqual({
+      id: 'u_member',
+      status: 'active',
+      mail_status: 'ok',
+    });
     expect(calls).toEqual(['disable:member@example.com', 'enable:member@example.com']);
     expect(mailConfigs).toEqual([STALWART_CONFIG, STALWART_CONFIG]);
     expect(
@@ -249,7 +259,7 @@ describe('管理端成员生命周期（#49）', () => {
     expect(calls).toEqual([]);
   });
 
-  it('邮件轴联动失败不再裸 500（#115/#189）：结构化 code 优先，裸错误文案兜底，超时→502 人话', async () => {
+  it('邮件轴联动失败仍返回 200（#385）：结构化 code 归类写审计，成员行标 mail_status=failed', async () => {
     const calls: string[] = [];
     const errors: unknown[] = [
       new MailProvisionerError('ACCOUNT_NOT_FOUND', 'Stalwart 中找不到账户 member@example.com'),
@@ -295,34 +305,51 @@ describe('管理端成员生命周期（#49）', () => {
     );
 
     for (let step = 0; step < errors.length; step++) {
-      // disable：五类错误 → 409 / 502 三种人话，detail 人话且不含英文裸原因
+      // disable：五类错误都返回 200 + mail_status=failed，成员本地状态照常落地；
+      // 分类结果与原因写进失败审计 target（结构化字段决定归类，裸文案兜底）。
       const disabled = await app.request(
         'https://team.example.com/api/admin/members/u_member/disable',
         { method: 'POST', headers: { cookie: adminCookie } },
         env,
       );
-      expect(disabled.status).toBe(expected[step]!.status);
-      const disabledBody = (await disabled.json()) as { error: string; detail: string };
-      expect(disabledBody.error).toBe('member sync failed');
-      expect(disabledBody.detail).toContain(expected[step]!.detailPart);
-
-      // 状态翻转已落库：成员已 disabled（不回滚），enable 同类错误同映射
+      expect(disabled.status).toBe(200);
+      expect(await disabled.json()).toEqual({
+        id: 'u_member',
+        status: 'disabled',
+        mail_status: 'failed',
+      });
+      // 错误分类（结构化 code / 裸文案兜底）落入失败审计 target 的 HTTP 状态
       expect(
-        db.first<{ status: string }>('SELECT status FROM users WHERE id = ?', 'u_member'),
-      ).toEqual({ status: 'disabled' });
+        db.first<{ target: string | null }>(
+          "SELECT target FROM audit_log WHERE action = 'member_disable_failed' ORDER BY id DESC LIMIT 1",
+        )?.target,
+      ).toContain(`HTTP ${expected[step]!.status}`);
+
+      // 状态翻转已落库：成员已 disabled（不回滚），mail_status 标 failed
+      expect(
+        db.first<{ status: string; mail_status: string | null }>(
+          'SELECT status, mail_status FROM users WHERE id = ?',
+          'u_member',
+        ),
+      ).toEqual({ status: 'disabled', mail_status: 'failed' });
 
       const enabled = await app.request(
         'https://team.example.com/api/admin/members/u_member/enable',
         { method: 'POST', headers: { cookie: adminCookie } },
         env,
       );
-      expect(enabled.status).toBe(expected[step]!.status);
-      const enabledBody = (await enabled.json()) as { error: string; detail: string };
-      expect(enabledBody.error).toBe('member sync failed');
-      expect(enabledBody.detail).toContain(expected[step]!.detailPart);
+      expect(enabled.status).toBe(200);
+      expect(await enabled.json()).toEqual({
+        id: 'u_member',
+        status: 'active',
+        mail_status: 'failed',
+      });
       expect(
-        db.first<{ status: string }>('SELECT status FROM users WHERE id = ?', 'u_member'),
-      ).toEqual({ status: 'active' });
+        db.first<{ status: string; mail_status: string | null }>(
+          'SELECT status, mail_status FROM users WHERE id = ?',
+          'u_member',
+        ),
+      ).toEqual({ status: 'active', mail_status: 'failed' });
 
       i = step + 1;
     }
