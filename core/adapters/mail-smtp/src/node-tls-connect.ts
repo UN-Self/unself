@@ -2,11 +2,12 @@
 import { connect as tlsConnect } from 'node:tls';
 import { Readable, Writable } from 'node:stream';
 import type { Socket } from 'cloudflare:sockets';
-import type { Connect } from '../src/smtp';
+import type { Connect } from './smtp';
 
 /**
  * node:tls 连接工厂：把 Node 的 TLS socket 适配成 cloudflare:sockets 的 Socket 面，
- * 让 sendMail 在纯 Node 环境也能走真实 465 隐式 TLS 投递（仅测试边界使用）。
+ * 让 sendMail 与 SMTP 连接探测在纯 Node 运行体（含真实投递测试）也能走 465 隐式 TLS。
+ * 子路径导出供 Node 组合根注入；Worker 入口不引用本文件，避免产物带入 node:tls/node:stream。
  */
 export const nodeTlsConnect: Connect = (address, options) => {
   if (options?.secureTransport !== 'on') {
@@ -25,8 +26,8 @@ export const nodeTlsConnect: Connect = (address, options) => {
   });
   const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()));
   const adapter: Socket = {
-    readable: Readable.toWeb(socket) as ReadableStream<Uint8Array>,
-    writable: Writable.toWeb(socket) as WritableStream<Uint8Array>,
+    readable: Readable.toWeb(socket) as unknown as ReadableStream<Uint8Array>,
+    writable: Writable.toWeb(socket) as unknown as WritableStream<Uint8Array>,
     opened,
     closed,
     close: async () => {

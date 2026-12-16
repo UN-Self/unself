@@ -14,6 +14,7 @@
  *   PAYLOAD_SCOPES 脱敏再持久化——一次性激活链接/令牌不进库，只留「链接已生成」标记。
  */
 import {
+  MailSendError,
   renderAccountReady,
   renderInviteResult,
   renderModuleToggled,
@@ -68,6 +69,16 @@ function optionalText(value: unknown): string | undefined {
 /** 失败原因转人话：Error 取 message，其余 String。 */
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 结构化失败原因：mail-smtp 错误带 stage + code；其它错误保留可读兜底。 */
+function structuredReason(error: unknown): string {
+  if (error instanceof MailSendError) {
+    return `stage=${error.stage} code=${String(error.code)}`;
+  }
+  const codeOnly = error !== null && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  const code = typeof codeOnly === 'string' || typeof codeOnly === 'number' ? String(codeOnly) : 'UNKNOWN';
+  return `stage=unknown code=${code}`;
 }
 
 /** 解析收件人：broadcast 查全体 active（含操作者本人）；admins 查 active 管理员；
@@ -235,7 +246,7 @@ export async function deliverNotification(
         db,
         'system',
         'notification_email_failed',
-        `${target.email}（${type}）：${describeError(error)}`,
+        `${target.email}（${type}）[${structuredReason(error)}]：${describeError(error)}`,
       );
     }
   }

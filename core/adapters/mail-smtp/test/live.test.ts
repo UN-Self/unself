@@ -7,7 +7,7 @@
 //       pnpm --filter @unself/mail-smtp test -- live.test.ts
 import { describe, expect, it } from 'vitest';
 import { sendMail } from '../src/smtp';
-import { nodeTlsConnect } from './node-tls-connect';
+import { nodeTlsConnect } from '../src/node-tls-connect';
 const env = process.env;
 
 describe.skipIf(!env.SMTP_HOST || !env.SMTP_USER || !env.SMTP_PASS || !env.SMTP_FROM || !env.SMTP_TO)(

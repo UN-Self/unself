@@ -17,7 +17,7 @@ npx @unself/installer@latest
 
 ### 2. 自托管
 
-不走 Cloudflare。跑的是发布包 `@unself/workbench@<dist-tag>`，装法随你挑：
+不走 Cloudflare。跑的是发布包 `@unself/workbench@<dist-tag>`，装法随你挑。SMTP 发信与设置页 SMTP 连接测试走 Node 自带的 `node:tls`（465 隐式 TLS），不依赖 Cloudflare 出站连接：
 
 #### 裸机（Node）
 

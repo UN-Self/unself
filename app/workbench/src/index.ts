@@ -2,6 +2,7 @@
 import { Hono } from 'hono';
 
 import type { ModuleDbProvisioner } from '@unself/control-plane';
+import type { Connect } from '@unself/mail-smtp';
 
 import { requireAdmin } from './middleware/admin';
 import { requireActiveMember, type SessionGuardVariables } from './middleware/session-guard';
@@ -52,6 +53,8 @@ export interface CoreApiDependencies {
   createMailProvisioner?: CreateMailProvisioner;
   /** SMTP 是外部边界：单测注入假 sender 断言开通邮件，缺省 = 真 SMTP 装配（#18）。 */
   createMailSender?: CreateMailSender;
+  /** SMTP 连接工厂：Node 运行体注入 node:tls；缺省 = Worker 的 cloudflare:sockets。 */
+  smtpConnect?: Connect;
 }
 
 export function createApp(dependencies: CoreApiDependencies = {}) {
@@ -102,7 +105,7 @@ export function createApp(dependencies: CoreApiDependencies = {}) {
   registerInviteRoutes(routes, dependencies);
   // 激活域：公开 /api/activate/<token>（#18；登录态无关，链接双证之一）
   registerActivateRoutes(routes, dependencies);
-  registerModuleRoutes(routes);
+  registerModuleRoutes(routes, dependencies.createMailSender);
   // connect 反连隧道面（#349 决策 #108：公开 dial-home 端点，凭证核验在路由内自带，
   // 不走会话守卫——调用者是模块进程，不是浏览器会话）。窄化同组合根既有模式：
   // 路由域只认 Bindings（+ 可选 CONNECT_TUNNEL，生产装配器挂 DO、单测注入 stub）。

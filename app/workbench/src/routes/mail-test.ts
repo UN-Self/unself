@@ -31,7 +31,7 @@ interface TestableProbe {
   testConnection?(): Promise<void>;
 }
 
-/** 可注入的连接工厂（生产走 workerd 的 cloudflare:sockets；单测注入假 socket）。 */
+/** 可注入的连接工厂（Worker 走 workerd 的 cloudflare:sockets，Node 注入 node:tls；单测注入假 socket）。 */
 export type SenderSocketConnect = typeof CloudflareConnect;
 
 /** 探测阶段超时上限（#150 对齐 #131）：connect / 问候 / 每步应答 / 写各 10s。 */
@@ -347,7 +347,7 @@ export function registerMailTestRoutes(
           await probe.testConnection();
           return { ok: true, detail: 'SMTP 连接、认证与退出测试成功（未投递邮件）' };
         }
-        return probeSenderSmtp(cfg);
+        return probeSenderSmtp(cfg, deps.smtpConnect);
       },
     ),
   );
