@@ -6,15 +6,15 @@ import type { Connect } from './smtp';
 
 /**
  * node:tls 连接工厂：把 Node 的 TLS socket 适配成 cloudflare:sockets 的 Socket 面，
- * 让 sendMail 与 SMTP 连接探测在纯 Node 运行体（含真实投递测试）也能走 465 隐式 TLS。
+ * 让 sendMail 与 SMTP 连接探测在纯 Node 运行体（生产发信与真实投递测试共用本模块）也能走 465 隐式 TLS。
  * 子路径导出供 Node 组合根注入；Worker 入口不引用本文件，避免产物带入 node:tls/node:stream。
  */
 export const nodeTlsConnect: Connect = (address, options) => {
   if (options?.secureTransport !== 'on') {
-    throw new Error('真实投递测试要求在 options 中显式启用隐式 TLS');
+    throw new Error('Node 运行体的 SMTP 连接要求在 options 中显式启用隐式 TLS');
   }
   if (typeof address === 'string') {
-    throw new Error('真实投递测试要求 hostname/port 地址');
+    throw new Error('Node 运行体的 SMTP 连接要求 hostname/port 地址');
   }
   const socket = tlsConnect({ host: address.hostname, port: address.port, servername: address.hostname });
   const opened = new Promise<void>((resolve, reject) => {
@@ -39,5 +39,3 @@ export const nodeTlsConnect: Connect = (address, options) => {
   };
   return adapter;
 };
-
-
