@@ -18,6 +18,7 @@
  */
 
 import { makeApiError, request, statusOnlyMessage, type ApiError } from './api-client'
+import type { ModuleLifecycle } from '@unself/control-plane/types'
 
 export type { ApiError }
 export { makeApiError }
@@ -56,6 +57,8 @@ export function setMemberStatus(id: string, status: Exclude<MemberStatus, 'activ
 export interface AdminModule {
   id: string
   enabled: boolean
+  /** 生命周期事实（0016）：pending=反连记账未完成，管理端据此给「继续」入口。 */
+  lifecycle: ModuleLifecycle
   version: string | null
   /** 接入方式（#369 两态；字面量与 control-plane DEPLOY_MODES 同源清单）。 */
   mode: 'direct' | 'connect'

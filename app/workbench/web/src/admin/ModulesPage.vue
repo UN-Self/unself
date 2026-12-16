@@ -31,6 +31,13 @@ const busyId = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 /** 「新增模块」弹窗（#349 双模式）：成功即重取列表（部署/激活都在服务端落库）。 */
 const addOpen = ref(false)
+/** #420：pending 行「继续」传给弹窗的初始 id（普通新增为 null）。 */
+const addResumeId = ref<string | null>(null)
+
+function openAdd(resumeId: string | null = null): void {
+  addResumeId.value = resumeId
+  addOpen.value = true
+}
 
 function onModuleAdded(): void {
   void load()
@@ -43,6 +50,7 @@ async function onToggle(mod: AdminModule): Promise<void> {
   try {
     await toggleModule(mod.id, !mod.enabled)
     mod.enabled = !mod.enabled
+    mod.lifecycle = mod.enabled ? 'active' : 'disabled'
   } catch (err) {
     actionError.value = (err as Error).message
   } finally {
@@ -211,12 +219,12 @@ async function onRemoveConfirm(): Promise<void> {
   <div>
     <header class="page-head">
       <h1 class="page-title">模块</h1>
-      <UButton variant="primary" size="sm" data-test="add-module" @click="addOpen = true">
+      <UButton variant="primary" size="sm" data-test="add-module" @click="openAdd()">
         新增模块
       </UButton>
     </header>
 
-    <AddModuleDialog v-model="addOpen" @done="onModuleAdded" />
+    <AddModuleDialog v-model="addOpen" :resume-id="addResumeId ?? undefined" @done="onModuleAdded" />
 
     <USkeleton v-if="phase === 'loading'" class="page-skeleton" />
 
@@ -244,8 +252,11 @@ async function onRemoveConfirm(): Promise<void> {
             落点 {{ modeLabel(mod.mode) }}<template v-if="mod.mode === 'connect' && mod.entry"> · 接入 {{ mod.entry }}</template>
           </span>
         </div>
-        <span class="badge" :class="mod.enabled ? 'badge-ok' : 'badge-muted'">
-          {{ mod.enabled ? '启用中' : '已停用' }}
+        <span
+          class="badge"
+          :class="mod.lifecycle === 'pending' ? 'badge-warn' : mod.enabled ? 'badge-ok' : 'badge-muted'"
+        >
+          {{ mod.lifecycle === 'pending' ? '接入未完成' : mod.enabled ? '启用中' : '已停用' }}
         </span>
         <span
           v-if="testStatus[mod.id]"
@@ -278,10 +289,22 @@ async function onRemoveConfirm(): Promise<void> {
           设置
         </UButton>
         <span v-else class="module-noop" data-test="module-settings-empty">—</span>
+        <!-- #420：pending 不走启停（toggle 会把未完成记账直接翻成 active），改走「继续」重新生成接入码 -->
         <UButton
+          v-if="mod.lifecycle === 'pending'"
+          variant="primary"
+          size="sm"
+          data-test="module-resume"
+          @click="openAdd(mod.id)"
+        >
+          继续
+        </UButton>
+        <UButton
+          v-else
           :variant="mod.enabled ? 'outline' : 'primary'"
           size="sm"
           :disabled="busyId !== null"
+          data-test="module-toggle"
           @click="onToggle(mod)"
         >
           {{ mod.enabled ? '停用' : '启用' }}

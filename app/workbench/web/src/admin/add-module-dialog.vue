@@ -39,6 +39,8 @@ import { fetchAdminModules } from '../lib/admin-api'
 
 const props = defineProps<{
   modelValue: boolean
+  /** 从列表 pending 行「继续」进入：预填 id 并停在反连 tab（key 仍需重新生成）。 */
+  resumeId?: string
 }>()
 
 const emit = defineEmits<{
@@ -157,6 +159,10 @@ watch(
     if (open) {
       errorText.value = null
       connectStatus.value = 'idle'
+      if (props.resumeId) {
+        tab.value = 'connect'
+        connectId.value = props.resumeId
+      }
     } else {
       // 明文 key 只在本窗存活：关闭即丢弃（不写 localStorage / sessionStorage）
       connectKey.value = null
@@ -171,6 +177,7 @@ watch(
       if (copyTimer !== undefined) clearTimeout(copyTimer)
     }
   },
+  { immediate: true },
 )
 
 async function onGenerate(): Promise<void> {
@@ -185,7 +192,7 @@ async function onGenerate(): Promise<void> {
   try {
     // id 不得与已有模块重名：先问管理端列表（拿不到就交给服务端 409 兜底）
     const existing = (await fetchAdminModules().catch(() => [])) ?? []
-    if (existing.some((m) => m.id === moduleId)) {
+    if (existing.some((m) => m.id === moduleId && !(m.lifecycle === 'pending' && m.mode === 'connect'))) {
       errorText.value = moduleIdTakenMessage(moduleId)
       return
     }

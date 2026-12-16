@@ -53,6 +53,10 @@ export interface RegistryEntry {
 export const DEPLOY_MODES = ['direct', 'connect'] as const;
 export type DeployMode = (typeof DEPLOY_MODES)[number];
 
+/** 模块生命周期（0016）：pending=记账待激活（仍可拨号测试）、active=已启用、disabled=已停用。 */
+export const MODULE_LIFECYCLES = ['pending', 'active', 'disabled'] as const;
+export type ModuleLifecycle = (typeof MODULE_LIFECYCLES)[number];
+
 /**
  * 接入不变式（#348：两个平行入口——API zod 与 installer 直写——各自调用；
  * 数据层 0012 CHECK 是同一规则的构成定义）。返回人话错误，null = 合法。
