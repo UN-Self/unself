@@ -46,6 +46,8 @@ export async function recordReadReceipts(db, { channelId, userId, messageIds }) 
 
 /**
  * 回执补拉（GET /api/messages 富化）：每页一条回执 IN 查询，不 N+1。
+ * 成员可见性口径同原游标查询：当前成员 ∧ 未删 ∧ active，且入房时间不晚于消息创建。
+ * readAt 取 read_receipts.read_at（首次落库时间，重放不改写）。
  * 回 Map<messageId, {count, readBy:[{userId, username, displayName, readAt}]}>。
  */
 export async function listReadReceipts(db, messageIds) {
@@ -63,8 +65,14 @@ export async function listReadReceipts(db, messageIds) {
 			`SELECT rr.message_id, rr.user_id, rr.read_at,
 			        u.username, u.display_name
 			 FROM read_receipts rr
+			 JOIN messages m ON m.id = rr.message_id
+			 JOIN channel_members cm ON cm.channel_id = m.channel_id AND cm.user_id = rr.user_id
 			 JOIN users u ON u.id = rr.user_id
 			 WHERE rr.message_id IN (${placeholders})
+			   AND u.deleted_at IS NULL
+			   AND ${activeUserSql('u')}
+			   AND cm.joined_at <= m.created_at
+			   AND (m.sender_id IS NULL OR rr.user_id != m.sender_id)
 			 ORDER BY rr.read_at ASC, rr.user_id ASC`,
 		)
 		.bind(...ids)

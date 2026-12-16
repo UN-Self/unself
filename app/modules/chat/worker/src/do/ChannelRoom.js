@@ -289,17 +289,23 @@ export class ChannelRoom {
           userId: principal.userId,
           messageId
         });
-        if (cursor.changed) {
-          await this.broadcast(JSON.stringify({
-            protocolVersion: 1,
-            type: 'read_cursor',
-            room: { id: Number(access.room.id), kind: access.room.kind },
-            userId: principal.userId,
-            messageId: cursor.lastReadMessageId,
-            readAt: new Date().toISOString()
-          }));
+        // #376：游标只负责未读数；逐条回执单独落 read_receipts，同一 DO 请求内完成，
+        // 只在真实新增行时广播 read_receipts（不再按游标广播覆盖较早消息）。
+        const messageIds = Array.isArray(action.messageIds) ? action.messageIds : [];
+        const newlyRead = await recordReadReceipts(this.env.DB, {
+          channelId: access.room.id,
+          userId: principal.userId,
+          messageIds
+        });
+        if (newlyRead.length > 0) {
+          await this.broadcastReadReceipts(access.room, principal.userId, newlyRead);
         }
-        return Response.json({ ok: true, lastReadMessageId: cursor.lastReadMessageId, changed: cursor.changed });
+        return Response.json({
+          ok: true,
+          lastReadMessageId: cursor.lastReadMessageId,
+          changed: cursor.changed,
+          receipts: newlyRead
+        });
       }
       if (action?.type === 'pin_message') {
         const result = await pinRoomMessage(this.env, meta, action);
@@ -470,19 +476,24 @@ export class ChannelRoom {
     // 聚合广播：实际新增行>0 才发帧；重放/空批零事件。DO 是唯一写者：HTTP 面只转发，
     // 本路由 recordReadReceipts 幂等落行并算 diff——重放同批=零新增=零帧（验收锚点）。
     if (newlyRead.length > 0) {
-      const ordered = [...newlyRead].sort((left, right) => left.messageId - right.messageId);
-      const last = ordered[ordered.length - 1];
-      await this.broadcast(JSON.stringify({
-        protocolVersion: 1,
-        type: 'read_receipts',
-        room: { id: Number(access.room.id), kind: access.room.kind },
-        messageId: last.messageId,
-        userId: principal.userId,
-        readAt: last.readAt,
-        messageIds: ordered.map((item) => item.messageId)
-      }));
+      await this.broadcastReadReceipts(access.room, principal.userId, newlyRead);
     }
     return Response.json({ ok: true, broadcast: newlyRead.length > 0, receipts: newlyRead });
+  }
+
+  /** #376：逐条回执聚合广播（同一批聚成一帧，messageId=批内最大）。 */
+  async broadcastReadReceipts(room, userId, newlyRead) {
+    const ordered = [...newlyRead].sort((left, right) => left.messageId - right.messageId);
+    const last = ordered[ordered.length - 1];
+    await this.broadcast(JSON.stringify({
+      protocolVersion: 1,
+      type: 'read_receipts',
+      room: { id: Number(room.id), kind: room.kind },
+      messageId: last.messageId,
+      userId,
+      readAt: last.readAt,
+      messageIds: ordered.map((item) => item.messageId)
+    }));
   }
 
   /**

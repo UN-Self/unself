@@ -324,12 +324,6 @@ export function createChatStore(options: CreateChatStoreOptions): ChatStore {
     state.readReceipts[messageId] = { count: 1, readBy: [{ userId, username: contact?.username ?? '', displayName: contact?.displayName ?? '', readAt }] }
   }
 
-  const applyCursorFromUser = (messageId: number, userId: number, readAt: string): void => {
-    for (const message of state.messages) {
-      if (message.id <= messageId && message.sender.id !== userId) applyReceiptFromUser(message.id, userId, readAt)
-    }
-  }
-
   const findRoomList = (room: RoomKey): Channel | Dm | null => {
     if (room.kind === 'dm') return state.dms.find((d) => d.id === room.id) ?? null
     return state.channels.find((c) => c.id === room.id) ?? null
@@ -686,11 +680,6 @@ export function createChatStore(options: CreateChatStoreOptions): ChatStore {
         if (frame.userId === state.myUserId) return
         if (!state.currentRoom) return
         for (const messageId of frame.messageIds) applyReceiptFromUser(messageId, frame.userId, frame.readAt)
-      }
-      if (frame.type === 'read_cursor') {
-        if (frame.userId === state.myUserId) return
-        if (!state.currentRoom || state.currentRoom.id !== frame.room.id || state.currentRoom.kind !== frame.room.kind) return
-        applyCursorFromUser(frame.messageId, frame.userId, frame.readAt)
       }
     },
 

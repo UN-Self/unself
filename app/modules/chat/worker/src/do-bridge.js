@@ -97,12 +97,12 @@ export function submitRoomReceipts(env, { room, principal, messageIds }) {
   });
 }
 
-/** 已读游标上报：每个用户/会话只推进一个位置，DO 负责在线广播。 */
-export function submitRoomReadCursor(env, { room, principal, messageId }) {
+/** 已读上报：同一 DO 请求内推进会话游标并逐条落 read_receipts，由 DO 聚合广播。 */
+export function submitRoomReadCursor(env, { room, principal, messageId, messageIds = [] }) {
   return submitClientRoomAction(env, {
     room,
     principal,
-    action: { type: 'read_cursor', messageId: Number(messageId) },
+    action: { type: 'read_cursor', messageId: Number(messageId), messageIds },
   });
 }
 
