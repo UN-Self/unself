@@ -16,6 +16,8 @@ import { useNotifications } from './lib/use-notifications'
  *   类名只服务样式，重命名类名不再改测试
  */
 
+const props = withDefaults(defineProps<{ collapsed?: boolean }>(), { collapsed: false })
+
 const PANEL_LIMIT = 10
 
 const { items, unreadCount, error, ensureLoaded, refresh, markRead } = useNotifications()
@@ -63,7 +65,7 @@ function summarize(item: NotificationItem): string {
 </script>
 
 <template>
-  <div class="notification-bell">
+  <div class="notification-bell" :class="{ 'notification-bell-collapsed': props.collapsed }">
     <button
       type="button"
       class="notification-bell-trigger"
@@ -177,8 +179,8 @@ function summarize(item: NotificationItem): string {
 .notification-bell-panel {
   position: absolute;
   top: calc(100% + var(--unself-space-2));
-  /* 锚点用 left：桌面铃铛在 220px 左栏右侧，right 锚会把面板向左推出屏外；
-     窄屏媒体查询改 fixed 全宽，不受此影响 */
+  /* 锚点用 left：桌面铃铛在左栏（展开 220px / 折叠 56px 图标窄栏），right 锚会把面板向左推出屏外；
+     折叠态由 .notification-bell-collapsed 改 fixed 按栏右缘定位；窄屏媒体查询改 fixed 全宽 */
   left: 0;
   z-index: 41;
   display: flex;
@@ -193,6 +195,13 @@ function summarize(item: NotificationItem): string {
   border: 1px solid var(--unself-color-border);
   border-radius: var(--unself-radius-lg);
   box-shadow: var(--unself-shadow-pop);
+}
+
+/* 折叠态（#444）：固定定位按窄栏右缘展开，不覆盖图标栏 */
+.notification-bell-collapsed .notification-bell-panel {
+  position: fixed;
+  top: calc(56px + var(--unself-space-2));
+  left: 56px;
 }
 
 .notification-bell-status {
@@ -267,7 +276,8 @@ function summarize(item: NotificationItem): string {
   }
 }
 @media (max-width: 768px) {
-  .notification-bell-panel {
+  .notification-bell-panel,
+  .notification-bell-collapsed .notification-bell-panel {
     position: fixed;
     top: 48px;
     left: 0;
