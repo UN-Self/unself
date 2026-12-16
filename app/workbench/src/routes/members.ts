@@ -15,7 +15,6 @@ import {
   setMemberStatus,
   settleMemberMailStatus,
   type CreateMailProvisioner,
-  type MemberMailStatus,
   type MemberStatus,
 } from '../services/members';
 import { readSession } from '../session';
@@ -146,13 +145,15 @@ async function updateMemberStatus(
   // 需要联动邮箱（有 email 且实例配了开户，#385）：邮箱请求与本地状态更新同时发出、互不等待。
   // 本地一落库就响应（mail_status=pending）——成员立即无法登录，管理员不用等邮件服务器（超时上限 10s）；
   // 邮箱请求在后台跑完再结算成 ok / failed，成员列表刷新即可见（failed =「邮件未成功」）。
-  if (target.email !== null && provisioner !== null) {
+  const mailAddress = target.email;
+  const mailProvisioner = provisioner;
+  if (mailAddress !== null && mailProvisioner !== null) {
     // 邮箱请求先发出（不 await），结果映射也在同一 tick 完成：中间不隔任何 await，
     // 否则适配器快速失败时这个 rejection 会先成为 unhandled，再被「异步补挂」处理。
     const callMail =
       status === 'disabled'
-        ? () => provisioner.disableAccount({ email: target.email })
-        : () => provisioner.enableAccount({ email: target.email });
+        ? () => mailProvisioner.disableAccount({ email: mailAddress })
+        : () => mailProvisioner.enableAccount({ email: mailAddress });
     const mailRequest = Promise.resolve()
       .then(callMail)
       .then(
@@ -180,13 +181,13 @@ async function updateMemberStatus(
       // 邮件失败不让成员动作回 5xx：本地状态已生效，按错误轴归类写结构化失败审计
       // （member_disable_failed / member_enable_failed），由成员列表标「邮件未成功」提醒管理员
       // 自己去邮局后台处理；不做后台重试或定期对账（#385 口径）。
-      const failure = classifyProvisionerFailure(result.error, target.email);
+      const failure = classifyProvisionerFailure(result.error, mailAddress);
       await settleMemberMailStatus(db, memberId, status, 'failed');
       await audit(
         db,
         actorId,
         status === 'disabled' ? 'member_disable_failed' : 'member_enable_failed',
-        memberSyncFailureTarget(target.email, failure, result.error),
+        memberSyncFailureTarget(mailAddress, failure, result.error),
       );
     })();
     return c.json({ id: member.id, status: member.status, mail_status: member.mail_status });
