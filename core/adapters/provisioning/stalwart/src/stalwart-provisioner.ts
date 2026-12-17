@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Stalwart 0.16 MailProvisioner 实现（JMAP 对象协议，POST /jmap）。
+ * Stalwart 账户四方法与 MailProvisioner 实现（JMAP 对象协议，POST /jmap），0.16 定案、1.3.0 真机复测通过（2026-12-17）。
+ * 应用密码三方法按 Stalwart 1.3.0 真机形状实现（2026-12-17 实测），accountId 放方法参数内。
+ * apiKey 必须是【管理员角色账号】上的 API Key（permissions Inherit）：建在普通 User 账号上的 key
+ * 连 x:Domain/query 都 403（1.3.0 实测），管理权不走「恢复管理员」身份。
  * 设计依据：docs/PRODUCT_SPEC.md §6.6 决策表 + §5.7 末段 Stalwart 适配事实。
- * 只实现四方法；错误处理仅在 JMAP 调用边界，不做重试/缓存/批量优化。
+ * 错误处理仅在 JMAP 调用边界，不做重试/缓存/批量优化。
  *
  * #141 分层归位：错误契约（MailProvisionerError/Code）与内存假实现全部上提
  * @unself/contracts，本包只剩协议细节；同名符号从本包 re-export，
@@ -13,8 +16,13 @@
  */
 
 import type {
+  CreateAppPasswordInput,
+  CreateAppPasswordOutput,
   CreateMailAccountInput,
   CreateMailAccountOutput,
+  DeleteAppPasswordInput,
+  ListAppPasswordsInput,
+  ListAppPasswordsOutput,
   MailAccountEmailInput,
   MailProvisioner,
   ResetMailAccountPasswordInput,
@@ -250,6 +258,50 @@ async function requireAccount(
   return { id: accountId, permissions: parsePermissions(account['permissions']) };
 }
 
+/** 应用密码列表里的可选时间字段：缺省或 null 归一为 null，其它非字符串形状报错。 */
+function optionalTimestamp(raw: unknown, label: string): string | null {
+  if (raw === undefined || raw === null) {
+    return null;
+  }
+  if (typeof raw !== 'string') {
+    throw new MailProvisionerError(
+      'UPSTREAM_FAILURE',
+      `Stalwart JMAP ${label} 时间字段形状不对：${JSON.stringify(raw)}`,
+    );
+  }
+  return raw;
+}
+
+/** x:AppPassword/get 条目规整为对外元信息，绝不透出 secret。 */
+function parseAppPasswordSummary(raw: unknown): {
+  id: string;
+  description: string;
+  createdAt: string | null;
+  expiresAt: string | null;
+} {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new MailProvisionerError(
+      'UPSTREAM_FAILURE',
+      `Stalwart JMAP x:AppPassword/get 条目形状不对：${JSON.stringify(raw)}`,
+    );
+  }
+  const item = raw as Record<string, unknown>;
+  const id = item['id'];
+  const description = item['description'];
+  if (typeof id !== 'string' || typeof description !== 'string') {
+    throw new MailProvisionerError(
+      'UPSTREAM_FAILURE',
+      `Stalwart JMAP x:AppPassword/get 条目缺少 id/description：${JSON.stringify(raw)}`,
+    );
+  }
+  return {
+    id,
+    description,
+    createdAt: optionalTimestamp(item['createdAt'], 'x:AppPassword/get'),
+    expiresAt: optionalTimestamp(item['expiresAt'], 'x:AppPassword/get'),
+  };
+}
+
 export function createStalwartMailProvisioner(
   config: StalwartProvisionerConfig,
 ): MailProvisioner {
@@ -355,6 +407,135 @@ export function createStalwartMailProvisioner(
           ],
         ]);
         requireSetSuccess(requireResponse(jmap, 'u'), 'resetPassword', account.id);
+      }),
+
+    listAppPasswords: ({ email }: ListAppPasswordsInput): Promise<ListAppPasswordsOutput> =>
+      run('listAppPasswords', async () => {
+        const account = await requireAccount(post, email);
+        const queryJmap = await post([
+          ['x:AppPassword/query', { accountId: account.id }, 'q'],
+        ]);
+        const rawIds = requireResponse(queryJmap, 'q')['ids'];
+        if (
+          rawIds !== undefined &&
+          (!Array.isArray(rawIds) || !rawIds.every((value) => typeof value === 'string'))
+        ) {
+          throw new MailProvisionerError(
+            'UPSTREAM_FAILURE',
+            `Stalwart JMAP x:AppPassword/query 的 ids 形状不对：${JSON.stringify(rawIds)}`,
+          );
+        }
+        const ids = (rawIds as string[] | undefined) ?? [];
+        if (ids.length === 0) {
+          return { appPasswords: [] };
+        }
+        const getJmap = await post([
+          ['x:AppPassword/get', { accountId: account.id, ids }, 'g'],
+        ]);
+        const rawList = requireResponse(getJmap, 'g')['list'];
+        if (!Array.isArray(rawList)) {
+          throw new MailProvisionerError(
+            'UPSTREAM_FAILURE',
+            `Stalwart JMAP x:AppPassword/get 缺少 list 数组：${JSON.stringify(rawList)}`,
+          );
+        }
+        return { appPasswords: rawList.map(parseAppPasswordSummary) };
+      }),
+
+    createAppPassword: ({
+      email,
+      description,
+    }: CreateAppPasswordInput): Promise<CreateAppPasswordOutput> =>
+      run('createAppPassword', async () => {
+        const account = await requireAccount(post, email);
+        const trimmed = description.trim();
+        const jmap = await post([
+          [
+            'x:AppPassword/set',
+            {
+              accountId: account.id,
+              create: {
+                new1: {
+                  description: trimmed,
+                  permissions: { '@type': 'Inherit' },
+                  allowedIps: {},
+                },
+              },
+            },
+            'c',
+          ],
+        ]);
+        const created = requireSetSuccess(
+          requireResponse(jmap, 'c'),
+          'createAppPassword',
+          'new1',
+        );
+        if (typeof created['type'] === 'string') {
+          const reason =
+            typeof created['description'] === 'string' ? created['description'] : created['type'];
+          throw new MailProvisionerError(
+            'UPSTREAM_FAILURE',
+            `Stalwart JMAP createAppPassword 写入失败：${reason}`,
+          );
+        }
+        const id = created['id'];
+        const secret = created['secret'];
+        if (
+          typeof id !== 'string' ||
+          id.length === 0 ||
+          typeof secret !== 'string' ||
+          secret.length === 0
+        ) {
+          throw new MailProvisionerError(
+            'UPSTREAM_FAILURE',
+            `Stalwart JMAP createAppPassword 未返回 id/secret：${JSON.stringify(created)}`,
+          );
+        }
+        return {
+          id,
+          description: trimmed,
+          secret,
+          createdAt: optionalTimestamp(created['createdAt'], 'x:AppPassword/set'),
+        };
+      }),
+
+    deleteAppPassword: ({ email, id }: DeleteAppPasswordInput): Promise<void> =>
+      run('deleteAppPassword', async () => {
+        const account = await requireAccount(post, email);
+        const jmap = await post([
+          ['x:AppPassword/set', { accountId: account.id, destroy: [id] }, 'd'],
+        ]);
+        const body = requireResponse(jmap, 'd');
+        const notDestroyed = body['notDestroyed'];
+        if (
+          notDestroyed !== null &&
+          typeof notDestroyed === 'object' &&
+          !Array.isArray(notDestroyed) &&
+          id in (notDestroyed as Record<string, unknown>)
+        ) {
+          const failure = (notDestroyed as Record<string, unknown>)[id];
+          const details =
+            failure !== null && typeof failure === 'object'
+              ? (failure as { description?: unknown; type?: unknown })
+              : {};
+          const reason =
+            typeof details.description === 'string'
+              ? details.description
+              : typeof details.type === 'string'
+                ? details.type
+                : '未知错误';
+          throw new MailProvisionerError(
+            'UPSTREAM_FAILURE',
+            `Stalwart JMAP deleteAppPassword 删除失败：${reason}`,
+          );
+        }
+        const destroyed = body['destroyed'];
+        if (!Array.isArray(destroyed) || !destroyed.includes(id)) {
+          throw new MailProvisionerError(
+            'UPSTREAM_FAILURE',
+            `Stalwart JMAP deleteAppPassword 未返回删除结果：${JSON.stringify(destroyed)}`,
+          );
+        }
       }),
   };
 }

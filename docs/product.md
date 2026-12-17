@@ -122,7 +122,7 @@ https://team.example.com
 ### 已有资产
 | 资产 | 说明 |
 |---|---|
-| 邮箱系统 | Stalwart 0.16（新机器 23.94.152.101），域名 unself.cn（主）/ handywote.top（个人） |
+| 邮箱系统 | Stalwart 1.3（mail.unself.cn），域名 unself.cn（主）/ handywote.top（个人） |
 | 代码托管 | Gitea 1.27（NAS），git.unself.cn，现有 9 名用户 |
 | 反代 | openresty（新旧两台），80/443 已就绪 |
 | 内网 | Tailscale 全网打通（3 VPS + NAS） |

@@ -21,6 +21,24 @@ const config: StalwartProvisionerConfig = {
 const EMAIL = 'wang@example.com';
 const ACCOUNT_ID = 'acc9';
 
+/** 按请求顺序回放 methodResponses 的 fetch mock（同一方法内多次 JMAP 请求各拿各的响应）。 */
+function stubFetchSequence(responses: JmapMethodResponse[][]) {
+  const bodies: unknown[] = [];
+  let index = 0;
+  const fetchFn = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    const methodResponses = responses[index++] ?? [];
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({ methodResponses }),
+    } as Response;
+  });
+  vi.stubGlobal('fetch', fetchFn);
+  return { fetchFn, bodies };
+}
+
 /** 捕获请求体、按 methodCall 顺序回放响应的 fetch mock。 */
 function stubFetch(responses: JmapMethodResponse[], status = 200) {
   const bodies: unknown[] = [];
@@ -545,6 +563,215 @@ describe('createStalwartMailProvisioner（四方法行为，fetch mock）', () =
     });
     await vi.advanceTimersByTimeAsync(50);
     await rejection;
+  });
+
+  describe('应用密码三方法', () => {
+    it('listAppPasswords：先 query 再 get，accountId 在方法参数内，输出不含 secret', async () => {
+      const { bodies, fetchFn } = stubFetchSequence([
+        accountReadResponses({ '@type': 'Inherit' }),
+        [
+          [
+            'x:AppPassword/query',
+            { accountId: ACCOUNT_ID, ids: ['ap1', 'ap2'] },
+            'q',
+          ],
+        ],
+        [
+          [
+            'x:AppPassword/get',
+            {
+              accountId: ACCOUNT_ID,
+              list: [
+                {
+                  id: 'ap1',
+                  description: '手机邮件',
+                  secret: 'server-hashed-secret-1',
+                  createdAt: '2026-12-01T00:00:00Z',
+                  expiresAt: null,
+                  permissions: { '@type': 'Inherit' },
+                  allowedIps: {},
+                },
+                {
+                  id: 'ap2',
+                  description: '脚本',
+                  secret: 'server-hashed-secret-2',
+                  createdAt: null,
+                  expiresAt: '2027-01-01T00:00:00Z',
+                  permissions: { '@type': 'Inherit' },
+                  allowedIps: {},
+                },
+              ],
+              notFound: [],
+            },
+            'g',
+          ],
+        ],
+      ]);
+      const provisioner = createStalwartMailProvisioner(config);
+      const result = await provisioner.listAppPasswords({ email: EMAIL });
+
+      expect(bodies.length).toBe(3);
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+      expect((bodies[1] as { methodCalls: unknown }).methodCalls).toEqual([
+        ['x:AppPassword/query', { accountId: ACCOUNT_ID }, 'q'],
+      ]);
+      expect((bodies[2] as { methodCalls: unknown }).methodCalls).toEqual([
+        ['x:AppPassword/get', { accountId: ACCOUNT_ID, ids: ['ap1', 'ap2'] }, 'g'],
+      ]);
+      expect(result).toEqual({
+        appPasswords: [
+          {
+            id: 'ap1',
+            description: '手机邮件',
+            createdAt: '2026-12-01T00:00:00Z',
+            expiresAt: null,
+          },
+          {
+            id: 'ap2',
+            description: '脚本',
+            createdAt: null,
+            expiresAt: '2027-01-01T00:00:00Z',
+          },
+        ],
+      });
+      expect(JSON.stringify(result)).not.toContain('server-hashed-secret');
+      expect(result.appPasswords.every((item) => !('secret' in item))).toBe(true);
+    });
+
+    it('listAppPasswords：query 空结果直接返回空列表，不发 get', async () => {
+      const { bodies, fetchFn } = stubFetchSequence([
+        accountReadResponses({ '@type': 'Inherit' }),
+        [['x:AppPassword/query', { accountId: ACCOUNT_ID, ids: [] }, 'q']],
+      ]);
+      const provisioner = createStalwartMailProvisioner(config);
+      await expect(provisioner.listAppPasswords({ email: EMAIL })).resolves.toEqual({
+        appPasswords: [],
+      });
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      expect(bodies.length).toBe(2);
+      expect(JSON.stringify(bodies)).not.toContain('x:AppPassword/get');
+    });
+
+    it('createAppPassword：请求形状固定，返回响应里的明文 secret', async () => {
+      const secret = `app_${'a'.repeat(40)}`;
+      const { bodies } = stubFetch([
+        ...accountReadResponses({ '@type': 'Inherit' }),
+        [
+          'x:AppPassword/set',
+          { accountId: ACCOUNT_ID, created: { new1: { id: 'ap1', secret } } },
+          'c',
+        ],
+      ]);
+      const provisioner = createStalwartMailProvisioner(config);
+      const result = await provisioner.createAppPassword({
+        email: EMAIL,
+        description: '手机邮件',
+      });
+
+      expect(bodies.length).toBe(2);
+      expect((bodies[1] as { methodCalls: unknown }).methodCalls).toEqual([
+        [
+          'x:AppPassword/set',
+          {
+            accountId: ACCOUNT_ID,
+            create: {
+              new1: {
+                description: '手机邮件',
+                permissions: { '@type': 'Inherit' },
+                allowedIps: {},
+              },
+            },
+          },
+          'c',
+        ],
+      ]);
+      expect(result).toEqual({
+        id: 'ap1',
+        description: '手机邮件',
+        secret,
+        createdAt: null,
+      });
+    });
+
+    it('createAppPassword：created 是 SetError 形状时抛 UPSTREAM_FAILURE', async () => {
+      stubFetch([
+        ...accountReadResponses({ '@type': 'Inherit' }),
+        [
+          'x:AppPassword/set',
+          {
+            accountId: ACCOUNT_ID,
+            created: {
+              new1: { type: 'invalidProperties', description: '描述不合法' },
+            },
+          },
+          'c',
+        ],
+      ]);
+      const provisioner = createStalwartMailProvisioner(config);
+      await expect(
+        provisioner.createAppPassword({ email: EMAIL, description: '手机邮件' }),
+      ).rejects.toMatchObject({
+        code: 'UPSTREAM_FAILURE',
+        message: expect.stringContaining('描述不合法'),
+      });
+    });
+
+    it('deleteAppPassword：destroy 请求形状正确，销毁成功不回错', async () => {
+      const { bodies } = stubFetch([
+        ...accountReadResponses({ '@type': 'Inherit' }),
+        [
+          'x:AppPassword/set',
+          { accountId: ACCOUNT_ID, destroyed: ['ap1'] },
+          'd',
+        ],
+      ]);
+      const provisioner = createStalwartMailProvisioner(config);
+      await expect(
+        provisioner.deleteAppPassword({ email: EMAIL, id: 'ap1' }),
+      ).resolves.toBeUndefined();
+      expect(bodies.length).toBe(2);
+      expect((bodies[1] as { methodCalls: unknown }).methodCalls).toEqual([
+        ['x:AppPassword/set', { accountId: ACCOUNT_ID, destroy: ['ap1'] }, 'd'],
+      ]);
+    });
+
+    it('deleteAppPassword：notDestroyed 出现目标 id 时抛 UPSTREAM_FAILURE', async () => {
+      stubFetch([
+        ...accountReadResponses({ '@type': 'Inherit' }),
+        [
+          'x:AppPassword/set',
+          {
+            accountId: ACCOUNT_ID,
+            notDestroyed: {
+              ap1: { type: 'notFound', description: '应用密码不存在' },
+            },
+          },
+          'd',
+        ],
+      ]);
+      const provisioner = createStalwartMailProvisioner(config);
+      await expect(
+        provisioner.deleteAppPassword({ email: EMAIL, id: 'ap1' }),
+      ).rejects.toMatchObject({
+        code: 'UPSTREAM_FAILURE',
+        message: expect.stringContaining('应用密码不存在'),
+      });
+    });
+
+    it('应用密码三方法账号不存在：走 requireAccount 抛 ACCOUNT_NOT_FOUND', async () => {
+      const { fetchFn } = stubFetch([['x:Account/query', { ids: [] }, 'q']]);
+      const provisioner = createStalwartMailProvisioner(config);
+      await expect(
+        provisioner.listAppPasswords({ email: 'ghost@example.com' }),
+      ).rejects.toMatchObject({ code: 'ACCOUNT_NOT_FOUND' });
+      await expect(
+        provisioner.createAppPassword({ email: 'ghost@example.com', description: '手机邮件' }),
+      ).rejects.toMatchObject({ code: 'ACCOUNT_NOT_FOUND' });
+      await expect(
+        provisioner.deleteAppPassword({ email: 'ghost@example.com', id: 'ap1' }),
+      ).rejects.toMatchObject({ code: 'ACCOUNT_NOT_FOUND' });
+      expect(fetchFn).toHaveBeenCalledTimes(3);
+    });
   });
 });
 

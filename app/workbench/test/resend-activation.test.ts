@@ -425,7 +425,7 @@ describe('#152 重发激活邮件', () => {
     const fx = await fixture();
     const sent: MailMessage[] = [];
     const provisioner = createFakeMailProvisioner();
-    provisioner.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init' });
+    provisioner.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init', appPasswords: [] });
     const app = createApp({
       createMailSender: () => recordingSender(sent),
       createMailProvisioner: () => provisioner,
@@ -462,7 +462,7 @@ describe('#152 重发激活邮件', () => {
     const fx = await fixture();
     const pending: PendingSend[] = [];
     const provisioner = createFakeMailProvisioner();
-    provisioner.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init' });
+    provisioner.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init', appPasswords: [] });
     const app = createApp({
       createMailSender: () => gatedSender(pending),
       createMailProvisioner: () => provisioner,
@@ -515,7 +515,7 @@ describe('#152 重发激活邮件', () => {
 
     const pending: PendingSend[] = [];
     const provisioner = createFakeMailProvisioner();
-    provisioner.accounts.set('claim@example.com', { displayName: '认领者', disabled: false, password: 'init' });
+    provisioner.accounts.set('claim@example.com', { displayName: '认领者', disabled: false, password: 'init', appPasswords: [] });
     const app = createApp({
       createMailSender: () => gatedSender(pending),
       createMailProvisioner: () => provisioner,
@@ -567,7 +567,7 @@ describe('#152 重发激活邮件', () => {
     const fx = await fixture();
     const sent: MailMessage[] = [];
     const fake = createFakeMailProvisioner();
-    fake.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init' });
+    fake.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init', appPasswords: [] });
     let failFirst = true;
     const flaky = {
       ...fake,
@@ -600,7 +600,7 @@ describe('#152 重发激活邮件', () => {
   it('消费一侧收敛：同一邀请存在两条未用链接时，激活其一后另一条必被作废', async () => {
     const fx = await fixture();
     const provisioner = createFakeMailProvisioner();
-    provisioner.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init' });
+    provisioner.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init', appPasswords: [] });
     const app = createApp({
       createMailSender: () => recordingSender([]),
       createMailProvisioner: () => provisioner,
@@ -642,7 +642,7 @@ describe('#152 重发激活邮件', () => {
       releaseReset = resolve;
     });
     const fake = createFakeMailProvisioner();
-    fake.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init' });
+    fake.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init', appPasswords: [] });
     const provisioner = {
       ...fake,
       resetPassword: async (input: { email: string; password: string }) => {
@@ -701,7 +701,7 @@ describe('#152 重发激活邮件', () => {
       releaseReset = resolve;
     });
     const fake = createFakeMailProvisioner();
-    fake.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init' });
+    fake.accounts.set('m@example.com', { displayName: '成员', disabled: false, password: 'init', appPasswords: [] });
     const provisioner = {
       ...fake,
       resetPassword: async (input: { email: string; password: string }) => {

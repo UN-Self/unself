@@ -374,6 +374,7 @@ describe('邀请域 HTTP（#18）', () => {
       displayName: '已有账户',
       disabled: false,
       password: 'x',
+      appPasswords: [],
     });
     const app = createApp({ createMailProvisioner: () => provisioner });
     const { env, db, adminCookie } = await envFor(true);

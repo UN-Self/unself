@@ -17,7 +17,7 @@
 - [x] 模块 token 里的 sub 是核心内部的稳定用户 id；`issuer + sub` 的映射只存在核心。（2026-09-23 对齐：签发只写 sub=内部 uid）
 - [ ] 成员一停用就立刻广播踢人事件，token 短时效只是兜底上限；登出由壳清掉会话再广播，外部身份源的 SLO 先缓一缓。
 - [x] 第一个管理员靠一次性 setup token 产生，用完立刻失效，这条路直接封死。（2026-09-23 对齐：#165 加固 + `one_time_tokens` 迁移）
-- [ ] 邮箱开户、密码管理、应用专用密码和离职停用都走可选的 Provisioning 适配器；支持 Stalwart API、SCIM 或 Webhook，但这些不是 OIDC 的职责。
+- [x] 邮箱开户、密码管理、应用专用密码和离职停用都走可选的 Provisioning 适配器；支持 Stalwart API、SCIM 或 Webhook，但这些不是 OIDC 的职责。（2026-12-17 对齐：Stalwart 适配器七方法齐——开户 / 停用 / 启用 / 重置密码 / 应用密码 列表 / 创建 / 删除；应用密码由管理员 API key 代成员调 JMAP，创建者记为成员本人，明文只在创建响应里返回一次，不落库）
 
 入门的门型与身份-邮件组合按下表定案。
 
@@ -43,7 +43,8 @@
 
 - [x] 本团队这套 Stalwart 参考部署有 SMTP、IMAP、DNS 和外发基础设施。
 - [x] 平台上的邮件能力 = 运行时邮件配置（/admin/settings mail 段）+ SMTP 发信和 Stalwart 开户适配器；撑起入职激活（开户 + 激活链接）和通知邮件；邮件模板只做三个 render——`account_ready` / `invite_result` / `module_toggled`（`core/adapters/mail-smtp/src/templates.ts`），站内通知另外有 `invite_pending`，**没有独立的欢迎信**；Git 事件投递放到 M3。（2026-09-15 对齐）
-- [ ] Stalwart 适配器支持可选的开户、禁用、应用密码和限速管理。
+- [x] Stalwart 适配器支持可选的开户、禁用、应用密码和限速管理。（2026-12-17 对齐：开户 / 停用 / 启用 / 重置密码 / 应用密码三方法按 Stalwart 1.3.0 真机形状落地并实测；限速管理未做）
+- [x] 成员在个人设置里自助管理自己工作邮箱的应用密码：列表、创建、删除；创建后明文只显示一次，删除要站内二次确认；前提是邮件轴已开且成员有工作邮箱，管理员的 API key 要带 `impersonate` 权限。应用密码引导页保留，作为区块下方的入口。（2026-12-17 对齐：`/api/me/app-password` 三端点 + `MailAppPasswords.vue`）
 - [x] 没配邮件的时候，平台照样能跑，通知默认走站内通知。（2026-09-23 对齐：M1 最小版（弱化形态）实机验收通过，见 issue #22）
 - [ ] 邮局和 OIDC Provider 可以是同一个服务，也可以完全分开。
 

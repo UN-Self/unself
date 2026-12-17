@@ -625,7 +625,7 @@ async function refreshMe(): Promise<void> {
           name="stalwart-apikey"
           type="password"
           :placeholder="stalwartApiKeyConfigured ? SECRET_MASK : '未配置'"
-          :hint="stalwartApiKeyConfigured ? '已配置，留空表示不修改' : '尚未配置'"
+          :hint="stalwartApiKeyConfigured ? '已配置，留空表示不修改' : '尚未配置；要建在管理员角色的账号上（Stalwart 1.3 实测），成员才能自助管理应用密码'"
         />
         <UInput v-model="stalwartDomain" label="邮箱域名" name="stalwart-domain" placeholder="example.com" />
         <UInput
@@ -634,7 +634,7 @@ async function refreshMe(): Promise<void> {
           name="stalwart-portal"
           type="url"
           placeholder="留空 = 按邮箱域名自动推导"
-          hint="成员「应用密码说明页」的跳转目标；留空则按邮箱域名推导（https://mail.&lt;域名&gt;）。"
+          hint="成员个人设置里「邮件应用密码」区块下方的说明页跳转目标；留空则按邮箱域名推导（https://mail.&lt;域名&gt;）。"
         />
       </SettingsConfigDialog>
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { MailProvisioner } from '@unself/contracts';
-import { MailProvisionerError } from '@unself/contracts';
+import { createFakeMailProvisioner, MailProvisionerError } from '@unself/contracts';
 import type { MailMessage } from '@unself/mail-smtp';
 import { describe, expect, it } from 'vitest';
 
@@ -91,6 +91,9 @@ function fakeProvisioner(calls: string[]): MailProvisioner {
       calls.push(`enable:${email}`);
     },
     resetPassword: async () => undefined,
+    listAppPasswords: async () => ({ appPasswords: [] }),
+    createAppPassword: async () => ({ id: 'ap_0', description: '', secret: '', createdAt: null }),
+    deleteAppPassword: async () => undefined,
   };
 }
 
@@ -310,6 +313,9 @@ describe('管理端成员生命周期（#49）', () => {
         throw errors[i]!;
       },
       resetPassword: async () => undefined,
+      listAppPasswords: async () => ({ appPasswords: [] }),
+      createAppPassword: async () => ({ id: 'ap_0', description: '', secret: '', createdAt: null }),
+      deleteAppPassword: async () => undefined,
     };
     const app = createApp({
       createMailProvisioner: () => flakyProvisioner,
@@ -615,5 +621,171 @@ describe('应用密码说明页能力（#168）', () => {
     );
     expect(weakRes.status).toBe(200);
     expect(await weakRes.json()).toMatchObject({ mailEnabled: false, mailPortalUrl: null });
+  });
+});
+
+describe('成员自助管理应用密码', () => {
+  const STALWART_CONFIG = {
+    enabled: true,
+    baseUrl: 'https://mail.example.com',
+    apiKey: 'k',
+    domain: 'example.com',
+  };
+
+  async function configuredEnv() {
+    const fake = createFakeMailProvisioner();
+    await fake.createAccount({ emailPrefix: 'member', displayName: '成员' });
+    const app = createApp({ createMailProvisioner: () => fake });
+    const base = await envFor();
+    base.db.run(
+      'INSERT INTO instance_config (key, value) VALUES (?, ?)',
+      'mail_stalwart',
+      JSON.stringify(STALWART_CONFIG),
+    );
+    return { app, fake, ...base };
+  }
+
+  it('没有工作邮箱的成员读取应用密码返回 404', async () => {
+    const app = createApp({
+      createMailProvisioner: () => {
+        throw new Error('mail provisioner must not be constructed');
+      },
+    });
+    const { env, db, memberCookie } = await envFor();
+    db.run("UPDATE users SET email = NULL WHERE id = 'u_member'");
+
+    const res = await app.request(
+      'https://team.example.com/api/me/app-password',
+      { headers: { cookie: memberCookie } },
+      env,
+    );
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { error: string }).error).toContain('工作邮箱');
+  });
+
+  it('邮件服务未开启时读取应用密码返回 503', async () => {
+    const app = createApp({
+      createMailProvisioner: () => {
+        throw new Error('mail provisioner must not be constructed');
+      },
+    });
+    const { env, memberCookie } = await envFor();
+
+    const res = await app.request(
+      'https://team.example.com/api/me/app-password',
+      { headers: { cookie: memberCookie } },
+      env,
+    );
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: string }).error).toContain('邮件服务未开启');
+  });
+
+  it('创建应用密码只返回一次 secret，列表和审计都不含明文', async () => {
+    const { app, env, db, memberCookie } = await configuredEnv();
+
+    const created = await app.request(
+      'https://team.example.com/api/me/app-password',
+      {
+        method: 'POST',
+        headers: { cookie: memberCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ description: '我的设备' }),
+      },
+      env,
+    );
+    expect(created.status).toBe(200);
+    const createdBody = (await created.json()) as {
+      id: string;
+      description: string;
+      secret: string;
+      createdAt: string | null;
+    };
+    expect(createdBody.description).toBe('我的设备');
+    expect(createdBody.secret.startsWith('app_')).toBe(true);
+
+    const listed = await app.request(
+      'https://team.example.com/api/me/app-password',
+      { headers: { cookie: memberCookie } },
+      env,
+    );
+    expect(listed.status).toBe(200);
+    const listedText = await listed.text();
+    expect(listedText).not.toContain(createdBody.secret);
+    expect(JSON.parse(listedText)).toMatchObject({
+      appPasswords: [
+        {
+          id: createdBody.id,
+          description: '我的设备',
+          createdAt: createdBody.createdAt,
+        },
+      ],
+    });
+
+    const auditRows = db.query<Record<string, unknown>>('SELECT * FROM audit_log ORDER BY id');
+    expect(auditRows).toEqual([
+      expect.objectContaining({
+        actor: 'u_member',
+        action: 'app_password_created',
+        target: createdBody.id,
+      }),
+    ]);
+    expect(JSON.stringify(auditRows)).not.toContain(createdBody.secret);
+  });
+
+  it('删除应用密码后列表不再包含该条目并写审计', async () => {
+    const { app, env, db, memberCookie } = await configuredEnv();
+    const created = await app.request(
+      'https://team.example.com/api/me/app-password',
+      {
+        method: 'POST',
+        headers: { cookie: memberCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ description: '手机' }),
+      },
+      env,
+    );
+    const createdBody = (await created.json()) as { id: string };
+
+    const deleted = await app.request(
+      `https://team.example.com/api/me/app-password/${createdBody.id}`,
+      { method: 'DELETE', headers: { cookie: memberCookie } },
+      env,
+    );
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toEqual({ ok: true });
+
+    const listed = await app.request(
+      'https://team.example.com/api/me/app-password',
+      { headers: { cookie: memberCookie } },
+      env,
+    );
+    expect(await listed.json()).toEqual({ appPasswords: [] });
+
+    expect(
+      db.first<{ actor: string; action: string; target: string | null }>(
+        "SELECT actor, action, target FROM audit_log WHERE action = 'app_password_deleted'",
+      ),
+    ).toEqual({ actor: 'u_member', action: 'app_password_deleted', target: createdBody.id });
+  });
+
+  it('停用成员读取应用密码返回 403', async () => {
+    const { app, env, db, memberCookie } = await configuredEnv();
+    db.run("UPDATE users SET status = 'disabled' WHERE id = 'u_member'");
+
+    const res = await app.request(
+      'https://team.example.com/api/me/app-password',
+      { headers: { cookie: memberCookie } },
+      env,
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it('匿名读取应用密码返回 401', async () => {
+    const { app, env } = await configuredEnv();
+
+    const res = await app.request(
+      'https://team.example.com/api/me/app-password',
+      {},
+      env,
+    );
+    expect(res.status).toBe(401);
   });
 });

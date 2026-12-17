@@ -67,4 +67,44 @@ describe('mail-provisioner 错误契约（#141）', () => {
     ).rejects.toMatchObject({ code: 'ACCOUNT_EXISTS' });
     expect(createFakeMailProvisioner().calls).toEqual([]);
   });
+
+  it('假实现应用密码：create 返回一次性 secret，list 只回元信息并记录调用', async () => {
+    const provisioner: MailProvisioner = createFakeMailProvisioner();
+    const { email } = await provisioner.createAccount({ emailPrefix: 'u1', displayName: '一' });
+    const created = await provisioner.createAppPassword({ email, description: '手机邮件' });
+    expect(created.secret).toMatch(/^app_[0-9a-f]{40}$/);
+    expect(created).toMatchObject({ description: '手机邮件', createdAt: expect.any(String) });
+
+    const listed = await provisioner.listAppPasswords({ email });
+    expect(listed).toEqual({
+      appPasswords: [
+        {
+          id: created.id,
+          description: '手机邮件',
+          createdAt: created.createdAt,
+          expiresAt: null,
+        },
+      ],
+    });
+    expect(JSON.stringify(listed)).not.toContain(created.secret);
+    expect((provisioner as ReturnType<typeof createFakeMailProvisioner>).calls.map((call) => call.method)).toEqual([
+      'createAccount',
+      'createAppPassword',
+      'listAppPasswords',
+    ]);
+  });
+
+  it('假实现删除应用密码：不存在的 id 抛 ACCOUNT_NOT_FOUND，存在则从列表移除', async () => {
+    const provisioner: MailProvisioner = createFakeMailProvisioner();
+    const { email } = await provisioner.createAccount({ emailPrefix: 'u2', displayName: '二' });
+    const created = await provisioner.createAppPassword({ email, description: '脚本' });
+    await expect(
+      provisioner.deleteAppPassword({ email, id: 'ap_missing' }),
+    ).rejects.toMatchObject({ code: 'ACCOUNT_NOT_FOUND' });
+
+    await expect(
+      provisioner.deleteAppPassword({ email, id: created.id }),
+    ).resolves.toBeUndefined();
+    await expect(provisioner.listAppPasswords({ email })).resolves.toEqual({ appPasswords: [] });
+  });
 });
