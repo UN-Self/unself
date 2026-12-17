@@ -5,6 +5,7 @@ import { RouterLink, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowUpRight, KeyRound, LayoutDashboard, UserRound } from 'lucide-vue-next'
 import { UCard, USkeleton } from '@unself/ui'
 import ProfileSettings from './ProfileSettings.vue'
+import MailAppPasswords from './MailAppPasswords.vue'
 import { fetchMe, type SessionUser } from './lib/session-api'
 
 const router = useRouter()
@@ -46,6 +47,7 @@ function updateProfile(patch: { name?: string; avatarUrl?: string }) {
         <UCard v-if="mailEnabled">
           <section aria-labelledby="security-title" class="settings-section">
             <div class="settings-section-title"><KeyRound :size="20" aria-hidden="true" /><h2 id="security-title">账户与安全</h2></div>
+            <MailAppPasswords />
             <RouterLink to="/app-password" class="settings-account-link"><span>邮件应用密码</span><ArrowUpRight :size="18" aria-hidden="true" /></RouterLink>
           </section>
         </UCard>

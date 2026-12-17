@@ -18,6 +18,7 @@ import { registerNotificationRoutes } from './routes/notifications';
 import { registerConnectRoutes } from './routes/connect';
 import { registerAvatarRoutes } from './routes/avatar';
 import type { AvatarStore } from './services/avatar-store';
+import { registerAppPasswordRoutes } from './routes/app-password';
 import { registerProfileRoutes } from './routes/profile';
 import { registerSettingsRoutes } from './routes/settings';
 import { registerMailTestRoutes } from './routes/mail-test';
@@ -90,6 +91,7 @@ export function createApp(dependencies: CoreApiDependencies = {}) {
   app.get('/api/health', (c) => c.json({ ok: true, service: 'workbench' }));
 
   registerProfileRoutes(app, dependencies);
+  registerAppPasswordRoutes(app, dependencies);
   registerAvatarRoutes(app, dependencies);
 
   // ---------------------------------------------------------------------------

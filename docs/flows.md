@@ -65,6 +65,10 @@ flowchart TB
 
 邮件是两根轴：`mail_stalwart`（开户）和 `mail_smtp`（发信），没有 `mail` 这一行。设置读一次 `GET /api/admin/settings`，`enabled` 必须显式 true，缺省当关；邀请状态同时返回 `mailEnabled` / `smtpEnabled`。工作邮箱前缀只跟开户轴走；个人邮箱在任一轴开启时必填——只开快发信、没开开户时前缀可不填，个人邮箱仍要填。设置页三行：OIDC、邮箱管理、通知发信。
 
+## 链路 1b：成员自助管理应用密码
+
+成员在个人设置「账户与安全」里管自己工作邮箱的应用密码（给第三方邮件客户端用的独立密码）。页面只认核心：`GET /api/me` 说 `mailEnabled` 才渲染区块，区块内走 `/api/me/app-password` 三端点（列表 / 创建 / 删除）。核心先查成员行有没有工作邮箱（没有 → 404），再拿 `mail_stalwart` 段装配 provisioner（没开 → 503），然后以**管理员 API key 代成员**调 Stalwart JMAP `x:AppPassword`（管理员 key 需带 `impersonate` 权限；服务器把创建者记为成员本人）。列表只回元信息；创建的明文只在这一次响应里返回，核心不落库、不进审计、不写日志，成员当场复制保存；删除立即生效，用它的客户端马上不能收发。引导页 `/app-password` 保留，是区块下方的入口。
+
 ## 链路 2：一条消息的"已读回执"（二次开发核心）
 
 ```mermaid

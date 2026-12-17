@@ -107,6 +107,9 @@ describe('#188 S4：account_ready 落库脱敏（批准真链路）', () => {
         disableAccount: async () => undefined,
         enableAccount: async () => undefined,
         resetPassword: async () => undefined,
+        listAppPasswords: async () => ({ appPasswords: [] }),
+        createAppPassword: async () => ({ id: 'ap_0', description: '', secret: '', createdAt: null }),
+        deleteAppPassword: async () => undefined,
       }),
       createMailSender: () => ({
         send: async (message: MailMessage) => {

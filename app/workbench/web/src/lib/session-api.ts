@@ -96,3 +96,38 @@ export async function uploadMyAvatar(file: File): Promise<string> {
 export async function removeMyAvatar(): Promise<string> {
   return (await request<{ avatarUrl: string }>('/api/me/avatar', { method: 'DELETE' })).avatarUrl
 }
+
+/** 邮件应用密码条目（expiresAt 不向前端透出）。 */
+export interface AppPassword {
+  id: string
+  description: string
+  createdAt: string | null
+}
+
+/** 列出当前成员的工作邮箱应用密码。 */
+export async function listAppPasswords(): Promise<AppPassword[]> {
+  const result = await request<{ appPasswords?: Array<AppPassword & { expiresAt?: string | null }> }>(
+    '/api/me/app-password',
+  )
+  return (result?.appPasswords ?? []).map(({ id, description, createdAt }) => ({ id, description, createdAt }))
+}
+
+/** 创建应用密码；secret 只在本次响应返回，之后无法再取。 */
+export async function createAppPassword(
+  description: string,
+): Promise<{ id: string; description: string; secret: string }> {
+  const result = await request<{ id: string; description: string; secret: string; createdAt?: string | null }>(
+    '/api/me/app-password',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ description }),
+    },
+  )
+  return { id: result.id, description: result.description, secret: result.secret }
+}
+
+/** 删除应用密码。 */
+export async function deleteAppPassword(id: string): Promise<void> {
+  await send(`/api/me/app-password/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}

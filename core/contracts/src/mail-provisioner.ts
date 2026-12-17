@@ -30,14 +30,62 @@ export const ResetMailAccountPasswordInputSchema = MailAccountEmailInputSchema.e
 
 export type ResetMailAccountPasswordInput = z.infer<typeof ResetMailAccountPasswordInputSchema>;
 
+/** 列出某工作邮箱账户下的应用密码（结果只含元信息，不含 secret）。 */
+export const ListAppPasswordsInputSchema = MailAccountEmailInputSchema;
+
+export type ListAppPasswordsInput = z.infer<typeof ListAppPasswordsInputSchema>;
+
+/** 应用密码列表输出：条目不含哈希或明文 secret。 */
+export const ListAppPasswordsOutputSchema = z.object({
+  appPasswords: z.array(
+    z.object({
+      id: z.string(),
+      description: z.string(),
+      createdAt: z.string().nullable(),
+      expiresAt: z.string().nullable(),
+    }),
+  ),
+});
+
+export type ListAppPasswordsOutput = z.infer<typeof ListAppPasswordsOutputSchema>;
+
+/** 创建应用密码所需的信息；description 去首尾空白后 1–60 字符。 */
+export const CreateAppPasswordInputSchema = MailAccountEmailInputSchema.extend({
+  description: z.string().trim().min(1).max(60),
+});
+
+export type CreateAppPasswordInput = z.infer<typeof CreateAppPasswordInputSchema>;
+
+/** 创建应用密码的输出；secret 只在这一次响应里返回明文。 */
+export const CreateAppPasswordOutputSchema = z.object({
+  id: z.string(),
+  description: z.string(),
+  secret: z.string(),
+  createdAt: z.string().nullable(),
+});
+
+export type CreateAppPasswordOutput = z.infer<typeof CreateAppPasswordOutputSchema>;
+
+/** 删除应用密码所需的信息。 */
+export const DeleteAppPasswordInputSchema = MailAccountEmailInputSchema.extend({
+  id: z.string(),
+});
+
+export type DeleteAppPasswordInput = z.infer<typeof DeleteAppPasswordInputSchema>;
+
 /**
  * 可选邮件系统的账户开通能力。失败一律由实现抛出；错误面 = 下方的 MailProvisionerError。
+ *
+ * 应用密码由管理员凭据代用户管理，创建者记为用户本人；secret 只在创建响应返回一次。
  */
 export interface MailProvisioner {
   createAccount(input: CreateMailAccountInput): Promise<CreateMailAccountOutput>;
   disableAccount(input: MailAccountEmailInput): Promise<void>;
   enableAccount(input: MailAccountEmailInput): Promise<void>;
   resetPassword(input: ResetMailAccountPasswordInput): Promise<void>;
+  listAppPasswords(input: ListAppPasswordsInput): Promise<ListAppPasswordsOutput>;
+  createAppPassword(input: CreateAppPasswordInput): Promise<CreateAppPasswordOutput>;
+  deleteAppPassword(input: DeleteAppPasswordInput): Promise<void>;
 }
 
 /**
@@ -89,8 +137,21 @@ export class MailProvisionerError extends Error {
  * 核心层测试无需为此依赖具体适配器包（#141）。
  */
 export interface FakeMailCall {
-  method: 'createAccount' | 'disableAccount' | 'enableAccount' | 'resetPassword';
-  input: CreateMailAccountInput | MailAccountEmailInput | ResetMailAccountPasswordInput;
+  method:
+    | 'createAccount'
+    | 'disableAccount'
+    | 'enableAccount'
+    | 'resetPassword'
+    | 'listAppPasswords'
+    | 'createAppPassword'
+    | 'deleteAppPassword';
+  input:
+    | CreateMailAccountInput
+    | MailAccountEmailInput
+    | ResetMailAccountPasswordInput
+    | ListAppPasswordsInput
+    | CreateAppPasswordInput
+    | DeleteAppPasswordInput;
 }
 
 export interface FakeMailProvisioner extends MailProvisioner {
@@ -99,7 +160,17 @@ export interface FakeMailProvisioner extends MailProvisioner {
   /** 内存中的账户（email → 状态与密码），测试可读。 */
   readonly accounts: Map<
     string,
-    { displayName: string; disabled: boolean; password: string }
+    {
+      displayName: string;
+      disabled: boolean;
+      password: string;
+      appPasswords: Array<{
+        id: string;
+        description: string;
+        secret: string;
+        createdAt: string | null;
+      }>;
+    }
   >;
 }
 
@@ -107,12 +178,33 @@ export function createFakeMailProvisioner(): FakeMailProvisioner {
   const calls: FakeMailCall[] = [];
   const accounts = new Map<
     string,
-    { displayName: string; disabled: boolean; password: string }
+    {
+      displayName: string;
+      disabled: boolean;
+      password: string;
+      appPasswords: Array<{
+        id: string;
+        description: string;
+        secret: string;
+        createdAt: string | null;
+      }>;
+    }
   >();
+  let appPasswordSeq = 0;
 
   const requireAccount = (
     email: string,
-  ): { displayName: string; disabled: boolean; password: string } => {
+  ): {
+    displayName: string;
+    disabled: boolean;
+    password: string;
+    appPasswords: Array<{
+      id: string;
+      description: string;
+      secret: string;
+      createdAt: string | null;
+    }>;
+  } => {
     const account = accounts.get(email);
     if (!account) {
       throw new MailProvisionerError('ACCOUNT_NOT_FOUND', `邮箱账户 ${email} 不存在`);
@@ -133,6 +225,7 @@ export function createFakeMailProvisioner(): FakeMailProvisioner {
         displayName: input.displayName,
         disabled: false,
         password: 'fake-initial',
+        appPasswords: [],
       });
       return { email };
     },
@@ -147,6 +240,42 @@ export function createFakeMailProvisioner(): FakeMailProvisioner {
     async resetPassword(input: ResetMailAccountPasswordInput): Promise<void> {
       calls.push({ method: 'resetPassword', input });
       requireAccount(input.email).password = input.password;
+    },
+    async listAppPasswords(input: ListAppPasswordsInput): Promise<ListAppPasswordsOutput> {
+      calls.push({ method: 'listAppPasswords', input });
+      const account = requireAccount(input.email);
+      return {
+        appPasswords: account.appPasswords.map(({ id, description, createdAt }) => ({
+          id,
+          description,
+          createdAt,
+          expiresAt: null,
+        })),
+      };
+    },
+    async createAppPassword(input: CreateAppPasswordInput): Promise<CreateAppPasswordOutput> {
+      calls.push({ method: 'createAppPassword', input });
+      const account = requireAccount(input.email);
+      const id = `ap_${++appPasswordSeq}`;
+      const secret = `app_${(
+        crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '')
+      ).slice(0, 40)}`;
+      const description = input.description.trim();
+      const createdAt = new Date().toISOString();
+      account.appPasswords.push({ id, description, secret, createdAt });
+      return { id, description, secret, createdAt };
+    },
+    async deleteAppPassword(input: DeleteAppPasswordInput): Promise<void> {
+      calls.push({ method: 'deleteAppPassword', input });
+      const account = requireAccount(input.email);
+      const index = account.appPasswords.findIndex((item) => item.id === input.id);
+      if (index === -1) {
+        throw new MailProvisionerError(
+          'ACCOUNT_NOT_FOUND',
+          `邮箱账户 ${input.email} 不存在应用密码 ${input.id}`,
+        );
+      }
+      account.appPasswords.splice(index, 1);
     },
   };
 }
