@@ -20,6 +20,12 @@ export const SdkMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('notify'), title: z.string(), body: z.string().optional() }),
   /** 切换到指定主题模式。 */
   z.object({ type: z.literal('theme'), mode: z.enum(['light', 'dark']) }),
+  /** 壳在真正销毁模块 iframe 前询问是否允许卸载（壳 → 模块）。 */
+  z.object({ type: z.literal('before-unmount') }),
+  /** 模块允许卸载（模块 → 壳）。 */
+  z.object({ type: z.literal('unmount-ok') }),
+  /** 模块拒绝卸载，壳必须保留当前模块（模块 → 壳）。 */
+  z.object({ type: z.literal('unmount-cancel') }),
 ]);
 
 export type SdkMessage = z.infer<typeof SdkMessageSchema>;

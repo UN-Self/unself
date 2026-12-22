@@ -64,8 +64,10 @@ export function useModuleFrame(
   /** iframe 模板 ref：挂载/重挂期间会短暂为空，挂桥前必须确认就位。 */
   const frameEl = ref<HTMLIFrameElement | null>(null)
 
-  const frameSrc = computed(() => (module.value ? moduleFrameSrc(module.value) : null))
-  const frameKey = computed(() => `${module.value?.id ?? 'none'}#${frameReload.value}`)
+  /** 已接受的当前模块：切换被模块取消时保持旧帧不换（§8 卸载前确认）。 */
+  const acceptedModule = ref<RegistryModule | null>(module.value)
+  const frameSrc = computed(() => (acceptedModule.value ? moduleFrameSrc(acceptedModule.value) : null))
+  const frameKey = computed(() => `${acceptedModule.value?.id ?? 'none'}#${frameReload.value}`)
 
   let bridge: BridgeHandle | null = null
   /** 通道 A（§6.5.5）直注句柄：与桥同生命周期，detach 拆掉旧 iframe 的 load 监听。 */
@@ -142,13 +144,32 @@ export function useModuleFrame(
   /** 切回前台时若仍在握手（含后台超时未判失败），重新进入握手并重新计时（#446）。 */
   watch(active, (isActive) => {
     if (!isActive) return
-    if (!module.value) return
+    if (!acceptedModule.value) return
     if (frameState.value === 'handshaking') enterHandshaking()
   })
+
+  /**
+   * 真正销毁 iframe 前的统一确认入口（§8）：未就绪/未挂桥时无需拦截，
+   * 就绪态向模块发 before-unmount，模块返回 unmount-cancel 则不得卸载。
+   */
+  async function requestUnmount(): Promise<'ok' | 'cancel'> {
+    if (!bridge || frameState.value !== 'ready') return 'ok'
+    return bridge.requestUnmount()
+  }
 
   watch(
     module,
     async (mod) => {
+      const previous = acceptedModule.value
+      const switching = previous?.id !== mod?.id
+      if (switching && previous !== null) {
+        const answer = await requestUnmount()
+        // 模块拒绝卸载（有未保存内容）：留在当前模块不切，旧帧与桥原样保留
+        if (answer === 'cancel') return
+        // 等待确认期间模块又被改走：交给最新一轮 watch 处理
+        if (module.value !== mod) return
+      }
+      acceptedModule.value = mod
       detachBridge()
       detachFrameTokens()
       clearHandshakeTimer()
@@ -169,7 +190,7 @@ export function useModuleFrame(
     if (frameEl.value) return Promise.resolve(frameEl.value)
     return new Promise((resolve) => {
       let stopFrame = () => {}
-      const stopActive = watch(module, () => {
+      const stopActive = watch(acceptedModule, () => {
         stopFrame()
         resolve(null)
       })
@@ -200,7 +221,7 @@ export function useModuleFrame(
     const iframe = await waitForFrameEl()
     if (!iframe) return
     // 等待期间用户可能已切换模块：交给新模块的 watch 处理
-    if (module.value !== mod) return
+    if (acceptedModule.value !== mod) return
     detachBridge()
     detachFrameTokens()
     const tokens = currentTokens
@@ -241,8 +262,11 @@ export function useModuleFrame(
    * 重挂后对新 iframe 重新挂桥——旧消息不再丢失（#71 根因 2）。
    */
   async function retryFrame(): Promise<void> {
-    const mod = module.value
+    const mod = acceptedModule.value
     if (!mod) return
+    // 同 id 再点会销毁旧 iframe 重挂：就绪态先问模块是否允许卸载（§8）
+    if ((await requestUnmount()) === 'cancel') return
+    if (acceptedModule.value !== mod) return
     frameError.value = null
     enterHandshaking()
     detachBridge()
@@ -258,5 +282,15 @@ export function useModuleFrame(
     clearHandshakeTimer()
   })
 
-  return { frameState, frameError, frameSrc, frameKey, frameEl, retryFrame, applyTokens, retokens }
+  return {
+    frameState,
+    frameError,
+    frameSrc,
+    frameKey,
+    frameEl,
+    retryFrame,
+    applyTokens,
+    retokens,
+    requestUnmount,
+  }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-export { createModuleSDK, decodeJwtPayload } from './client.js';
+export { createModuleSDK, decodeJwtPayload, isBeforeUnmountEvent, UNMOUNT_TIMEOUT_MS } from './client.js';
 export type { CreateModuleSDKOptions, ModuleSDK } from './client.js';
 // 主题语义名 → CSS 变量名单点转换（§6.5.3）：本地再导出，保证 .d.ts 自包含。
 export { tokenCssName } from './theme.js';
