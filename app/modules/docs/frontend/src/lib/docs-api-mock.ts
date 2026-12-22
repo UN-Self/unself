@@ -11,10 +11,21 @@
  */
 import { DocsApiError, type DocsApi } from './docs-api'
 import type { CommentsApi, DocComment } from './docs-comments-api'
-import type { CreateDocRequest, Doc, DocDraft, DocRole, SaveRequest, SaveResult } from './docs-types'
+import type { DocMember, ShareApi, ShareUser } from './docs-share-api'
+import type {
+  AccessLevel,
+  CreateDocRequest,
+  Doc,
+  DocDraft,
+  DocRole,
+  MemberRole,
+  SaveRequest,
+  SaveResult,
+} from './docs-types'
 
 // 类型定义在 docs-comments-api.ts（HTTP 边界）；这里 re-export 保持既有 import 路径不破
 export type { CommentsApi, DocComment } from './docs-comments-api'
+export type { DocMember, ShareApi, ShareUser } from './docs-share-api'
 
 /** mock 额外暴露的「夹具开关」，只在原型/测试里用，不属于 DocsApi。 */
 export interface MockDocsApi extends DocsApi {
@@ -56,6 +67,7 @@ const SEED: Doc = {
   createdAt: '2026-11-17T10:00:00.000Z',
   updatedAt: '2026-11-17T10:00:00.000Z',
   role: 'owner',
+  access: 'private',
 }
 
 function nowIso(): string {
@@ -100,6 +112,7 @@ export function createMockDocsApi(seed: Doc = SEED): MockDocsApi {
         createdAt: nowIso(),
         updatedAt: nowIso(),
         role: 'owner',
+        access: 'private',
       }
       return { ...doc }
     },
@@ -160,6 +173,84 @@ export function createMockCommentsApi(seed: DocComment[] = []): CommentsApi {
           item.id === commentId && item.deletedAt == null ? { ...item, deletedAt: nowIso() } : item,
         ),
       )
+    },
+  }
+}
+
+
+/** 共享面板默认目录（mock 自证渲染用）。 */
+const MOCK_USERS: ShareUser[] = [
+  { userId: 'u_1', displayName: '我', avatarUrl: null },
+  { userId: 'u_2', displayName: '张三', avatarUrl: null },
+  { userId: 'u_3', displayName: '李四', avatarUrl: null },
+  { userId: 'u_4', displayName: '王五', avatarUrl: null },
+]
+
+export interface MockShareApiOptions {
+  /** 当前文档 owner（不能被加为成员）；默认 u_1。 */
+  ownerId?: string
+  /** 各文档的初始成员行。 */
+  seed?: Record<string, DocMember[]>
+  /** 目录用户；默认含 u_2 / u_3 / u_4。 */
+  users?: ShareUser[]
+}
+
+/** 共享面板的 mock（issue #448 D17）：成员增删改 + 三档 access + 目录搜索。 */
+export function createMockShareApi(options: MockShareApiOptions = {}): ShareApi {
+  const ownerId = options.ownerId ?? 'u_1'
+  const users = options.users ?? MOCK_USERS
+  const store = new Map<string, DocMember[]>()
+  if (options.seed !== undefined) {
+    for (const [docId, list] of Object.entries(options.seed)) {
+      store.set(docId, list.map((item) => ({ ...item })))
+    }
+  }
+
+  return {
+    async listMembers(docId: string): Promise<DocMember[]> {
+      return (store.get(docId) ?? []).map((item) => ({ ...item }))
+    },
+
+    async setMember(docId: string, userId: string, role: MemberRole): Promise<DocMember> {
+      if (role !== 'editor' && role !== 'viewer') throw new DocsApiError('invalid_request', 400)
+      if (userId === ownerId) throw new DocsApiError('invalid_request', 400)
+      const list = store.get(docId) ?? []
+      const existing = list.find((item) => item.userId === userId)
+      const displayName = existing?.displayName ?? users.find((user) => user.userId === userId)?.displayName
+      const member: DocMember = {
+        userId,
+        role,
+        ...(displayName != null ? { displayName } : {}),
+      }
+      store.set(
+        docId,
+        existing === undefined
+          ? [...list, member]
+          : list.map((item) => (item.userId === userId ? member : item)),
+      )
+      return { ...member }
+    },
+
+    async removeMember(docId: string, userId: string): Promise<boolean> {
+      const list = store.get(docId) ?? []
+      const next = list.filter((item) => item.userId !== userId)
+      store.set(docId, next)
+      return next.length !== list.length
+    },
+
+    async setAccess(_docId: string, access: AccessLevel): Promise<AccessLevel> {
+      if (access !== 'private' && access !== 'read_all' && access !== 'edit_all') {
+        throw new DocsApiError('invalid_request', 400)
+      }
+      return access
+    },
+
+    async searchUsers(q: string, limit = 20): Promise<ShareUser[]> {
+      const needle = q.trim().toLowerCase()
+      const matched = needle === ''
+        ? users
+        : users.filter((user) => (user.displayName ?? '').toLowerCase().includes(needle))
+      return matched.slice(0, Math.max(0, Math.trunc(limit))).map((user) => ({ ...user }))
     },
   }
 }
