@@ -277,6 +277,141 @@ export async function touchCoreProfile(db: D1Like, profile: CoreProfile): Promis
     .run();
 }
 
+/** 评论对外形状（camelCase；软删行保留占位，body 由业务层置空）。 */
+export interface DocumentComment {
+  id: string;
+  docId: string;
+  authorId: string;
+  authorName: string | null;
+  body: string;
+  createdAt: string;
+  deletedAt: string | null;
+}
+
+interface CommentRow {
+  id: string;
+  doc_id: string;
+  author_id: string;
+  author_name: string | null;
+  body: string;
+  created_at: string;
+  deleted_at: string | null;
+}
+
+const COMMENT_SELECT_SQL = `SELECT c.id, c.doc_id, c.author_id, u.display_name AS author_name,
+       c.body, c.created_at, c.deleted_at
+  FROM docs_document_comments c
+  LEFT JOIN docs_users u ON u.user_id = c.author_id`;
+
+function toComment(row: CommentRow): DocumentComment {
+  return {
+    id: row.id,
+    docId: row.doc_id,
+    authorId: row.author_id,
+    authorName: row.author_name,
+    body: row.deleted_at === null ? row.body : '',
+    createdAt: row.created_at,
+    deletedAt: row.deleted_at,
+  };
+}
+
+/** 按文档列评论：created_at 升序，软删行保留（占位由 deletedAt 标记）。 */
+export async function listComments(db: D1Like, docId: string): Promise<DocumentComment[]> {
+  const { results } = await db
+    .prepare(`${COMMENT_SELECT_SQL} WHERE c.doc_id = ? ORDER BY c.created_at ASC, c.id ASC`)
+    .bind(docId)
+    .all<CommentRow>();
+  return results.map(toComment);
+}
+
+/** 发表评论：返回落库行（含作者展示名）。 */
+export async function createComment(
+  db: D1Like,
+  input: { docId: string; authorId: string; body: string },
+): Promise<DocumentComment> {
+  const id = `c_${crypto.randomUUID().replace(/-/g, '')}`;
+  await db
+    .prepare('INSERT INTO docs_document_comments (id, doc_id, author_id, body) VALUES (?, ?, ?, ?)')
+    .bind(id, input.docId, input.authorId, input.body)
+    .run();
+  const row = await db.prepare(`${COMMENT_SELECT_SQL} WHERE c.id = ?`).bind(id).first<CommentRow>();
+  if (row === null) throw new Error('createComment: INSERT 后没有回行');
+  return toComment(row);
+}
+
+/** 按 id 取评论（限定所属文档；已软删也返回，供权限与幂等判断）。 */
+export async function getComment(db: D1Like, docId: string, commentId: string): Promise<DocumentComment | null> {
+  const row = await db
+    .prepare(`${COMMENT_SELECT_SQL} WHERE c.id = ? AND c.doc_id = ?`)
+    .bind(commentId, docId)
+    .first<CommentRow>();
+  return row === null ? null : toComment(row);
+}
+
+/** 软删评论：只打 deleted_at；已删/不存在返回 false。 */
+export async function softDeleteComment(db: D1Like, docId: string, commentId: string): Promise<boolean> {
+  const result = await db
+    .prepare(
+      `UPDATE docs_document_comments SET deleted_at = ?
+        WHERE id = ? AND doc_id = ? AND deleted_at IS NULL`,
+    )
+    .bind(utcNowText(), commentId, docId)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+/** 成员行对外形状。 */
+export interface DocumentMember {
+  userId: string;
+  role: string;
+}
+
+/** 列出文档成员（不含 owner，owner 由 docs_documents.owner_id 判定）。 */
+export async function listMembers(db: D1Like, docId: string): Promise<DocumentMember[]> {
+  const { results } = await db
+    .prepare('SELECT user_id, role FROM docs_document_members WHERE doc_id = ? ORDER BY user_id ASC')
+    .bind(docId)
+    .all<{ user_id: string; role: string }>();
+  return results.map((row) => ({ userId: row.user_id, role: row.role }));
+}
+
+/** 新增或改成员角色（仅 editor / viewer，由调用方与 CHECK 共同保证）。 */
+export async function upsertMember(
+  db: D1Like,
+  input: { docId: string; userId: string; role: 'editor' | 'viewer' },
+): Promise<DocumentMember> {
+  await db
+    .prepare(
+      `INSERT INTO docs_document_members (doc_id, user_id, role) VALUES (?, ?, ?)
+       ON CONFLICT(doc_id, user_id) DO UPDATE SET role = excluded.role`,
+    )
+    .bind(input.docId, input.userId, input.role)
+    .run();
+  return { userId: input.userId, role: input.role };
+}
+
+/** 移除成员行；不存在也返回 false（调用方按幂等成功处理）。 */
+export async function removeMember(db: D1Like, docId: string, userId: string): Promise<boolean> {
+  const result = await db
+    .prepare('DELETE FROM docs_document_members WHERE doc_id = ? AND user_id = ?')
+    .bind(docId, userId)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
+/** 更新文档级共享面；文档不存在/已删返回 false。 */
+export async function updateDocumentAccess(
+  db: D1Like,
+  id: string,
+  access: 'private' | 'read_all' | 'edit_all',
+): Promise<boolean> {
+  const result = await db
+    .prepare('UPDATE docs_documents SET access = ? WHERE id = ? AND deleted_at IS NULL')
+    .bind(access, id)
+    .run();
+  return (result.meta.changes ?? 0) > 0;
+}
+
 /** 目录查询对外形状（camelCase）。 */
 export interface UserDirectoryEntry {
   userId: string;

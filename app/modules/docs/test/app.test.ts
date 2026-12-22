@@ -42,13 +42,21 @@ function json(method: 'POST' | 'PUT', body: unknown): RequestInit {
  * 所以表格与真实装配各验一遍——表格防契约漂移，装配防漏挂。
  */
 describe('路由表', () => {
-  it('就是 §6 的五个端点，顺序与动作一致', () => {
+  it('就是契约端点表，顺序与动作一致', () => {
     expect(DOCS_ROUTES.map((route) => `${route.method} ${route.path} ${route.action}`)).toEqual([
       'POST /api/docs write',
       'GET /api/docs read',
       'GET /api/docs/:id read',
       'PUT /api/docs/:id write',
       'DELETE /api/docs/:id delete',
+      'GET /api/users read',
+      'GET /api/docs/:id/comments read',
+      'POST /api/docs/:id/comments read',
+      'DELETE /api/docs/:id/comments/:cid read',
+      'GET /api/docs/:id/members read',
+      'PUT /api/docs/:id/members/:userId write',
+      'DELETE /api/docs/:id/members/:userId write',
+      'PUT /api/docs/:id/access write',
     ]);
   });
 });
@@ -224,7 +232,7 @@ describe('装配后行为', () => {
   it('未登记的路径 / 未登记的方法一律 404（不落进任何 handler）', async () => {
     const { app, db } = asUser('user-1');
     try {
-      const unknownPath = await app.request('/api/docs/doc-1/comments', { headers: AUTHORIZED });
+      const unknownPath = await app.request('/api/docs/doc-1/unknown', { headers: AUTHORIZED });
       expect(unknownPath.status).toBe(404);
 
       const wrongMethod = await app.request('/api/docs', { method: 'PATCH', headers: AUTHORIZED });
@@ -243,6 +251,204 @@ describe('装配后行为', () => {
       const res = await app.request('/api/docs', { headers: AUTHORIZED });
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({ error: 'token_invalid' });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('评论', () => {
+  it('viewer 能发能读；作者删自己的、owner 删他人的；删除后列表保留占位', async () => {
+    const db = createDocsDb();
+    const owner = asUser('owner', 'ok', db);
+    const { id } = (await (
+      await owner.app.request('/api/docs', json('POST', { title: 't' }))
+    ).json()) as { id: string };
+    db.run("INSERT INTO docs_document_members (doc_id, user_id, role) VALUES (?, 'viewer', 'viewer')", id);
+    db.run("INSERT INTO docs_document_members (doc_id, user_id, role) VALUES (?, 'reader', 'editor')", id);
+    try {
+      const viewer = asUser('viewer', 'ok', db);
+      const created = await viewer.app.request(`/api/docs/${id}/comments`, json('POST', { body: '  第一 条  ' }));
+      expect(created.status).toBe(201);
+      const comment = (await created.json()) as { id: string; body: string };
+      expect(comment).toMatchObject({ authorId: 'viewer', body: '第一 条', deletedAt: null });
+
+      const listed = await viewer.app.request(`/api/docs/${id}/comments`, { headers: AUTHORIZED });
+      expect(listed.status).toBe(200);
+      expect(await listed.json()).toMatchObject({ items: [{ id: comment.id, body: '第一 条' }] });
+
+      // 空 / 超长 → 400
+      expect((await viewer.app.request(`/api/docs/${id}/comments`, json('POST', { body: '   ' }))).status).toBe(400);
+      expect(
+        (await viewer.app.request(`/api/docs/${id}/comments`, json('POST', { body: 'x'.repeat(4001) }))).status,
+      ).toBe(400);
+
+      // 非作者非 owner 的 reader（可读）删他人评论 → 403
+      const reader = asUser('reader', 'ok', db);
+      const forbidden = await reader.app.request(`/api/docs/${id}/comments/${comment.id}`, {
+        method: 'DELETE',
+        headers: AUTHORIZED,
+      });
+      expect(forbidden.status).toBe(403);
+
+      // 作者删自己的 → 200，列表仍保留软删占位
+      const selfDelete = await viewer.app.request(`/api/docs/${id}/comments/${comment.id}`, {
+        method: 'DELETE',
+        headers: AUTHORIZED,
+      });
+      expect(selfDelete.status).toBe(200);
+      const after = await owner.app.request(`/api/docs/${id}/comments`, { headers: AUTHORIZED });
+      expect(await after.json()).toMatchObject({
+        items: [{ id: comment.id, body: '', deletedAt: expect.any(String) }],
+      });
+
+      // owner 删他人的评论 → 200
+      const second = (await (
+        await viewer.app.request(`/api/docs/${id}/comments`, json('POST', { body: '第二条' }))
+      ).json()) as { id: string };
+      const ownerDelete = await owner.app.request(`/api/docs/${id}/comments/${second.id}`, {
+        method: 'DELETE',
+        headers: AUTHORIZED,
+      });
+      expect(ownerDelete.status).toBe(200);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('成员与文档级共享', () => {
+  async function setup() {
+    const db = createDocsDb();
+    const owner = asUser('owner', 'ok', db);
+    const { id } = (await (
+      await owner.app.request('/api/docs', json('POST', { title: 't' }))
+    ).json()) as { id: string };
+    db.run("INSERT INTO docs_document_members (doc_id, user_id, role) VALUES (?, 'viewer', 'viewer')", id);
+    return { db, owner, id, viewer: asUser('viewer', 'ok', db) };
+  }
+
+  it('成员仅 owner 可管：非 owner 403；owner 加/改/删；加自己 400；非法角色 400', async () => {
+    const { db, owner, id, viewer } = await setup();
+    try {
+      for (const [method, path, body] of [
+        ['GET', `/api/docs/${id}/members`, undefined],
+        ['PUT', `/api/docs/${id}/members/u2`, { role: 'editor' }],
+        ['DELETE', `/api/docs/${id}/members/u2`, undefined],
+      ] as const) {
+        const res = await viewer.app.request(path, {
+          method,
+          headers: AUTHORIZED,
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        expect(res.status, `${method} ${path}`).toBe(403);
+      }
+
+      const added = await owner.app.request(`/api/docs/${id}/members/u2`, json('PUT', { role: 'editor' }));
+      expect(added.status).toBe(200);
+      expect(await added.json()).toEqual({ userId: 'u2', role: 'editor' });
+
+      const updated = await owner.app.request(`/api/docs/${id}/members/u2`, json('PUT', { role: 'viewer' }));
+      expect(updated.status).toBe(200);
+      expect(await updated.json()).toEqual({ userId: 'u2', role: 'viewer' });
+
+      const members = await owner.app.request(`/api/docs/${id}/members`, { headers: AUTHORIZED });
+      expect(await members.json()).toEqual([
+        { userId: 'u2', role: 'viewer' },
+        { userId: 'viewer', role: 'viewer' },
+      ]);
+
+      const self = await owner.app.request(`/api/docs/${id}/members/owner`, json('PUT', { role: 'editor' }));
+      expect(self.status).toBe(400);
+
+      const badRole = await owner.app.request(`/api/docs/${id}/members/u3`, json('PUT', { role: 'owner' }));
+      expect(badRole.status).toBe(400);
+
+      const removed = await owner.app.request(`/api/docs/${id}/members/u2`, {
+        method: 'DELETE',
+        headers: AUTHORIZED,
+      });
+      expect(removed.status).toBe(200);
+      const removedAgain = await owner.app.request(`/api/docs/${id}/members/u2`, {
+        method: 'DELETE',
+        headers: AUTHORIZED,
+      });
+      expect(removedAgain.status).toBe(200);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('access 仅 owner 可改：非 owner 403；三档可设；非法值 400', async () => {
+    const { db, owner, id, viewer } = await setup();
+    try {
+      const forbidden = await viewer.app.request(`/api/docs/${id}/access`, json('PUT', { access: 'read_all' }));
+      expect(forbidden.status).toBe(403);
+
+      for (const access of ['private', 'read_all', 'edit_all']) {
+        const res = await owner.app.request(`/api/docs/${id}/access`, json('PUT', { access }));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ id, access });
+      }
+
+      const invalid = await owner.app.request(`/api/docs/${id}/access`, json('PUT', { access: 'public' }));
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toEqual({ error: 'invalid_request' });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('目录与幂等新建', () => {
+  it('目录：任意已认证用户可搜，只回目录字段；未认证 401', async () => {
+    const db = createDocsDb();
+    const appWithProfile = (sub: string) =>
+      createDocsApp({
+        db: db.d1,
+        verifierSource: () => async () =>
+          claims({ sub, name: sub === 'u1' ? '张三' : '李四', avatar_url: 'a', profile_revision: 1 }),
+      });
+    try {
+      const first = appWithProfile('u1');
+      const second = appWithProfile('u2');
+      await first.request('/api/docs', { headers: AUTHORIZED });
+      await second.request('/api/docs', { headers: AUTHORIZED });
+
+      const res = await second.request('/api/users?q=张&limit=20', { headers: AUTHORIZED });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        users: [{ userId: 'u1', displayName: '张三', avatarUrl: 'a' }],
+      });
+
+      const unauth = await second.request('/api/users');
+      expect(unauth.status).toBe(401);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('幂等新建：新 id 201、同 id 同 owner 200 不覆盖、同 id 不同 owner 409、坏 id 400', async () => {
+    const db = createDocsDb();
+    const owner = asUser('owner', 'ok', db);
+    const other = asUser('other', 'ok', db);
+    const id = '11111111-2222-4333-8444-555555555555';
+    try {
+      const created = await owner.app.request('/api/docs', json('POST', { id, title: '原题', content: 'v1' }));
+      expect(created.status).toBe(201);
+      expect(await created.json()).toMatchObject({ id, title: '原题', content: 'v1', version: 1 });
+
+      const retried = await owner.app.request('/api/docs', json('POST', { id, title: '新题', content: 'v2' }));
+      expect(retried.status).toBe(200);
+      expect(await retried.json()).toMatchObject({ id, title: '原题', content: 'v1', version: 1 });
+
+      const conflict = await other.app.request('/api/docs', json('POST', { id, title: '抢', content: 'x' }));
+      expect(conflict.status).toBe(409);
+      expect(await conflict.json()).toEqual({ error: 'invalid_request' });
+
+      const badId = await owner.app.request('/api/docs', json('POST', { id: 'not-a-uuid', title: 't' }));
+      expect(badId.status).toBe(400);
+      expect(await badId.json()).toEqual({ error: 'invalid_request' });
     } finally {
       db.close();
     }

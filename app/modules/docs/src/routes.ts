@@ -21,11 +21,24 @@ export interface DocsRoute {
   action: Action;
 }
 
-/** 五个端点（顺序即文档顺序，测试按此顺序逐条验）。 */
+/** 十三个端点（顺序即文档顺序，测试按此顺序逐条验）。 */
 export const DOCS_ROUTES: readonly DocsRoute[] = [
   { method: 'POST', path: '/api/docs', action: 'write' },
   { method: 'GET', path: '/api/docs', action: 'read' },
   { method: 'GET', path: '/api/docs/:id', action: 'read' },
   { method: 'PUT', path: '/api/docs/:id', action: 'write' },
   { method: 'DELETE', path: '/api/docs/:id', action: 'delete' },
+  // 目录只要求已认证；action 字段取最接近的 read，实际不做文档角色裁决。
+  { method: 'GET', path: '/api/users', action: 'read' },
+  { method: 'GET', path: '/api/docs/:id/comments', action: 'read' },
+  // viewer 可评论：能读即可，action 取 read。
+  { method: 'POST', path: '/api/docs/:id/comments', action: 'read' },
+  // 删除评论：评论作者或文档 owner，action 层再判。
+  { method: 'DELETE', path: '/api/docs/:id/comments/:cid', action: 'read' },
+  // 成员管理仅 owner，action 层按 owner 专属裁决。
+  { method: 'GET', path: '/api/docs/:id/members', action: 'read' },
+  { method: 'PUT', path: '/api/docs/:id/members/:userId', action: 'write' },
+  { method: 'DELETE', path: '/api/docs/:id/members/:userId', action: 'write' },
+  // 文档级共享仅 owner。
+  { method: 'PUT', path: '/api/docs/:id/access', action: 'write' },
 ];
