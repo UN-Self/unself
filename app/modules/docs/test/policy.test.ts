@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  ACCESS_LEVELS,
   ACTIONS,
-  OPEN_ACCESS_ROLE,
   ROLES,
   decide,
   may,
@@ -37,9 +37,7 @@ describe('角色 × 动作矩阵', () => {
 });
 
 describe('裁决顺序：404 先于 403', () => {
-  // 注意：临时放开期间 resolveRole 对「无成员行」不再返回 null（见 OPEN_ACCESS_ROLE），
-  // 所以以下 decide(null, …) 是纯函数语义与恢复后的口径，不是当前生产路径。
-  it('非成员 → 404（不是 403，存在性不外泄；恢复后的口径）', () => {
+  it('非成员 → 404（不是 403，存在性不外泄）', () => {
     expect(decide(null, 'read')).toEqual({ allow: false, status: 404 });
     expect(decide(null, 'write')).toEqual({ allow: false, status: 404 });
     expect(decide(null, 'delete')).toEqual({ allow: false, status: 404 });
@@ -58,27 +56,41 @@ describe('裁决顺序：404 先于 403', () => {
   });
 });
 
-describe('resolveRole：owner 优先，成员表只认两值', () => {
-  it('owner_id 命中即 owner，哪怕成员表里残留 viewer 行', () => {
+describe('resolveRole：owner > 成员行 > access > null', () => {
+  it('owner_id 命中即 owner，哪怕成员表残留 viewer 或 access 打开', () => {
     expect(resolveRole({ ownerId: 'u1', userId: 'u1', memberRole: 'viewer' })).toBe('owner');
+    expect(resolveRole({ ownerId: 'u1', userId: 'u1', access: 'read_all' })).toBe('owner');
   });
 
-  it('非 owner 按成员表取值', () => {
-    expect(resolveRole({ ownerId: 'u1', userId: 'u2', memberRole: 'editor' })).toBe('editor');
-    expect(resolveRole({ ownerId: 'u1', userId: 'u2', memberRole: 'viewer' })).toBe('viewer');
+  it('非 owner 有成员行时按成员表取值，优先于 access', () => {
+    expect(resolveRole({ ownerId: 'u1', userId: 'u2', memberRole: 'editor', access: 'private' })).toBe('editor');
+    expect(resolveRole({ ownerId: 'u1', userId: 'u2', memberRole: 'viewer', access: 'edit_all' })).toBe('viewer');
   });
 
-  // 脏值仍 fail-closed（临时放开只接管「无成员行」）；缺行的期望随 OPEN_ACCESS_ROLE 变化，
-// 恢复时把该常量改回 null，这里无需改动。
-  it('成员表脏值 → 非成员；缺行 → 临时按 OPEN_ACCESS_ROLE', () => {
-    expect(resolveRole({ ownerId: 'u1', userId: 'u2', memberRole: 'admin' })).toBeNull();
-    expect(resolveRole({ ownerId: 'u1', userId: 'u2', memberRole: '' })).toBeNull();
-    expect(resolveRole({ ownerId: 'u1', userId: 'u2', memberRole: null })).toBe(OPEN_ACCESS_ROLE);
-    expect(resolveRole({ ownerId: 'u1', userId: 'u2' })).toBe(OPEN_ACCESS_ROLE);
-    // 临时角色的含义：读放行，写/删仍是 403（不是 404）
-    expect(decide(OPEN_ACCESS_ROLE, 'read')).toEqual({ allow: true });
-    expect(decide(OPEN_ACCESS_ROLE, 'write')).toEqual({ allow: false, status: 403 });
-    expect(decide(OPEN_ACCESS_ROLE, 'delete')).toEqual({ allow: false, status: 403 });
+  it('无成员行时按 access：edit_all → editor，read_all → viewer，private / 缺省 → null', () => {
+    expect(resolveRole({ ownerId: 'u1', userId: 'u2', access: 'edit_all' })).toBe('editor');
+    expect(resolveRole({ ownerId: 'u1', userId: 'u2', access: 'read_all' })).toBe('viewer');
+    expect(resolveRole({ ownerId: 'u1', userId: 'u2', access: 'private' })).toBeNull();
+    expect(resolveRole({ ownerId: 'u1', userId: 'u2' })).toBeNull();
+    expect(resolveRole({ ownerId: 'u1', userId: 'u2', access: 'unknown' })).toBeNull();
+  });
+
+  it('成员表脏值 fail-closed → null，不回落到 access', () => {
+    expect(resolveRole({ ownerId: 'u1', userId: 'u2', memberRole: 'admin', access: 'read_all' })).toBeNull();
+    expect(resolveRole({ ownerId: 'u1', userId: 'u2', memberRole: '', access: 'edit_all' })).toBeNull();
+    expect(resolveRole({ ownerId: 'u1', userId: 'u2', memberRole: null, access: 'read_all' })).toBe('viewer');
+  });
+
+  it('三种 access 都能裁决出正确的动作边界', () => {
+    expect(ACCESS_LEVELS).toEqual(['private', 'read_all', 'edit_all']);
+    const readAll = resolveRole({ ownerId: 'u1', userId: 'u2', access: 'read_all' });
+    expect(decide(readAll, 'read')).toEqual({ allow: true });
+    expect(decide(readAll, 'write')).toEqual({ allow: false, status: 403 });
+    const editAll = resolveRole({ ownerId: 'u1', userId: 'u2', access: 'edit_all' });
+    expect(decide(editAll, 'write')).toEqual({ allow: true });
+    expect(decide(editAll, 'delete')).toEqual({ allow: false, status: 403 });
+    const privateDoc = resolveRole({ ownerId: 'u1', userId: 'u2', access: 'private' });
+    expect(decide(privateDoc, 'read')).toEqual({ allow: false, status: 404 });
   });
 
   it('owner 判定用 id 相等，不做字符串归一（id 由 core 签发，不做业务加工）', () => {

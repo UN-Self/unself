@@ -140,9 +140,7 @@ describe('装配后行为', () => {
     }
   });
 
-  // 临时放开（#358 收尾期，OPEN_ACCESS_ROLE = 'viewer'）：非成员不再 404，
-  // 可只读打开；写/删仍 403。恢复共享机制时把 stranger 那几条断言还原为 404。
-  it('裁决：成员角色不够 403；非成员临时只读可见；不存在的仍 404', async () => {
+  it('裁决：成员角色不够 403；非成员按 access 裁决；不存在的仍 404', async () => {
     // 三个用户共用同一个库：库由最外层关一次
     const db = createDocsDb();
     const owner = asUser('owner', 'ok', db);
@@ -163,22 +161,44 @@ describe('装配后行为', () => {
       expect(remove.status).toBe(403);
 
       const stranger = asUser('stranger', 'ok', db);
-      // 临时：非成员按 viewer 只读可见（恢复时还原为 404）
+      // private：非成员一律 404（不是 403，存在性不外泄）
       const foreign = await stranger.app.request(`/api/docs/${id}`, { headers: AUTHORIZED });
-      expect(foreign.status).toBe(200);
-      expect(await foreign.json()).toMatchObject({ id, role: 'viewer' });
+      expect(foreign.status).toBe(404);
       const foreignWrite = await stranger.app.request(
         `/api/docs/${id}`,
         json('PUT', { content: 'x', baseVersion: 1 }),
       );
-      expect(foreignWrite.status).toBe(403);
+      expect(foreignWrite.status).toBe(404);
       const foreignRemove = await stranger.app.request(`/api/docs/${id}`, {
         method: 'DELETE',
         headers: AUTHORIZED,
       });
-      expect(foreignRemove.status).toBe(403);
+      expect(foreignRemove.status).toBe(404);
 
-      // 不存在的文档仍 404：放开的是「非成员」，不是「不存在」
+      // read_all：非成员可读（viewer），不可写 / 删
+      db.run("UPDATE docs_documents SET access = 'read_all' WHERE id = ?", id);
+      const readAll = await stranger.app.request(`/api/docs/${id}`, { headers: AUTHORIZED });
+      expect(readAll.status).toBe(200);
+      expect(await readAll.json()).toMatchObject({ id, role: 'viewer' });
+      expect((await stranger.app.request(`/api/docs/${id}`, json('PUT', { content: 'x', baseVersion: 1 }))).status).toBe(
+        403,
+      );
+
+      // edit_all：非成员可读可写（editor），不可删
+      db.run("UPDATE docs_documents SET access = 'edit_all' WHERE id = ?", id);
+      const editAll = await stranger.app.request(`/api/docs/${id}`, { headers: AUTHORIZED });
+      expect(await editAll.json()).toMatchObject({ id, role: 'editor' });
+      const editWrite = await stranger.app.request(
+        `/api/docs/${id}`,
+        json('PUT', { content: 'by stranger', baseVersion: 1 }),
+      );
+      expect(editWrite.status).toBe(200);
+      expect(await editWrite.json()).toMatchObject({ content: 'by stranger', version: 2, role: 'editor' });
+      expect((await stranger.app.request(`/api/docs/${id}`, { method: 'DELETE', headers: AUTHORIZED })).status).toBe(
+        403,
+      );
+
+      // 不存在的文档仍 404
       const missing = await stranger.app.request('/api/docs/d_missing', { headers: AUTHORIZED });
       expect(missing.status).toBe(404);
       expect(await missing.json()).toEqual({ error: 'not_found' });

@@ -3,7 +3,7 @@
  * 迁移执行器验收（#358 T2）：启动时自跑迁移 + 独立记账 + 失败不记账。
  * 用真迁移文件 + 真 SQLite，不假造「已记账」状态。
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { applyMigrations, DOCS_MIGRATIONS_LEDGER } from '../src/migrate';
@@ -11,6 +11,10 @@ import { createDocsDb } from './d1-memory';
 
 function baselineSql(): string {
   return readFileSync(new URL('../migrations/docs/0001_baseline.sql', import.meta.url), 'utf8');
+}
+
+function accessAndUsersSql(): string {
+  return readFileSync(new URL('../migrations/docs/0002_access_and_users.sql', import.meta.url), 'utf8');
 }
 
 describe('迁移执行器 + 记账表（T2）', () => {
@@ -85,6 +89,58 @@ describe('迁移执行器 + 记账表（T2）', () => {
       const names = tables.map((row) => row.name);
       expect(names).toContain(DOCS_MIGRATIONS_LEDGER);
       expect(names).not.toContain('d1_migrations');
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('0002 access 与用户目录迁移', () => {
+  it('两方言迁移文件名一一对应', () => {
+    const dir = (name: string) => readdirSync(new URL(`../migrations/${name}/`, import.meta.url)).sort();
+    expect(dir('docs')).toEqual(['0001_baseline.sql', '0002_access_and_users.sql']);
+    expect(dir('docs-pg')).toEqual(dir('docs'));
+  });
+
+  it('存量未删除文档回填 read_all，已删除落 private；整份可重放', async () => {
+    const db = createDocsDb({ migrate: false });
+    try {
+      const v1 = { name: '0001_baseline.sql', sql: baselineSql() };
+      await applyMigrations(db.d1, [v1]);
+      db.run("INSERT INTO docs_documents (id, title, owner_id) VALUES ('d_old', '旧文档', 'u1')");
+      db.run(
+        "INSERT INTO docs_documents (id, title, owner_id, deleted_at) VALUES ('d_deleted', '旧已删', 'u1', '2026-01-01 00:00:00')",
+      );
+
+      const v2 = { name: '0002_access_and_users.sql', sql: accessAndUsersSql() };
+      const outcome = await applyMigrations(db.d1, [v1, v2]);
+      expect(outcome).toEqual({
+        applied: ['0002_access_and_users.sql'],
+        skipped: ['0001_baseline.sql'],
+      });
+
+      const rows = () =>
+        db.query<{ id: string; access: string | null }>(
+          'SELECT id, access FROM docs_documents ORDER BY id',
+        );
+      expect(rows()).toEqual([
+        { id: 'd_deleted', access: 'private' },
+        { id: 'd_old', access: 'read_all' },
+      ]);
+      expect(db.columns('docs_users')).toEqual([
+        'user_id',
+        'display_name',
+        'avatar_url',
+        'profile_revision',
+        'touched_at',
+      ]);
+
+      // 同一份 SQL 再执行一次不炸，回填结果不变
+      expect(() => db.sqlite.exec(accessAndUsersSql())).not.toThrow();
+      expect(rows()).toEqual([
+        { id: 'd_deleted', access: 'private' },
+        { id: 'd_old', access: 'read_all' },
+      ]);
     } finally {
       db.close();
     }
