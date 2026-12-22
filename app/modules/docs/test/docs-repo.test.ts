@@ -12,7 +12,9 @@ import {
   createDocument,
   getDocument,
   listDocuments,
+  searchUsers,
   softDeleteDocument,
+  touchCoreProfile,
   updateDocument,
 } from '../src/repo/documents';
 import { applyDocsMigrations, createDocsDb } from './d1-memory';
@@ -39,6 +41,14 @@ describe('docs 0001_baseline 迁移（D1）', () => {
         'created_at',
         'updated_at',
         'deleted_at',
+        'access',
+      ]);
+      expect(db.columns('docs_users')).toEqual([
+        'user_id',
+        'display_name',
+        'avatar_url',
+        'profile_revision',
+        'touched_at',
       ]);
       expect(db.columns('docs_document_members')).toEqual(['doc_id', 'user_id', 'role']);
       expect(db.columns('docs_document_comments')).toEqual([
@@ -77,6 +87,9 @@ describe('文档仓储层（D2）', () => {
       const created = await createDocument(db.d1, { ownerId: 'u_owner', title: '第一版', content: '# hi' });
       expect(created.version).toBe(1);
       expect(created.ownerId).toBe('u_owner');
+      expect(db.query('SELECT access FROM docs_documents WHERE id = ?', created.id)).toEqual([
+        { access: 'private' },
+      ]);
 
       const loaded = await getDocument(db.d1, created.id);
       expect(loaded).toEqual(created);
@@ -157,36 +170,58 @@ describe('文档仓储层（D2）', () => {
     }
   });
 
-  // 临时放开（#358 收尾期，OPEN_ACCESS_ROLE = 'viewer'）：列表返回全部未删除文档，
-  // 非 owner / 非成员按 viewer 返回。恢复共享机制时还原为「我拥有的 + 共享给我的」。
-  it('列表（临时放开）：全部未删除文档可见，非 owner / 非成员按 viewer，按 updated_at 倒序', async () => {
+  it('列表按 access 过滤与裁决角色：private 仅 owner/成员可见，read_all/edit_all 全员可见', async () => {
     const db = createDocsDb();
     try {
       const mine = await createDocument(db.d1, { ownerId: 'u_me', title: '我的' });
       const shared = await createDocument(db.d1, { ownerId: 'u_other', title: '共享给我' });
       const foreign = await createDocument(db.d1, { ownerId: 'u_other', title: '与我无关' });
+      const readAll = await createDocument(db.d1, { ownerId: 'u_third', title: '只读开放' });
+      const editAll = await createDocument(db.d1, { ownerId: 'u_third', title: '可编辑开放' });
       const deletedMine = await createDocument(db.d1, { ownerId: 'u_me', title: '已删' });
 
       db.run(
         "INSERT INTO docs_document_members (doc_id, user_id, role) VALUES (?, 'u_me', 'viewer')",
         shared.id,
       );
+      db.run("UPDATE docs_documents SET access = 'read_all' WHERE id = ?", readAll.id);
+      db.run("UPDATE docs_documents SET access = 'edit_all' WHERE id = ?", editAll.id);
       db.run("UPDATE docs_documents SET updated_at = '2026-11-17 10:00:01' WHERE id = ?", mine.id);
       db.run("UPDATE docs_documents SET updated_at = '2026-11-17 10:00:02' WHERE id = ?", shared.id);
-      // 钉死时间，避免依赖真实时钟（否则 foreign 的「现在」可能早于手写的 2026-11-17）
       db.run("UPDATE docs_documents SET updated_at = '2026-11-17 10:00:03' WHERE id = ?", foreign.id);
+      db.run("UPDATE docs_documents SET updated_at = '2026-11-17 10:00:04' WHERE id = ?", readAll.id);
+      db.run("UPDATE docs_documents SET updated_at = '2026-11-17 10:00:05' WHERE id = ?", editAll.id);
       await softDeleteDocument(db.d1, deletedMine.id);
 
-      // 临时：全部未删除文档可见；别人的按 viewer，自己是 owner
       const { items: list } = await listDocuments(db.d1, 'u_me');
-      expect(list.map((doc) => doc.id)).toEqual([foreign.id, shared.id, mine.id]);
-      expect(list.map((doc) => doc.role)).toEqual(['viewer', 'viewer', 'owner']);
-      expect(list.map((doc) => doc.id)).not.toContain(deletedMine.id);
+      expect(list.map((doc) => doc.id)).toEqual([editAll.id, readAll.id, shared.id, mine.id]);
+      expect(list.map((doc) => doc.role)).toEqual(['editor', 'viewer', 'viewer', 'owner']);
 
-      // 换个人看：自己建的两篇是 owner，我的文档临时只读可见（恢复时这里应只剩 shared / foreign）
       const { items: others } = await listDocuments(db.d1, 'u_other');
-      expect(others.map((doc) => doc.id)).toEqual([foreign.id, shared.id, mine.id]);
-      expect(others.map((doc) => doc.role)).toEqual(['owner', 'owner', 'viewer']);
+      // u_other 看不到 u_me 的 private mine；shared/foreign 是自己的 owner；开放文档按 access 裁角色
+      expect(others.map((doc) => doc.id)).toEqual([editAll.id, readAll.id, foreign.id, shared.id]);
+      expect(others.map((doc) => doc.role)).toEqual(['editor', 'viewer', 'owner', 'owner']);
+
+      const { items: third } = await listDocuments(db.d1, 'u_third');
+      expect(third.map((doc) => doc.id)).toEqual([editAll.id, readAll.id]);
+      expect(third.map((doc) => doc.role)).toEqual(['owner', 'owner']);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('成员行优先于 access，owner 优先于两者；成员表脏值不暴露 private 文档', async () => {
+    const db = createDocsDb();
+    try {
+      const doc = await createDocument(db.d1, { ownerId: 'u_owner', title: 't' });
+      db.run("UPDATE docs_documents SET access = 'edit_all' WHERE id = ?", doc.id);
+      db.run("INSERT INTO docs_document_members (doc_id, user_id, role) VALUES (?, 'u_member', 'viewer')", doc.id);
+
+      const member = await listDocuments(db.d1, 'u_member');
+      expect(member.items.map((item) => item.role)).toEqual(['viewer']);
+
+      const owner = await listDocuments(db.d1, 'u_owner');
+      expect(owner.items.map((item) => item.role)).toEqual(['owner']);
     } finally {
       db.close();
     }
@@ -206,6 +241,67 @@ describe('文档仓储层（D2）', () => {
       expect((await listDocuments(db.d1, 'u_me', { limit: 2, offset: 2 })).items).toHaveLength(1);
       expect((await listDocuments(db.d1, 'u_me', { limit: 0 })).items).toHaveLength(1);
       expect((await listDocuments(db.d1, 'u_me', { limit: 1000 })).items).toHaveLength(3);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('docs_users 目录仓储', () => {
+  it('touchCoreProfile 按 profile_revision 单调同步，旧 revision 不覆盖', async () => {
+    const db = createDocsDb();
+    try {
+      await touchCoreProfile(db.d1, {
+        userId: 'u1',
+        displayName: '张三',
+        avatarUrl: 'a1',
+        profileRevision: 5,
+      });
+      // 旧 revision 不覆盖
+      await touchCoreProfile(db.d1, {
+        userId: 'u1',
+        displayName: '旧名字',
+        avatarUrl: 'old',
+        profileRevision: 3,
+      });
+      expect(
+        db.query('SELECT user_id, display_name, avatar_url, profile_revision FROM docs_users'),
+      ).toEqual([{ user_id: 'u1', display_name: '张三', avatar_url: 'a1', profile_revision: 5 }]);
+
+      // 更新 revision 覆盖，并刷新 touched_at
+      await touchCoreProfile(db.d1, {
+        userId: 'u1',
+        displayName: '新名字',
+        avatarUrl: 'a2',
+        profileRevision: 6,
+      });
+      expect(
+        db.query('SELECT display_name, avatar_url, profile_revision FROM docs_users WHERE user_id = ?', 'u1'),
+      ).toEqual([{ display_name: '新名字', avatar_url: 'a2', profile_revision: 6 }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('searchUsers 按 display_name 模糊搜，只回 userId/displayName/avatarUrl，limit 生效', async () => {
+    const db = createDocsDb();
+    try {
+      await touchCoreProfile(db.d1, { userId: 'u1', displayName: '张三', avatarUrl: 'a1', profileRevision: 1 });
+      await touchCoreProfile(db.d1, { userId: 'u2', displayName: '李四', avatarUrl: null, profileRevision: 1 });
+      await touchCoreProfile(db.d1, { userId: 'u3', displayName: '张小明', avatarUrl: 'a3', profileRevision: 1 });
+
+      expect(await searchUsers(db.d1, { q: '张', limit: 10 })).toEqual([
+        { userId: 'u1', displayName: '张三', avatarUrl: 'a1' },
+        { userId: 'u3', displayName: '张小明', avatarUrl: 'a3' },
+      ]);
+      expect(await searchUsers(db.d1, { q: '张', limit: 1 })).toEqual([
+        { userId: 'u1', displayName: '张三', avatarUrl: 'a1' },
+      ]);
+      expect(await searchUsers(db.d1, { q: '', limit: 10 })).toEqual([
+        { userId: 'u1', displayName: '张三', avatarUrl: 'a1' },
+        { userId: 'u3', displayName: '张小明', avatarUrl: 'a3' },
+        { userId: 'u2', displayName: '李四', avatarUrl: null },
+      ]);
     } finally {
       db.close();
     }

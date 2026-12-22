@@ -9,14 +9,14 @@
  *
  * 软删语义：deleted_at 非空即不可见（查询/列表/更新都带 `deleted_at IS NULL`）。
  * 仓储层只负责数据，不做鉴权——裁决由 documents.ts 在调用本层之前完成（角色值由 findAccess 读出）。
- * （临时放开期间裁决口径变化见 auth/policy.ts 的 OPEN_ACCESS_ROLE，本层不受影响。）
+ * 列表可见性按 docs_documents.access（#448 D15）：private 仅 owner / 成员行，read_all / edit_all 全员可见。
  *
  * 类型依赖：D1 的最小结构化类型在 ../d1.ts（与迁移执行器共用），
  * 真实 D1Database / D1PreparedStatement 结构兼容，可直接传。
  */
 import type { D1Like } from '../d1';
 import { utcNowText } from '../sql-time';
-import { OPEN_ACCESS_ROLE, type Role } from '../auth/policy';
+import type { Role } from '../auth/policy';
 
 /** 落库行（snake_case，与基线迁移列名一一对应）。 */
 export interface DocumentRow {
@@ -75,8 +75,8 @@ export async function createDocument(db: D1Like, input: CreateDocumentInput): Pr
   const id = input.id ?? `d_${crypto.randomUUID().replace(/-/g, '')}`;
   const row = await db
     .prepare(
-      `INSERT INTO docs_documents (id, title, content, owner_id)
-       VALUES (?, ?, ?, ?)
+      `INSERT INTO docs_documents (id, title, content, owner_id, access)
+       VALUES (?, ?, ?, ?, 'private')
        RETURNING ${DOCUMENT_COLUMNS_SQL}`,
     )
     .bind(id, input.title, input.content ?? '', input.ownerId)
@@ -100,6 +100,8 @@ export async function getDocument(db: D1Like, id: string): Promise<Document | nu
 export interface DocumentAccess {
   ownerId: string;
   memberRole: string | null;
+  /** 文档级共享面（private / read_all / edit_all）；老行/异常值为 null，按 private 处理。 */
+  access: string | null;
 }
 
 /**
@@ -109,14 +111,14 @@ export interface DocumentAccess {
 export async function findAccess(db: D1Like, id: string, userId: string): Promise<DocumentAccess | null> {
   const row = await db
     .prepare(
-      `SELECT d.owner_id, m.role AS member_role
+      `SELECT d.owner_id, d.access, m.role AS member_role
          FROM docs_documents d
          LEFT JOIN docs_document_members m ON m.doc_id = d.id AND m.user_id = ?
         WHERE d.id = ? AND d.deleted_at IS NULL`,
     )
     .bind(userId, id)
-    .first<Pick<DocumentRow, 'owner_id'> & { member_role: string | null }>();
-  return row === null ? null : { ownerId: row.owner_id, memberRole: row.member_role };
+    .first<Pick<DocumentRow, 'owner_id'> & { access: string | null; member_role: string | null }>();
+  return row === null ? null : { ownerId: row.owner_id, memberRole: row.member_role, access: row.access };
 }
 
 /** 对外文档形状 + 调用者的角色（前端按它决定删除按钮、只读态；权限仍由服务端裁决）。 */
@@ -137,17 +139,14 @@ const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 
 /**
- * 列表【原正式口径；当前已临时放开为「全部未删除文档」】：我拥有的 + 我被共享的，未删、按 updated_at 倒序，offset 分页。
- * 每行带调用者的角色：owner_id 命中是 owner（owner 优先于成员表里的残留行），否则取成员表的角色。
- * 注意：这里的 m.role 直信库值、不走 resolveRole 的 fail-closed——成员表的
- * CHECK (role IN ('editor','viewer'))（0001_baseline.sql）在库层挡住了脏值；
- * 将来若放宽该约束，此处必须改走 resolveRole。
+ * 列表：未删、按 updated_at 倒序，offset 分页。
+ * 可见性按 docs_documents.access（#448 D15）：
+ * - private：仅 owner 与有成员行的用户可见；
+ * - read_all / edit_all：全体已认证用户可见。
+ * 角色：owner_id 命中 → owner；成员行（editor / viewer）→ 该行角色；
+ * 否则 access=edit_all → editor、read_all → viewer。
+ * 成员表脏值不参与可见性与角色（fail-closed），库层 CHECK 也挡住写入。
  * limit 收口在 1..100 防止前端一次拉全库。
- *
- * 临时（#358 收尾期，非正式口径）：共享入口未落地，全部未删除文档对所有人可见，
- * 非 owner / 无成员行一律按 `OPEN_ACCESS_ROLE`（当前 = viewer，只读）返回；成员表真实角色照旧。
- * 原共享过滤 SQL 与 5 个绑定注释在函数体内，恢复时整条还原；恢复清单见本模块 README，
- * 常量定义见 src/auth/policy.ts。
  */
 export async function listDocuments(
   db: D1Like,
@@ -156,36 +155,28 @@ export async function listDocuments(
 ): Promise<DocumentPage> {
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? DEFAULT_LIMIT), 1), MAX_LIMIT);
   const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
-  /*
-   * 原正式口径（共享入口落地后恢复）：我拥有的 + 共享给我的，其余不可见。
-   *   绑定：userId, userId, userId, limit + 1, offset
-   *
-   * SELECT ${DOCUMENT_COLUMNS.map((column) => `d.${column}`).join(', ')},
-   *        CASE WHEN d.owner_id = ? THEN 'owner' ELSE m.role END AS role
-   *   FROM docs_documents d
-   *   LEFT JOIN docs_document_members m ON m.doc_id = d.id AND m.user_id = ?
-   *  WHERE d.deleted_at IS NULL
-   *    AND (d.owner_id = ? OR m.doc_id IS NOT NULL)
-   *  ORDER BY d.updated_at DESC, d.id DESC
-   *  LIMIT ? OFFSET ?
-   */
   const { results } = await db
     .prepare(
       `SELECT ${DOCUMENT_COLUMNS.map((column) => `d.${column}`).join(', ')},
               CASE
                 WHEN d.owner_id = ? THEN 'owner'
                 WHEN m.role IN ('editor', 'viewer') THEN m.role
-                /* 临时：兜底角色取自 OPEN_ACCESS_ROLE 参数，不写字面量；恢复时连同上方原 SQL 一起还原 */
-                ELSE ?
+                WHEN d.access = 'edit_all' THEN 'editor'
+                ELSE 'viewer'
               END AS role
          FROM docs_documents d
          LEFT JOIN docs_document_members m ON m.doc_id = d.id AND m.user_id = ?
         WHERE d.deleted_at IS NULL
+          AND (
+            d.owner_id = ?
+            OR m.role IN ('editor', 'viewer')
+            OR d.access IN ('read_all', 'edit_all')
+          )
         ORDER BY d.updated_at DESC, d.id DESC
         LIMIT ? OFFSET ?`,
     )
-    // 绑定顺序 = SQL 里 ? 出现的顺序：SELECT 的 owner 判定 → SELECT 的 ELSE 兜底 → JOIN 的 user_id → LIMIT → OFFSET
-    .bind(userId, OPEN_ACCESS_ROLE, userId, limit + 1, offset)
+    // 绑定顺序 = SQL 里 ? 出现顺序：CASE owner → JOIN user_id → WHERE owner → LIMIT → OFFSET
+    .bind(userId, userId, userId, limit + 1, offset)
     .all<DocumentRow & { role: Role }>();
   return {
     items: results.slice(0, limit).map(toDocumentWithRole),
@@ -249,4 +240,89 @@ export async function softDeleteDocument(db: D1Like, id: string): Promise<boolea
     .bind(utcNowText(), id)
     .run();
   return (result.meta.changes ?? 0) > 0;
+}
+
+/** core 用户资料输入（docs_users 按 profileRevision 单调同步，旧 revision 不覆盖）。 */
+export interface CoreProfile {
+  userId: string;
+  displayName?: string | null;
+  avatarUrl?: string | null;
+  profileRevision: number;
+}
+
+/**
+ * 同步用户目录：同一 user_id 只接受更新的 profile_revision。
+ * 旧 revision 不覆盖（ON CONFLICT ... WHERE excluded.profile_revision > docs_users.profile_revision，
+ * 两方言都认表名限定形式）。
+ */
+export async function touchCoreProfile(db: D1Like, profile: CoreProfile): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO docs_users (user_id, display_name, avatar_url, profile_revision, touched_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         display_name = excluded.display_name,
+         avatar_url = excluded.avatar_url,
+         profile_revision = excluded.profile_revision,
+         touched_at = excluded.touched_at
+       WHERE excluded.profile_revision > docs_users.profile_revision`,
+    )
+    .bind(
+      profile.userId,
+      profile.displayName ?? null,
+      profile.avatarUrl ?? null,
+      profile.profileRevision,
+      utcNowText(),
+    )
+    .run();
+}
+
+/** 目录查询对外形状（camelCase）。 */
+export interface UserDirectoryEntry {
+  userId: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+}
+
+export interface SearchUsersInput {
+  q?: string;
+  limit?: number;
+}
+
+const DEFAULT_USER_SEARCH_LIMIT = 20;
+const MAX_USER_SEARCH_LIMIT = 100;
+
+/**
+ * 按 display_name 模糊搜（q 非空时 `%` 用两方言都认的 `||` 拼通配）。
+ * 只回 userId / displayName / avatarUrl；按 display_name 升序。
+ */
+export async function searchUsers(db: D1Like, input: SearchUsersInput = {}): Promise<UserDirectoryEntry[]> {
+  const q = input.q ?? '';
+  const limit = Math.min(
+    Math.max(Math.trunc(input.limit ?? DEFAULT_USER_SEARCH_LIMIT), 1),
+    MAX_USER_SEARCH_LIMIT,
+  );
+  const sql =
+    q === ''
+      ? `SELECT user_id, display_name, avatar_url
+           FROM docs_users
+          ORDER BY display_name
+          LIMIT ?`
+      : `SELECT user_id, display_name, avatar_url
+           FROM docs_users
+          WHERE display_name LIKE '%' || ? || '%'
+          ORDER BY display_name
+          LIMIT ?`;
+  const statement = db.prepare(sql);
+  const bound = q === '' ? statement.bind(limit) : statement.bind(q, limit);
+  const { results } = await bound.all<{
+    user_id: string;
+    display_name: string | null;
+    avatar_url: string | null;
+  }>();
+  return results.map((row) => ({
+    userId: row.user_id,
+    displayName: row.display_name,
+    avatarUrl: row.avatar_url,
+  }));
 }
