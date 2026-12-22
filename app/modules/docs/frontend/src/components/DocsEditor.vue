@@ -400,10 +400,7 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
           @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
         />
 
-        <span class="meta">
-          {{ state.base.version === 0 ? '草稿' : `v${state.base.version}` }} · {{ roleText }} ·
-          {{ charCount }} 字
-        </span>
+        <span class="meta">{{ roleText }} · {{ charCount }} 字</span>
 
         <button
           type="button"
@@ -451,19 +448,24 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
           @slash="onSlash"
         />
 
-        <p v-if="blocks.length === 0 && editingId === null" class="empty-hint" data-test="doc-empty">
-          {{ editable ? '这篇文档还没有内容，点下面开始写。' : '这篇文档还没有内容。' }}
+        <p v-if="blocks.length === 0 && editingId === null && !editable" class="empty-hint" data-test="doc-empty">
+          这篇文档还没有内容。
         </p>
 
-        <button
-          v-if="editable && newBlock === null"
-          type="button"
-          class="add-block"
-          data-test="add-block"
+        <!-- 文末空白区：像文档编辑器一样点一下直接写，不再摆「新建段落」按钮 -->
+        <div
+          v-if="editable && editingId === null && newBlock === null"
+          class="tail"
+          :class="{ 'tail-empty': blocks.length === 0 }"
+          role="button"
+          tabindex="0"
+          :aria-label="blocks.length === 0 ? '开始写' : '继续写'"
+          :data-test="blocks.length === 0 ? 'start-writing' : 'continue-writing'"
           @click="startNewBlock(null)"
+          @keydown.enter.prevent="startNewBlock(null)"
         >
-          + 新段落
-        </button>
+          <span>{{ blocks.length === 0 ? '开始写…' : '继续写…' }}</span>
+        </div>
       </div>
 
       <div v-if="$slots.footer" class="doc-footer">
@@ -636,26 +638,30 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
   font-size: var(--unself-font-size-sm);
 }
 
-.add-block {
-  display: block;
-  width: calc(100% - var(--unself-space-12));
-  max-width: calc(46rem - var(--unself-space-12));
-  margin: var(--unself-space-2) auto var(--unself-space-4);
-  padding: var(--unself-space-2) var(--unself-space-3);
-  border: 1px dashed var(--unself-color-border);
-  border-radius: var(--unself-radius-md);
-  background: transparent;
-  color: var(--unself-color-text-secondary);
-  font: inherit;
+.tail {
+  max-width: 46rem;
+  min-height: calc(var(--unself-space-8) * 2);
+  margin: 0 auto;
+  padding: var(--unself-space-2) var(--unself-space-6);
+  color: var(--unself-color-text-tertiary);
   font-size: var(--unself-font-size-sm);
-  text-align: left;
-  cursor: pointer;
+  line-height: 1.75;
+  cursor: text;
+  border-radius: var(--unself-radius-sm);
 }
-.add-block:hover {
-  background: var(--unself-color-surface-hover);
-  color: var(--unself-color-text);
+.tail-empty {
+  min-height: calc(var(--unself-space-8) * 3);
+  padding-top: var(--unself-space-6);
 }
-.add-block:focus-visible {
+.tail span {
+  opacity: 0;
+  transition: opacity var(--unself-duration-fast) var(--unself-ease-out);
+}
+.tail:hover span,
+.tail:focus-visible span {
+  opacity: 1;
+}
+.tail:focus-visible {
   outline: none;
   box-shadow: var(--unself-focus-ring);
 }
@@ -698,9 +704,11 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
   .empty-hint {
     padding: var(--unself-space-4);
   }
-  .add-block {
-    width: calc(100% - var(--unself-space-8));
-    max-width: calc(46rem - var(--unself-space-8));
+  .tail {
+    padding: var(--unself-space-2) var(--unself-space-4);
+  }
+  .tail span {
+    opacity: 0.8;
   }
   .doc-footer {
     padding: 0 var(--unself-space-4);
