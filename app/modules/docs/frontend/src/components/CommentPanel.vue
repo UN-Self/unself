@@ -107,7 +107,7 @@ function formatTime(iso: string): string {
 </script>
 
 <template>
-  <aside class="comments" data-test="comment-panel">
+  <section class="comments" data-test="comment-panel">
     <header>
       <h3>评论</h3>
       <span class="count">{{ comments.length }}</span>
@@ -157,27 +157,24 @@ function formatTime(iso: string): string {
         发表
       </UButton>
     </form>
-  </aside>
+  </section>
 </template>
 
 <style scoped>
 .comments {
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  width: 100%;
   background: var(--unself-color-surface);
-  border: 1px solid var(--unself-color-border);
-  border-radius: var(--unself-radius-lg);
-  overflow: hidden;
+  border-top: 1px solid var(--unself-color-border);
+  padding: var(--unself-space-6) 0;
 }
 
 header {
   display: flex;
   align-items: center;
   gap: var(--unself-space-2);
-  padding: var(--unself-space-3) var(--unself-space-4);
-  border-bottom: 1px solid var(--unself-color-border);
-  background: var(--unself-color-bg);
+  padding: 0 0 var(--unself-space-3);
 }
 h3 {
   margin: 0;
@@ -190,23 +187,21 @@ h3 {
 }
 
 .error {
-  margin: 0;
-  padding: var(--unself-space-2) var(--unself-space-4);
+  margin: 0 0 var(--unself-space-3);
+  padding: var(--unself-space-2) var(--unself-space-3);
+  border-radius: var(--unself-radius-md);
   font-size: var(--unself-font-size-xs);
   color: var(--unself-color-danger);
   background: var(--unself-color-danger-soft);
 }
 
 .list {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
   margin: 0;
-  padding: var(--unself-space-3) var(--unself-space-4);
+  padding: 0;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: var(--unself-space-3);
+  gap: var(--unself-space-4);
 }
 
 .meta {
@@ -286,7 +281,8 @@ h3 {
 
 .compose {
   border-top: 1px solid var(--unself-color-border);
-  padding: var(--unself-space-3) var(--unself-space-4);
+  margin-top: var(--unself-space-4);
+  padding-top: var(--unself-space-4);
   display: flex;
   flex-direction: column;
   gap: var(--unself-space-2);
@@ -309,5 +305,21 @@ textarea:focus-visible {
 
 .submit {
   align-self: flex-end;
+}
+
+@media (max-width: 640px) {
+  .comments {
+    padding: var(--unself-space-4) 0;
+  }
+  .compose {
+    margin-top: var(--unself-space-3);
+    padding-top: var(--unself-space-3);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none;
+    animation: none;
+  }
 }
 </style>

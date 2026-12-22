@@ -4,7 +4,7 @@
  * docs 模块应用壳（D7）：会话握手 → 列表页 ⇄ 编辑器。
  *
  * 这一层只做几件事：拿 token、在列表与编辑器之间切换、把失败兑成人话、
- * 以及在编辑器旁挂评论侧栏（D18：桌面侧栏 / 窄屏抽屉）。
+ * 以及在编辑器正文底部挂评论段（随正文滚动，D18 由侧栏调整为内联）。
  * 列表逻辑在 lib/docs-list-state.ts，编辑逻辑在 lib/use-docs-editor.ts，
  * 两个状态机都已有独立用例，这里不重复测。
  *
@@ -16,7 +16,7 @@
  */
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 
-import { ArrowLeft, MessageSquare, Share2 } from 'lucide-vue-next'
+import { ArrowLeft, Share2 } from 'lucide-vue-next'
 
 import UButton from '@unself/ui/button'
 import UErrorCard from '@unself/ui/error-card'
@@ -65,15 +65,13 @@ const currentDoc = ref<Doc | null>(null)
 const editorLoading = ref(false)
 const editorError = ref('')
 
-/** D18：从编辑器「评论所选」带过来的引用文本。 */
+/** D18：从正文选区「评论」带过来的引用文本。 */
 const quoteText = ref<string | null>(null)
-/** D18：窄屏评论抽屉的开合（宽屏恒显示侧栏，此开关不生效）。 */
-const commentsOpen = ref(false)
 /** 共享面板开合（仅 owner 可见；桌面侧栏 / 窄屏抽屉，照评论侧栏形态）。 */
 const shareOpen = ref(false)
 interface DocsEditorExpose {
   hasUnsaved(): boolean
-  takeSelection(): string
+  takeSelection?(): string
 }
 const editorRef = ref<DocsEditorExpose | null>(null)
 /** 壳卸载前确认的清理句柄（§8）：有未保存内容时回 unmount-cancel。 */
@@ -208,7 +206,6 @@ async function openDoc(id: string): Promise<void> {
   editorError.value = ''
   editorLoading.value = true
   quoteText.value = null
-  commentsOpen.value = false
   shareOpen.value = false
   try {
     currentDoc.value = await docsApi.getDoc(id)
@@ -227,7 +224,6 @@ function backToList(): void {
   view.value = { kind: 'list' }
   currentDoc.value = null
   quoteText.value = null
-  commentsOpen.value = false
   shareOpen.value = false
   // 有数据时原地刷新，不切骨架（避免整页闪空）
   listState.value = beginRefresh(listState.value)
@@ -247,29 +243,18 @@ async function refresh(): Promise<void> {
   }
 }
 
-/** D18：编辑器选中文字 → 引用进评论框，并（窄屏）顺手打开抽屉。 */
+/** D18：正文选中文字 → 引用进底部评论框。 */
 function onQuote(text: string): void {
   quoteText.value = text
-  commentsOpen.value = true
   shareOpen.value = false
 }
 
-/** D18 窄屏：从页头进评论时，把编辑器当前选区一并带成引用。 */
-function openComments(): void {
-  const selected = editorRef.value?.takeSelection() ?? ''
-  if (selected !== '') quoteText.value = selected
-  commentsOpen.value = true
-  shareOpen.value = false
-}
-
-/** D17：打开共享面板（仅 owner 可触发；窄屏与评论抽屉互斥）。 */
+/** D17：打开共享面板（仅 owner 可触发）。 */
 function openShare(): void {
   shareOpen.value = true
-  commentsOpen.value = false
 }
 
-function closeDrawers(): void {
-  commentsOpen.value = false
+function closeShare(): void {
   shareOpen.value = false
 }
 
@@ -400,19 +385,18 @@ onBeforeUnmount(() => {
                   <Share2 :size="14" aria-hidden="true" />
                   共享
                 </UButton>
-                <!-- 窄屏：评论抽屉入口（宽屏有常显侧栏，按钮隐藏） -->
-                <UButton
+              </template>
+              <template #footer>
+                <!-- 评论自然跟在正文最下面，随正文一起滚动 -->
+                <CommentPanel
                   v-if="commentsVisible"
-                  variant="outline"
-                  size="sm"
-                  class="only-narrow"
-                  data-test="open-comments"
-                  title="查看与发表评论"
-                  @click="openComments"
-                >
-                  <MessageSquare :size="14" aria-hidden="true" />
-                  评论
-                </UButton>
+                  :doc-id="currentDoc.id"
+                  :api="commentsApi"
+                  :me-id="meId"
+                  :can-delete-all="currentDoc.role === 'owner'"
+                  :quote="quoteText"
+                  @clear="quoteText = null"
+                />
               </template>
             </DocsEditor>
           </div>
@@ -429,22 +413,11 @@ onBeforeUnmount(() => {
             />
           </div>
 
-          <div v-if="commentsVisible" class="comments-wrap" :class="{ open: commentsOpen }">
-            <CommentPanel
-              :doc-id="currentDoc.id"
-              :api="commentsApi"
-              :me-id="meId"
-              :can-delete-all="currentDoc.role === 'owner'"
-              :quote="quoteText"
-              @clear="quoteText = null"
-            />
-          </div>
-
           <div
-            v-if="(commentsOpen && commentsVisible) || (shareVisible && shareOpen)"
-            class="comments-backdrop"
-            data-test="comments-backdrop"
-            @click="closeDrawers"
+            v-if="shareVisible && shareOpen"
+            class="share-backdrop"
+            data-test="share-backdrop"
+            @click="closeShare"
           />
         </div>
       </section>
@@ -483,7 +456,7 @@ onBeforeUnmount(() => {
   height: 100%;
   position: relative;
 }
-/* 编辑器 + 评论侧栏（D18）：桌面左右分栏 */
+/* 编辑器 + 共享侧栏（D17）：桌面左右分栏；评论在编辑器正文内 */
 .editor-body {
   display: flex;
   align-items: stretch;
@@ -498,17 +471,6 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
 }
-.comments-wrap {
-  flex: 0 0 20rem;
-  width: 20rem;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.comments-wrap > :deep(*) {
-  flex: 1;
-  min-height: 0;
-}
 .share-wrap {
   flex: 0 0 20rem;
   width: 20rem;
@@ -520,7 +482,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
 }
-.comments-backdrop {
+.share-backdrop {
   display: none;
 }
 /* 胶囊形返回按钮：UButton 的圆角在自身 scoped 块里，这里用父级提一级压过去。 */
@@ -532,20 +494,11 @@ onBeforeUnmount(() => {
   align-self: flex-start;
   margin: var(--unself-space-3) var(--unself-space-4) 0;
 }
-/* 页头补充按钮只在窄屏出现（宽屏有常显侧栏） */
-.only-narrow {
-  display: none;
-}
-
-/* 窄屏（<900px）：侧栏收成右侧抽屉，页头出现「评论」入口（D18） */
+/* 窄屏（<900px）：共享侧栏收成右侧抽屉 */
 @media (max-width: 899px) {
-  .only-narrow {
-    display: inline-flex;
-  }
   .editor-body {
     padding: var(--unself-space-2) var(--unself-space-3);
   }
-  .comments-wrap,
   .share-wrap {
     position: fixed;
     top: 0;
@@ -559,11 +512,10 @@ onBeforeUnmount(() => {
     padding: var(--unself-space-3);
     background: var(--unself-color-bg);
   }
-  .comments-wrap.open,
   .share-wrap.open {
     transform: none;
   }
-  .comments-backdrop {
+  .share-backdrop {
     display: block;
     position: fixed;
     inset: 0;

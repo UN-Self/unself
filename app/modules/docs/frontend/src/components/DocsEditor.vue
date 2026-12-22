@@ -1,57 +1,31 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
-import {
-  bracketMatching,
-  defaultHighlightStyle,
-  defineLanguageFacet,
-  indentOnInput,
-  Language,
-  LanguageSupport,
-  languageDataProp,
-  syntaxHighlighting,
-} from '@codemirror/language'
-import { Compartment, EditorState as CmEditorState, Prec, StateEffect, StateField } from '@codemirror/state'
-import {
-  Decoration,
-  drawSelection,
-  dropCursor,
-  EditorView,
-  highlightSpecialChars,
-  keymap,
-  placeholder,
-  type DecorationSet,
-  type ViewUpdate,
-} from '@codemirror/view'
-import { Emoji, GFM, parser, Subscript, Superscript } from '@lezer/markdown'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-
-import UButton from '@unself/ui/button'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
 
 import ConflictDialog from './ConflictDialog.vue'
+import DocsBlock from './DocsBlock.vue'
+import SelectionToolbar from './SelectionToolbar.vue'
+import SlashMenu from './SlashMenu.vue'
 import type { DocsApi } from '../lib/docs-api'
+import { SLASH_COMMANDS, type WrapKind } from '../lib/docs-block-commands'
+import { appendBlock, parseDocBlocks, updateBlock, type DocBlock } from '../lib/docs-blocks'
 import type { ConflictChoice } from '../lib/docs-editor-state'
-import { renderMarkdown } from '../lib/docs-markdown'
 import { isDraftDoc, type Doc } from '../lib/docs-types'
 import { useDocsEditor } from '../lib/use-docs-editor'
 
 /**
- * D9 编辑器：CodeMirror 6（只开 Markdown 模式）+ 只读预览 + 保存/冲突链路。
- * 逻辑全在 lib/（纯函数 + composable），本文件只负责挂载与转发事件。
- *
- * D20（issue #448）：页头换行与移动端收纳、标题可编辑提示、默认预览（新建例外）、
- * 只读隐藏写操作、编辑/预览同栏宽——五条都是本文件的表现层与初始态调整。
+ * 文档编辑器：按顶层块渲染，点某块进该块源码编辑，失焦自动提交、重解析并保存；
+ * 页头只保留标题与保存状态，不再有「预览 / 保存」按钮；评论由 App 注入底部插槽。
  */
 const props = defineProps<{
   doc: Doc
   api: DocsApi
-  /** 显式要求以编辑态打开（新建草稿）；默认按 doc 是否为草稿自动判断。 */
+  /** 兼容旧调用：显式要求以编辑态打开（新建草稿）；默认按 doc 是否为草稿自动判断。 */
   startInEdit?: boolean
 }>()
 
 const emit = defineEmits<{
   quote: [text: string]
-  /** 本地草稿首次落库成功（D19）：上层更新真实行与列表。 */
   created: [doc: Doc]
 }>()
 
@@ -60,22 +34,59 @@ const editor = useDocsEditor({
   api: props.api,
   onCreated: (doc) => emit('created', doc),
 })
-const { state, editable, saveable, saving, conflictOpen, errorMessage, charCount, delta, dirty } = editor
+const { state, editable, saving, conflictOpen, errorMessage, charCount, delta, dirty } = editor
 
-/** 默认预览；新建草稿例外（新建即写，issue #448 D20）。 */
-function defaultPreview(doc: Doc): boolean {
-  return !(props.startInEdit === true || isDraftDoc(doc))
+interface DocsBlockExpose {
+  focus(): void
+  applyWrap(kind: WrapKind): string
+  applySlash(commandId: string): string
+  getSelectedText(): string
 }
 
-const preview = ref(defaultPreview(props.doc))
-const host = ref<HTMLDivElement | null>(null)
-/** 当前选中的正文文本（空串 = 没选）；供「评论所选」用。 */
-const selectedText = ref('')
+interface SelectionInfo {
+  text: string
+  from: number
+  to: number
+  x: number
+  y: number
+}
 
-/** 只读时强制以预览呈现（写操作已隐藏，编辑态没有意义）。 */
-const showingPreview = computed(() => preview.value || !editable.value)
+interface SlashInfo {
+  query: string
+  x: number
+  y: number
+}
 
-const html = computed(() => renderMarkdown(state.value.draft.content))
+interface ToolbarState {
+  mode: 'comment' | 'format'
+  text: string
+  x: number
+  y: number
+}
+
+interface NewBlockState {
+  id: string
+  afterId: string | null
+}
+
+const editingId = ref<string | null>(null)
+const activeSource = ref('')
+const newBlock = ref<NewBlockState | null>(null)
+const slashInfo = ref<SlashInfo | null>(null)
+const toolbar = ref<ToolbarState | null>(null)
+const blockRefs = new Map<string, DocsBlockExpose>()
+let newBlockSeq = 0
+
+const blocks = computed<DocBlock[]>(() => {
+  const parsed = parseDocBlocks(state.value.draft.content)
+  const pending = newBlock.value
+  if (pending === null) return parsed
+  const synthetic: DocBlock = { id: pending.id, kind: 'paragraph', source: '', from: 0, to: 0 }
+  if (pending.afterId === null) return [...parsed, synthetic]
+  const index = parsed.findIndex((block) => block.id === pending.afterId)
+  if (index < 0) return [...parsed, synthetic]
+  return [...parsed.slice(0, index + 1), synthetic, ...parsed.slice(index + 1)]
+})
 
 const roleText = computed(() => {
   const map: Record<string, string> = { owner: '所有者', editor: '可编辑', viewer: '只读' }
@@ -85,9 +96,9 @@ const roleText = computed(() => {
 const statusText = computed(() => {
   if (saving.value) return '保存中…'
   if (conflictOpen.value) return '有冲突待处理'
-  if (state.value.status === 'error') return '保存失败'
+  if (state.value.status === 'error') return '保存失败，点此重试'
   if (dirty.value) return '未保存'
-  return '已同步'
+  return '已保存'
 })
 
 const statusTone = computed(() => {
@@ -97,205 +108,272 @@ const statusTone = computed(() => {
   return 'ok'
 })
 
-const editableCompartment = new Compartment()
-
-/**
- * 最小 Markdown 语言支持（按需引入）：只挂 @lezer/markdown 解析器 + GFM 扩展。
- * 不引 @codemirror/lang-markdown（它会静态拉入 lang-html → lang-css/lang-javascript 解析器链），
- * 也不引 basicSetup 里的自动补全/搜索/lint（编辑器并不使用）。
- */
-const markdownData = defineLanguageFacet({ commentTokens: { block: { open: '<!--', close: '-->' } } })
-const markdownParser = parser.configure([
-  GFM,
-  Subscript,
-  Superscript,
-  Emoji,
-  { props: [languageDataProp.add({ Document: markdownData })] },
-])
-const markdownLanguage = new Language(markdownData, markdownParser, [], 'markdown')
-const markdownSupport = new LanguageSupport(markdownLanguage)
-
-const minimalSetup = [
-  highlightSpecialChars(),
-  history(),
-  drawSelection(),
-  dropCursor(),
-  CmEditorState.allowMultipleSelections.of(true),
-  indentOnInput(),
-  syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-  bracketMatching(),
-  placeholder('开始写 Markdown…'),
-  keymap.of([...defaultKeymap, ...historyKeymap]),
-]
-
-/** 选区高亮（第二重保险）：用 Decoration 直接给选中区间刷色，不依赖编辑器是否持有焦点。 */
-const setSelectionHighlight = StateEffect.define<DecorationSet>()
-const selectionHighlightField = StateField.define<DecorationSet>({
-  create: () => Decoration.none,
-  update(value, tr) {
-    for (const effect of tr.effects) if (effect.is(setSelectionHighlight)) return effect.value
-    return tr.docChanged ? Decoration.none : value
-  },
-  provide: (field) => EditorView.decorations.from(field),
+const toolbarItems = computed(() => {
+  if (toolbar.value === null) return []
+  if (toolbar.value.mode === 'comment') return [{ id: 'comment', label: '评论', title: '引用这段文字去底部评论' }]
+  return [
+    { id: 'bold', label: '加粗', title: '加粗选中文字' },
+    { id: 'italic', label: '斜体', title: '斜体选中文字' },
+    { id: 'code', label: '代码', title: '行内代码' },
+    { id: 'quote', label: '引用', title: '切换引用块' },
+    { id: 'comment', label: '评论', title: '引用这段文字去底部评论' },
+  ]
 })
 
-let view: EditorView | null = null
+function setBlockRef(id: string, el: Element | ComponentPublicInstance | null): void {
+  const exposed = el as unknown as DocsBlockExpose | null
+  if (exposed !== null && typeof exposed.focus === 'function') {
+    blockRefs.set(id, exposed)
+  } else {
+    blockRefs.delete(id)
+  }
+}
 
-/**
- * 编辑区的表现层：只用语义令牌，禁裸色值（docs/modules.md 的前端硬规矩）。
- *
- * D20「编辑/预览同栏宽」：预览是 46rem 居中阅读栏（padding 由 .preview 提供）；
- * 这里把正文列也压到 46rem 并由 .cm-scroller 提供同样的横向内距，
- * 两态切换时正文的横向位置不跳。行号随之隐藏——预览没有行号，保留会破坏对齐，
- * 且 Markdown 写作不依赖行号。
- */
-const theme = EditorView.theme({
-  '&': {
-    height: '100%',
-    backgroundColor: 'var(--unself-color-surface)',
-    color: 'var(--unself-color-text)',
-    fontSize: 'var(--unself-font-size-base)',
-  },
-  '&.cm-focused': { outline: 'none' },
-  // 选区着色三通道：自绘背景（聚焦/失焦都要）+ 原生 ::selection 兜底；另加 Decoration 双保险
-  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection': {
-    backgroundColor: 'var(--unself-color-primary-soft)',
-  },
-  '.cm-cursor': { borderLeftColor: 'var(--unself-color-primary)' },
-  // 行高与预览的 1.75 对齐，切换时不产生纵向跳动
-  '.cm-scroller': {
-    padding: '0 var(--docs-editor-pad-x, var(--unself-space-6))',
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-    lineHeight: '1.75',
-  },
-  // 正文列 = 46rem（内容宽度），横向 padding 0（内距由 scroller 提供），与 .preview 对齐
-  '.cm-content': {
-    maxWidth: '46rem',
-    margin: '0 auto',
-    padding: 'var(--docs-editor-pad-y, var(--unself-space-6)) 0',
-    caretColor: 'var(--unself-color-primary)',
-  },
-  '.cm-gutters': { display: 'none' },
-  '.cm-placeholder': { color: 'var(--unself-color-text-tertiary)' },
-})
+function clearFloats(): void {
+  slashInfo.value = null
+  toolbar.value = null
+}
 
-onMounted(() => {
-  if (host.value === null) return
-  view = new EditorView({
-    parent: host.value,
-    state: CmEditorState.create({
-      doc: state.value.draft.content,
-      extensions: [
-        minimalSetup,
-        markdownSupport,
-        EditorView.lineWrapping,
-        theme,
-        editableCompartment.of(EditorView.editable.of(editable.value)),
-        selectionHighlightField,
-        // Ctrl/Cmd+S 走同一条保存链路，不另开旁路
-        Prec.highest(
-          keymap.of([
-            {
-              key: 'Mod-s',
-              preventDefault: true,
-              run: () => {
-                void editor.save()
-                return true
-              },
-            },
-          ]),
-        ),
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged) editor.setContent(update.state.doc.toString())
-          if (update.selectionSet || update.docChanged) {
-            syncSelection(update)
-            highlightSelection(update)
-          }
-        }),
-      ],
-    }),
+function closeSlash(): void {
+  slashInfo.value = null
+}
+
+function clearEditing(): void {
+  editingId.value = null
+  activeSource.value = ''
+  newBlock.value = null
+  clearFloats()
+}
+
+function focusActiveBlock(id: string): void {
+  void nextTick(() => {
+    blockRefs.get(id)?.focus()
   })
-})
+}
 
-// 外部改了草稿（重载服务端版本、切换文档）→ 同步进 CodeMirror，且不形成回环
-watch(
-  () => state.value.draft.content,
-  (next) => {
-    if (view === null) return
-    const current = view.state.doc.toString()
-    if (current === next) return
-    view.dispatch({ changes: { from: 0, to: current.length, insert: next } })
-  },
-)
+function insertAfter(content: string, afterId: string | null, source: string): string {
+  if (content === '') return source
+  if (afterId === null) return appendBlock(content, source)
+  const parsed = parseDocBlocks(content)
+  const target = parsed.find((block) => block.id === afterId)
+  if (target === undefined) return appendBlock(content, source)
+  return updateBlock(content, target, `${target.source}\n\n${source}`)
+}
 
-// 角色变化（切 viewer）→ 直接锁编辑区，并以预览呈现（D20：只读隐藏写操作）
-watch(editable, (next) => {
-  view?.dispatch({ effects: editableCompartment.reconfigure(EditorView.editable.of(next)) })
-  if (!next) preview.value = true
-})
+function commitBlock(id: string, source: string): void {
+  if (newBlock.value?.id === id) {
+    const pending = newBlock.value
+    newBlock.value = null
+    if (editingId.value === id) {
+      editingId.value = null
+      activeSource.value = ''
+    }
+    if (source.trim() !== '') {
+      editor.setContent(insertAfter(state.value.draft.content, pending.afterId, source))
+      void editor.flush()
+    }
+    return
+  }
 
-// 换文档：重建状态、重置默认模式（新建草稿进编辑态，其余进预览态）。
-// 同一 id 的行更新（如草稿落库后 version 0→1）不重置——内层 applySaved 已同步 base，
-// 保持当前编辑/预览模式，别在保存成功的一瞬间把用户弹回预览。
-watch(
-  () => props.doc,
-  (next, prev) => {
-    if (prev !== undefined && next.id === prev.id) return
-    editor.reset(next)
-    preview.value = defaultPreview(next)
-  },
-)
+  if (editingId.value === id) {
+    editingId.value = null
+    activeSource.value = ''
+  }
+  const current = parseDocBlocks(state.value.draft.content)
+  const target = current.find((block) => block.id === id)
+  if (target === undefined || target.source === source) return
+  editor.setContent(updateBlock(state.value.draft.content, target, source))
+  void editor.flush()
+}
 
-onBeforeUnmount(() => {
-  view?.destroy()
-  view = null
-})
+function commitActiveEditing(): void {
+  const id = editingId.value
+  if (id === null) return
+  commitBlock(id, activeSource.value)
+}
+
+function activateBlock(id: string): void {
+  if (!editable.value || editingId.value === id) return
+  commitActiveEditing()
+  const target = blocks.value.find((block) => block.id === id)
+  if (target === undefined) return
+  editingId.value = id
+  activeSource.value = target.source
+  clearFloats()
+  focusActiveBlock(id)
+}
+
+function startNewBlock(afterId: string | null): void {
+  if (!editable.value) return
+  commitActiveEditing()
+  newBlockSeq += 1
+  const id = `__new-${newBlockSeq}`
+  newBlock.value = { id, afterId }
+  editingId.value = id
+  activeSource.value = ''
+  clearFloats()
+  focusActiveBlock(id)
+}
+
+function onBlockChange(id: string, source: string): void {
+  if (editingId.value === id) activeSource.value = source
+}
+
+function onTitleBlur(): void {
+  if (editable.value && dirty.value) void editor.flush()
+}
+
+function onStatusClick(): void {
+  if (state.value.status === 'error') {
+    void editor.retrySave()
+    return
+  }
+  if (editable.value && dirty.value) void editor.flush()
+}
+
+function onEditorSelection(info: SelectionInfo | null): void {
+  if (info === null || info.text.trim() === '' || slashInfo.value !== null || editingId.value === null) {
+    if (toolbar.value?.mode === 'format') toolbar.value = null
+    return
+  }
+  toolbar.value = {
+    mode: 'format',
+    text: info.text,
+    x: info.x,
+    y: info.y > 56 ? info.y - 46 : info.y + 48,
+  }
+}
+
+function onSlash(info: SlashInfo | null): void {
+  if (info === null || !editable.value || editingId.value === null) {
+    slashInfo.value = null
+    return
+  }
+  slashInfo.value = info
+  toolbar.value = null
+}
+
+function onSlashSelect(commandId: string): void {
+  const id = editingId.value
+  if (id === null) {
+    closeSlash()
+    return
+  }
+  const block = blockRefs.get(id)
+  if (block === undefined) {
+    closeSlash()
+    return
+  }
+  const known = SLASH_COMMANDS.some((command) => command.id === commandId)
+  if (!known) {
+    closeSlash()
+    return
+  }
+  const next = block.applySlash(commandId)
+  activeSource.value = next
+  closeSlash()
+  if (commandId === 'paragraph') {
+    const afterId = newBlock.value?.id === id ? newBlock.value.afterId : id
+    commitBlock(id, next)
+    startNewBlock(afterId)
+  }
+}
+
+function onCanvasPointerUp(): void {
+  if (editingId.value !== null) return
+  const selection = globalThis.getSelection?.()
+  const text = selection?.toString().trim() ?? ''
+  if (selection === undefined || selection === null || text === '' || selection.rangeCount === 0) {
+    if (toolbar.value?.mode === 'comment') toolbar.value = null
+    return
+  }
+  const anchor = selection.anchorNode
+  const element = anchor instanceof Element ? anchor : anchor?.parentElement
+  if (element == null || element.closest('.doc-block') === null) {
+    if (toolbar.value?.mode === 'comment') toolbar.value = null
+    return
+  }
+  const rect = selection.getRangeAt(0).getBoundingClientRect()
+  toolbar.value = {
+    mode: 'comment',
+    text,
+    x: rect.left + rect.width / 2,
+    y: rect.top > 56 ? rect.top - 46 : rect.bottom + 10,
+  }
+  slashInfo.value = null
+}
+
+function onToolbarSelect(id: string): void {
+  const info = toolbar.value
+  if (info === null) return
+  toolbar.value = null
+  if (id === 'comment') {
+    emit('quote', info.text)
+    return
+  }
+  const activeId = editingId.value
+  if (activeId === null) return
+  const block = blockRefs.get(activeId)
+  if (block === undefined) return
+  const next = block.applyWrap(id as WrapKind)
+  activeSource.value = next
+}
+
+function onToolbarDismiss(): void {
+  toolbar.value = null
+}
+
+function onWindowPointerDown(event: PointerEvent): void {
+  const target = event.target
+  if (target instanceof Element && target.closest('.selection-toolbar') !== null) return
+  if (toolbar.value !== null) toolbar.value = null
+}
 
 function onChoose(choice: ConflictChoice): void {
   void editor.chooseConflict(choice)
 }
 
-function syncSelection(update: ViewUpdate): void {
-  const range = update.state.selection.main
-  selectedText.value = update.state.sliceDoc(range.from, range.to)
+function maybeStartDraft(): void {
+  if (!editable.value) return
+  if (state.value.draft.content !== '' || editingId.value !== null) return
+  if (props.startInEdit === true || isDraftDoc(props.doc)) startNewBlock(null)
 }
 
-/** 选中区间打标上色；空选区清掉。dispatch 引发的后续更新不含 selectionSet/docChanged，不会成环。 */
-function highlightSelection(update: ViewUpdate): void {
-  const range = update.state.selection.main
-  const decoration = range.empty
-    ? Decoration.none
-    : Decoration.set([Decoration.mark({ class: 'cm-sel-hl' }).range(range.from, range.to)])
-  update.view.dispatch({ effects: setSelectionHighlight.of(decoration) })
-}
+watch(
+  () => props.doc,
+  (next, prev) => {
+    if (prev !== undefined && next.id === prev.id) return
+    editor.reset(next)
+    clearEditing()
+    void nextTick(maybeStartDraft)
+  },
+)
 
-/** 预览态选区（D18）：渲染后的文字同样可选中评论。点按钮的 mousedown 会清掉原生选区，
- * 所以在 mouseup 先存进 selectedText 缓存，quoteSelection 用缓存值兜底。 */
-function capturePreviewSelection(): void {
-  const selection = globalThis.getSelection?.()
-  selectedText.value = (selection?.toString() ?? '').trim()
-}
-
-// 编辑 ⇄ 预览切换时换一个选区世界，旧缓存作废，避免把 A 模式的选区评到 B 模式
-watch(showingPreview, () => {
-  selectedText.value = ''
+watch(editable, (next) => {
+  if (!next) {
+    commitActiveEditing()
+    clearEditing()
+  }
 })
 
-/** 当前选区的文本（实时读，不依赖缓存值）。 */
+onMounted(() => {
+  window.addEventListener('pointerdown', onWindowPointerDown)
+  maybeStartDraft()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerdown', onWindowPointerDown)
+})
+
 function currentSelection(): string {
-  const range = view?.state.selection.main
-  if (range === undefined) return ''
-  return (view?.state.sliceDoc(range.from, range.to) ?? '').trim()
+  const activeId = editingId.value
+  if (activeId !== null) {
+    const active = blockRefs.get(activeId)?.getSelectedText() ?? ''
+    if (active !== '') return active.trim()
+  }
+  return (globalThis.getSelection?.()?.toString() ?? '').trim()
 }
 
-/** 把编辑器里选中的文字交给评论侧栏（D10 引用所选）。 */
-function quoteSelection(): void {
-  const text = currentSelection() !== '' ? currentSelection() : selectedText.value.trim()
-  if (text !== '') emit('quote', text)
-}
-
-/** 供壳层调用：窄屏从抽屉入口进评论时，把当前选区带成引用（D18 移动端）。 */
-/** 壳层返回确认用（D20）：保存中或仍有未保存改动才算「会丢东西」。 */
 function hasUnsaved(): boolean {
   return editor.saving.value || editor.dirty.value
 }
@@ -305,10 +383,8 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
 
 <template>
   <section class="doc-editor">
-    <!-- 页头两段式（D20）：标题段与操作段分开，窄屏各自成行、按钮不收缩 -->
     <header class="bar">
       <div class="bar-top">
-        <!-- 导航按钮由 App 注入（返回列表属于壳的视图切换，不进编辑器逻辑） -->
         <slot name="leading" />
 
         <input
@@ -320,6 +396,8 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
           aria-label="文档标题"
           :title="editable ? '点击可修改文档标题' : undefined"
           @input="editor.setTitle(($event.target as HTMLInputElement).value)"
+          @blur="onTitleBlur"
+          @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
         />
 
         <span class="meta">
@@ -327,47 +405,19 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
           {{ charCount }} 字
         </span>
 
-        <span class="status" :data-tone="statusTone" data-test="save-status">{{ statusText }}</span>
+        <button
+          type="button"
+          class="status"
+          :data-tone="statusTone"
+          data-test="save-status"
+          :title="state.status === 'error' ? '点击重试保存' : '修改会自动保存'"
+          @click="onStatusClick"
+        >
+          {{ statusText }}
+        </button>
       </div>
 
-      <div class="bar-actions">
-        <!-- 只读时隐藏全部写操作（D20）：以预览呈现，不摆一排禁用按钮 -->
-        <UButton
-          v-if="editable"
-          variant="outline"
-          size="sm"
-          class="only-wide"
-          data-test="comment-selection"
-          :disabled="selectedText.trim() === ''"
-          title="先在正文里选中一段文字，再点这里，右侧评论框会带上引用"
-          @click="quoteSelection"
-        >
-          评论所选
-        </UButton>
-
-        <UButton
-          v-if="editable"
-          variant="outline"
-          size="sm"
-          data-test="toggle-preview"
-          :title="preview ? '回到 Markdown 编辑' : '渲染 Markdown 看排版效果'"
-          @click="preview = !preview"
-        >
-          {{ preview ? '编辑' : '预览' }}
-        </UButton>
-
-        <UButton
-          v-if="editable"
-          size="sm"
-          data-test="save"
-          :disabled="!saveable"
-          title="把当前修改存到服务端（快捷键 Cmd/Ctrl+S）"
-          @click="editor.save()"
-        >
-          {{ saving ? '保存中…' : '保存' }}
-        </UButton>
-
-        <!-- 壳层注入的补充操作（如窄屏的评论抽屉入口） -->
+      <div v-if="$slots.actions" class="bar-actions">
         <slot name="actions" />
       </div>
     </header>
@@ -376,21 +426,68 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
       {{ errorMessage }}
     </p>
     <p v-else-if="!editable" class="notice" data-test="readonly-hint">
-      你在这份文档里的角色是「只读」，可以查看但不能保存修改。
+      你在这份文档里的角色是「只读」，可以查看但不能修改正文。
     </p>
 
     <div class="body">
-      <div ref="host" v-show="!showingPreview" class="cm-host" data-test="cm-host"></div>
-      <!-- 安全：唯一来源 renderMarkdown（markdown-it html:false + DOMPurify 白名单） -->
-      <!-- eslint-disable-next-line vue/no-v-html -->
-      <article
-        v-if="showingPreview"
-        class="preview"
-        data-test="preview"
-        @mouseup="capturePreviewSelection"
-        v-html="html"
-      ></article>
+      <div
+        class="blocks"
+        data-test="doc-blocks"
+        @mouseup="onCanvasPointerUp"
+        @touchend="onCanvasPointerUp"
+        @keyup="onCanvasPointerUp"
+      >
+        <DocsBlock
+          v-for="block in blocks"
+          :key="block.id"
+          :ref="(el) => setBlockRef(block.id, el)"
+          :block="block"
+          :editable="editable"
+          :editing="editingId === block.id"
+          @activate="activateBlock"
+          @commit="commitBlock"
+          @change="onBlockChange"
+          @selection="onEditorSelection"
+          @slash="onSlash"
+        />
+
+        <p v-if="blocks.length === 0 && editingId === null" class="empty-hint" data-test="doc-empty">
+          {{ editable ? '这篇文档还没有内容，点下面开始写。' : '这篇文档还没有内容。' }}
+        </p>
+
+        <button
+          v-if="editable && newBlock === null"
+          type="button"
+          class="add-block"
+          data-test="add-block"
+          @click="startNewBlock(null)"
+        >
+          + 新段落
+        </button>
+      </div>
+
+      <div v-if="$slots.footer" class="doc-footer">
+        <slot name="footer" />
+      </div>
     </div>
+
+    <SelectionToolbar
+      :visible="toolbar !== null && slashInfo === null"
+      :x="toolbar?.x ?? 0"
+      :y="toolbar?.y ?? 0"
+      :items="toolbarItems"
+      @select="onToolbarSelect"
+      @dismiss="onToolbarDismiss"
+    />
+
+    <SlashMenu
+      :open="slashInfo !== null"
+      :query="slashInfo?.query ?? ''"
+      :x="slashInfo?.x ?? 0"
+      :y="slashInfo?.y ?? 0"
+      @select="onSlashSelect"
+      @close="closeSlash"
+    />
 
     <ConflictDialog
       :open="conflictOpen"
@@ -415,7 +512,6 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
   overflow: hidden;
 }
 
-/* 页头：两段式，放不下时自动换行（D20 移动端收纳的骨架） */
 .bar {
   display: flex;
   flex-wrap: wrap;
@@ -434,7 +530,6 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
   min-width: 0;
 }
 
-/* 标题：独占一行里伸缩，但保底可读宽度（390px 下不再被压成 16px） */
 .title-input {
   flex: 1 1 auto;
   min-width: 8rem;
@@ -447,7 +542,6 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
   border-radius: var(--unself-radius-sm);
   cursor: text;
 }
-/* D20：标题看起来必须像"能改的"——悬停给浅底与边框，聚焦给焦点环 */
 .title-input:hover:not([readonly]) {
   background: var(--unself-color-surface-active);
   border-color: var(--unself-color-border);
@@ -464,7 +558,6 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
   color: var(--unself-color-text-tertiary);
 }
 
-/* 操作段：独占一行、右对齐、按钮不收缩（窄屏换行而不是被挤扁） */
 .bar-actions {
   display: flex;
   flex-wrap: nowrap;
@@ -484,12 +577,16 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
 }
 
 .status {
+  appearance: none;
+  border: 0;
+  font: inherit;
   font-size: var(--unself-font-size-xs);
   padding: 2px var(--unself-space-2);
   border-radius: var(--unself-radius-full);
   background: var(--unself-color-surface-active);
   color: var(--unself-color-text-secondary);
   white-space: nowrap;
+  cursor: pointer;
 }
 .status[data-tone='ok'] {
   background: var(--unself-color-primary-soft);
@@ -526,77 +623,51 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
   overflow: auto;
 }
 
-.cm-host {
-  height: 100%;
+.blocks {
+  padding-top: var(--unself-space-3);
 }
 
-/* 选区双保险的界面侧：Decoration 打标的 span 直接刷主色软化令牌，与焦点态无关 */
-.cm-host :deep(.cm-sel-hl) {
-  background-color: var(--unself-color-primary-soft) !important;
-}
-
-.preview {
-  padding: var(--unself-space-6);
+.empty-hint {
   max-width: 46rem;
   margin: 0 auto;
-  color: var(--unself-color-text);
-  line-height: 1.75;
-}
-.preview :deep(h1),
-.preview :deep(h2),
-.preview :deep(h3) {
-  line-height: 1.3;
-  margin: var(--unself-space-5) 0 var(--unself-space-3);
-}
-.preview :deep(h1) {
-  font-size: var(--unself-font-size-2xl);
-}
-.preview :deep(h2) {
-  font-size: var(--unself-font-size-xl);
-}
-.preview :deep(code) {
-  background: var(--unself-color-surface-active);
-  border-radius: var(--unself-radius-sm);
-  padding: 0 var(--unself-space-1);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-.preview :deep(pre) {
-  background: var(--unself-color-bg);
-  border: 1px solid var(--unself-color-border);
-  border-radius: var(--unself-radius-md);
-  padding: var(--unself-space-3);
-  overflow: auto;
-}
-.preview :deep(pre code) {
-  background: transparent;
-  padding: 0;
-}
-.preview :deep(blockquote) {
-  margin: var(--unself-space-3) 0;
-  padding-left: var(--unself-space-3);
-  border-left: 3px solid var(--unself-color-border);
-  color: var(--unself-color-text-secondary);
-}
-.preview :deep(a) {
-  color: var(--unself-color-primary);
-}
-.preview :deep(table) {
-  border-collapse: collapse;
-  width: 100%;
-}
-.preview :deep(th),
-.preview :deep(td) {
-  border: 1px solid var(--unself-color-border);
-  padding: var(--unself-space-2);
-  text-align: left;
+  padding: var(--unself-space-6);
+  text-align: center;
+  color: var(--unself-color-text-tertiary);
+  font-size: var(--unself-font-size-sm);
 }
 
-/* 窄屏收纳（D20）：次要信息与次要按钮让位给标题和主操作 */
+.add-block {
+  display: block;
+  width: calc(100% - var(--unself-space-12));
+  max-width: calc(46rem - var(--unself-space-12));
+  margin: var(--unself-space-2) auto var(--unself-space-4);
+  padding: var(--unself-space-2) var(--unself-space-3);
+  border: 1px dashed var(--unself-color-border);
+  border-radius: var(--unself-radius-md);
+  background: transparent;
+  color: var(--unself-color-text-secondary);
+  font: inherit;
+  font-size: var(--unself-font-size-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.add-block:hover {
+  background: var(--unself-color-surface-hover);
+  color: var(--unself-color-text);
+}
+.add-block:focus-visible {
+  outline: none;
+  box-shadow: var(--unself-focus-ring);
+}
+
+.doc-footer {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 0 var(--unself-space-6);
+}
+
 @media (max-width: 640px) {
   .meta {
-    display: none;
-  }
-  .only-wide {
     display: none;
   }
   .bar {
@@ -607,7 +678,6 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
     gap: var(--unself-space-2);
     flex-wrap: nowrap;
   }
-  /* 返回按钮与状态不收缩不换行，把剩余宽度让给标题；标题可缩到任意窄并横向滚动 */
   .bar-top :deep(button),
   .status {
     flex: 0 0 auto;
@@ -625,16 +695,15 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
     justify-content: flex-end;
     flex-wrap: wrap;
   }
-  .cm-host {
-    --docs-editor-pad-x: var(--unself-space-4);
-    --docs-editor-pad-y: var(--unself-space-4);
-  }
-  .preview {
+  .empty-hint {
     padding: var(--unself-space-4);
   }
-  .preview :deep(table) {
-    display: block;
-    overflow-x: auto;
+  .add-block {
+    width: calc(100% - var(--unself-space-8));
+    max-width: calc(46rem - var(--unself-space-8));
+  }
+  .doc-footer {
+    padding: 0 var(--unself-space-4);
   }
 }
 </style>
