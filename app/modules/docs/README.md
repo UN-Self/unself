@@ -2,24 +2,20 @@
 
 云笺模块（issue #358）：多人文档，五个业务接口 + 生命周期接口，三种跑法同一个包。
 
-## 当前权限状态（临时）
+## 权限与共享
 
-文档共享所需的成员管理接口与前端共享入口尚未实现（#358 只落地了 owner/editor/viewer 裁决与
-五个文档端点，见 `src/routes.ts`）。在此之前的临时口径：
+文档级权限分两层：**角色**（owner / editor / viewer）与**共享面**（`docs_documents.access`：
 
-- 持有 docs 模块 token 的实例成员可**只读**打开全部未删除文档；列表同样返回全部未删除文档，
-  **列表项含完整正文与 `ownerId`**——等于可翻页读遍全实例文档，不只是「按链接能打开」。
-- 编辑、保存仅限 owner 与成员表内的 editor；删除仅限 owner；成员表脏值仍按非成员处理。
-- 未登录仍 401；不存在或已软删仍 404；成员表已有的真实角色（editor/viewer）照常生效。
+| access | 含义 |
+|---|---|
+| `private` | 仅 owner 与成员表内的 editor / viewer 可见（新建文档默认） |
+| `read_all` | 全体已认证成员可读（评论可发，不可写） |
+| `edit_all` | 全体已认证成员可编辑 |
 
-这是临时偏离，不是正式契约。恢复步骤以下面这份清单为准（源码注释均指向这里）：
-
-1. `src/auth/policy.ts`：把 `OPEN_ACCESS_ROLE` 改回 `null`。`resolveRole` 的兜底会随之回到「无成员行 → 非成员」，无需删代码。
-2. `src/repo/documents.ts`：把 `listDocuments` 的新 SQL 与 5 个绑定整条换回函数体内注释的原 SQL
-   （原绑定：`userId, userId, userId, limit + 1, offset`）。
-3. 还原三处测试断言：`test/app.test.ts`（非成员 200/403 → 404）、
-   `test/docs-repo.test.ts`（全员可见 → 我的 + 共享给我的）、`test/policy.test.ts`（缺行 → 期望随常量变化）。
-4. 重新 `pnpm run build` 并 `pnpm pack`：`dist/` 与已打出的 tarball 都落后于源码，联调前必须重做。
+角色优先级：owner > 成员行 > access > 404（不是 403，不暴露文档存在性）。成员仅 editor / viewer，
+只有 owner 能管理成员与三档 access；评论删除限评论作者或 owner，评论软删保留占位。
+`GET /api/users` 由 `docs_users` 目录表提供（按 `claims.profile_revision` 单调同步），只含访问过 docs 的人。
+新建支持客户端稳定 `id` 幂等：同 id 同 owner 返回现有文档（200），同 id 不同 owner 409。
 
 ## 目录
 
