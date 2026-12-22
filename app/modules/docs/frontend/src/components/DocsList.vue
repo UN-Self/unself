@@ -173,6 +173,7 @@ function confirmDelete(doc: Doc): void {
 }
 .open {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--unself-space-1);
@@ -186,6 +187,7 @@ function confirmDelete(doc: Doc): void {
 .item-title {
   font-size: var(--unself-font-size-base);
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
 .item-meta {
   display: flex;
@@ -217,6 +219,18 @@ function confirmDelete(doc: Doc): void {
 }
 .more {
   align-self: center;
+}
+@media (max-width: 640px) {
+  .docs-list {
+    padding: var(--unself-space-4);
+  }
+  .item {
+    gap: var(--unself-space-2);
+    padding-right: var(--unself-space-2);
+  }
+  .open {
+    padding: var(--unself-space-3);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   * {
