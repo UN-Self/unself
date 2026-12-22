@@ -4,7 +4,8 @@
  * - 迁移：空库连跑两次成功；表/列与 §5 一致。
  * - 仓储：版本从 1 起、保存严格递增、同 baseVersion 二次保存冲突并回服务端当前内容、
  *   软删后查询/列表/更新一律不可见、列表只给「我的 + 共享给我的」。
- *   （临时放开期间，列表用例改为「全部未删除文档」，见 OPEN_ACCESS_ROLE。）
+ *   列表可见性按 docs_documents.access：private 只看自己的 + 共享给自己的，
+ *   read_all / edit_all 全体可见。
  */
 import { describe, expect, it } from 'vitest';
 
