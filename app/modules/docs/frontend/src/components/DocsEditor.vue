@@ -17,9 +17,9 @@ import {
   drawSelection,
   dropCursor,
   EditorView,
-  highlightActiveLine,
   highlightSpecialChars,
   keymap,
+  placeholder,
   type DecorationSet,
   type ViewUpdate,
 } from '@codemirror/view'
@@ -124,7 +124,7 @@ const minimalSetup = [
   indentOnInput(),
   syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
   bracketMatching(),
-  highlightActiveLine(),
+  placeholder('开始写 Markdown…'),
   keymap.of([...defaultKeymap, ...historyKeymap]),
 ]
 
@@ -164,7 +164,7 @@ const theme = EditorView.theme({
   '.cm-cursor': { borderLeftColor: 'var(--unself-color-primary)' },
   // 行高与预览的 1.75 对齐，切换时不产生纵向跳动
   '.cm-scroller': {
-    padding: '0 var(--unself-space-6)',
+    padding: '0 var(--docs-editor-pad-x, var(--unself-space-6))',
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
     lineHeight: '1.75',
   },
@@ -172,11 +172,11 @@ const theme = EditorView.theme({
   '.cm-content': {
     maxWidth: '46rem',
     margin: '0 auto',
-    padding: 'var(--unself-space-6) 0',
+    padding: 'var(--docs-editor-pad-y, var(--unself-space-6)) 0',
     caretColor: 'var(--unself-color-primary)',
   },
   '.cm-gutters': { display: 'none' },
-  '.cm-activeLine': { backgroundColor: 'var(--unself-color-surface-active)' },
+  '.cm-placeholder': { color: 'var(--unself-color-text-tertiary)' },
 })
 
 onMounted(() => {
@@ -601,9 +601,40 @@ defineExpose({ takeSelection: currentSelection, hasUnsaved })
   }
   .bar {
     padding: var(--unself-space-2) var(--unself-space-3);
+    gap: var(--unself-space-2);
+  }
+  .bar-top {
+    gap: var(--unself-space-2);
+    flex-wrap: nowrap;
+  }
+  /* 返回按钮与状态不收缩不换行，把剩余宽度让给标题；标题可缩到任意窄并横向滚动 */
+  .bar-top :deep(button),
+  .status {
+    flex: 0 0 auto;
+    white-space: nowrap;
   }
   .title-input {
-    font-size: var(--unself-font-size-base);
+    flex: 1 1 0;
+    width: 0;
+    min-width: 0;
+    font-size: var(--unself-font-size-lg);
+    padding: var(--unself-space-1) var(--unself-space-1);
+  }
+  .bar-actions {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  .cm-host {
+    --docs-editor-pad-x: var(--unself-space-4);
+    --docs-editor-pad-y: var(--unself-space-4);
+  }
+  .preview {
+    padding: var(--unself-space-4);
+  }
+  .preview :deep(table) {
+    display: block;
+    overflow-x: auto;
   }
 }
 </style>
