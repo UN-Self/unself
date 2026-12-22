@@ -66,6 +66,8 @@ const quoteText = ref<string | null>(null)
 /** D18：窄屏评论抽屉的开合（宽屏恒显示侧栏，此开关不生效）。 */
 const commentsOpen = ref(false)
 const editorRef = ref<InstanceType<typeof DocsEditor> | null>(null)
+/** 壳卸载前确认的清理句柄（§8）：有未保存内容时回 unmount-cancel。 */
+let unsubscribeBeforeUnmount: (() => void) | null = null
 
 /** dev 态可用 mock 自证渲染；生产构建里这段被常量折叠掉。 */
 const useMock = import.meta.env.DEV && import.meta.env.VITE_DOCS_MOCK === '1'
@@ -259,6 +261,8 @@ onMounted(async () => {
   }
   const created = createDocsSession({ moduleId: 'docs' })
   session.value = created
+  // 与返回列表同一套未保存判断：编辑器有脏稿/保存中 → 拒绝壳卸载（§8）
+  unsubscribeBeforeUnmount = created.onBeforeUnmount(() => !(editorRef.value?.hasUnsaved() ?? false))
   try {
     await created.handshake(HANDSHAKE_TIMEOUT_MS)
     token.value = created.getToken()
@@ -272,6 +276,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  unsubscribeBeforeUnmount?.()
+  unsubscribeBeforeUnmount = null
   session.value?.dispose()
 })
 </script>

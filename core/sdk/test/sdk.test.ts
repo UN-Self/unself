@@ -7,6 +7,8 @@ import { DEFAULT_THEME, SdkMessageSchema, THEME_TOKEN_KEYS } from '@unself/contr
 import {
   createModuleSDK,
   decodeJwtPayload,
+  isBeforeUnmountEvent,
+  UNMOUNT_TIMEOUT_MS,
   verifyModuleToken,
   type ThemeTokens,
 } from '../src/index';
@@ -34,6 +36,10 @@ const claims = {
 const CORE_ORIGIN = 'https://core.unself.example';
 
 /** 按 claims 动态造 token（iat/exp 可覆盖），续期测试用。 */
+async function vitestAdvance(ms: number): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
+}
+
 function makeToken(overrides: Partial<{ iat: number; exp: number }> = {}): string {
   const payload = { ...claims, ...overrides };
   return `${B64URL_HEADER}.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.${B64URL_SIGNATURE}`;
@@ -572,5 +578,94 @@ describe('主题通道 B（tokens 消息 / getTokens / applyTheme，§6.5.5-6.5.
     ).toBe(true);
     expect(SdkMessageSchema.safeParse({ type: 'tokens' }).success).toBe(false);
     expect(SdkMessageSchema.safeParse({ type: 'tokens', tokens: 'not-a-map' }).success).toBe(false);
+  });
+});
+
+describe('卸载前确认（before-unmount / unmount-ok / unmount-cancel）', () => {
+  it('handler 返回 true → 回 unmount-ok（origin = coreOrigin）', async () => {
+    const fake = installFakeWindow();
+    const sdk = createModuleSDK({ moduleId: 'mod-a', coreOrigin: CORE_ORIGIN });
+    sdk.onBeforeUnmount(() => true);
+    fake.dispatch({ origin: CORE_ORIGIN, data: { type: 'before-unmount' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fake.postMessage).toHaveBeenCalledWith({ type: 'unmount-ok' }, CORE_ORIGIN);
+  });
+
+  it('handler 返回 false → 回 unmount-cancel', async () => {
+    const fake = installFakeWindow();
+    const sdk = createModuleSDK({ moduleId: 'mod-a', coreOrigin: CORE_ORIGIN });
+    sdk.onBeforeUnmount(() => false);
+    fake.dispatch({ origin: CORE_ORIGIN, data: { type: 'before-unmount' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fake.postMessage).toHaveBeenCalledWith({ type: 'unmount-cancel' }, CORE_ORIGIN);
+  });
+
+  it('异步 handler 返回 false → 回 unmount-cancel', async () => {
+    const fake = installFakeWindow();
+    const sdk = createModuleSDK({ moduleId: 'mod-a', coreOrigin: CORE_ORIGIN });
+    sdk.onBeforeUnmount(async () => false);
+    fake.dispatch({ origin: CORE_ORIGIN, data: { type: 'before-unmount' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fake.postMessage).toHaveBeenCalledWith({ type: 'unmount-cancel' }, CORE_ORIGIN);
+  });
+
+  it('无 handler 时默认回 unmount-ok', async () => {
+    const fake = installFakeWindow();
+    const sdk = createModuleSDK({ moduleId: 'mod-a', coreOrigin: CORE_ORIGIN });
+    sdk.ready();
+    fake.dispatch({ origin: CORE_ORIGIN, data: { type: 'before-unmount' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fake.postMessage).toHaveBeenCalledWith({ type: 'unmount-ok' }, CORE_ORIGIN);
+  });
+
+  it('非 coreOrigin 的 before-unmount 直接忽略', async () => {
+    const fake = installFakeWindow();
+    const sdk = createModuleSDK({ moduleId: 'mod-a', coreOrigin: CORE_ORIGIN });
+    const handler = vi.fn(() => false);
+    sdk.onBeforeUnmount(handler);
+    fake.dispatch({ origin: 'https://evil.example', data: { type: 'before-unmount' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(handler).not.toHaveBeenCalled();
+    expect(fake.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('handler 超时未返回 → 到 2000ms 回 unmount-ok', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = installFakeWindow();
+      const sdk = createModuleSDK({ moduleId: 'mod-a', coreOrigin: CORE_ORIGIN });
+      sdk.onBeforeUnmount(() => new Promise<boolean>(() => {}));
+      fake.dispatch({ origin: CORE_ORIGIN, data: { type: 'before-unmount' } });
+      await vitestAdvance(UNMOUNT_TIMEOUT_MS);
+      expect(fake.postMessage).toHaveBeenCalledWith({ type: 'unmount-ok' }, CORE_ORIGIN);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('清理函数注销 handler；之后按无 handler 默认回 unmount-ok', async () => {
+    const fake = installFakeWindow();
+    const sdk = createModuleSDK({ moduleId: 'mod-a', coreOrigin: CORE_ORIGIN });
+    const handler = vi.fn(() => false);
+    const dispose = sdk.onBeforeUnmount(handler);
+    dispose();
+    fake.dispatch({ origin: CORE_ORIGIN, data: { type: 'before-unmount' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(handler).not.toHaveBeenCalled();
+    expect(fake.postMessage).toHaveBeenCalledWith({ type: 'unmount-ok' }, CORE_ORIGIN);
+  });
+
+  it('isBeforeUnmountEvent 校验 origin 与 type', () => {
+    expect(isBeforeUnmountEvent({ origin: CORE_ORIGIN, data: { type: 'before-unmount' } }, CORE_ORIGIN)).toBe(true);
+    expect(isBeforeUnmountEvent({ origin: 'https://evil.example', data: { type: 'before-unmount' } }, CORE_ORIGIN)).toBe(false);
+    expect(isBeforeUnmountEvent({ origin: CORE_ORIGIN, data: { type: 'ready' } }, CORE_ORIGIN)).toBe(false);
+    expect(isBeforeUnmountEvent({ origin: CORE_ORIGIN, data: { type: 'before-unmount' } }, undefined)).toBe(false);
   });
 });

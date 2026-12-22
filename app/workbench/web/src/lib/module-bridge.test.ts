@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DEFAULT_THEME } from '@unself/contracts'
 
-import { attachModuleBridge, frameOriginFor } from './module-bridge'
+import { attachModuleBridge, frameOriginFor, UNMOUNT_TIMEOUT_MS } from './module-bridge'
 
 const { fetchModuleTokenMock } = vi.hoisted(() => ({
   fetchModuleTokenMock: vi.fn(),
@@ -135,6 +135,60 @@ describe('attachModuleBridge（通道 B 主题下发 + token 下发，§6.5.5）
     dispatch({ nope: true })
     expect(postMessage).not.toHaveBeenCalled()
     handle.detach()
+  })
+
+  it('requestUnmount：发 {type:before-unmount}，可信 unmount-ok → ok', async () => {
+    const handle = attach()
+    const pending = handle.requestUnmount()
+    expect(postMessage).toHaveBeenCalledWith({ type: 'before-unmount' }, TRUSTED_ORIGIN)
+    dispatch({ type: 'unmount-ok' })
+    await expect(pending).resolves.toBe('ok')
+    handle.detach()
+  })
+
+  it('requestUnmount：可信 unmount-cancel → cancel', async () => {
+    const handle = attach()
+    const pending = handle.requestUnmount()
+    dispatch({ type: 'unmount-cancel' })
+    await expect(pending).resolves.toBe('cancel')
+    handle.detach()
+  })
+
+  it('requestUnmount：恶意 origin 的 unmount-cancel 被忽略，超时按 ok 处理', async () => {
+    vi.useFakeTimers()
+    try {
+      const handle = attach()
+      const pending = handle.requestUnmount()
+      dispatch({ type: 'unmount-cancel' }, { origin: 'https://evil.example' })
+      dispatch({ type: 'unmount-cancel' }, { source: {} })
+      await vi.advanceTimersByTimeAsync(UNMOUNT_TIMEOUT_MS)
+      await expect(pending).resolves.toBe('ok')
+      handle.detach()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('requestUnmount：无回应 2000ms 后按 ok', async () => {
+    vi.useFakeTimers()
+    try {
+      const handle = attach()
+      const pending = handle.requestUnmount()
+      await vi.advanceTimersByTimeAsync(UNMOUNT_TIMEOUT_MS - 1)
+      await expect(Promise.race([pending, Promise.resolve('pending')])).resolves.toBe('pending')
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(pending).resolves.toBe('ok')
+      handle.detach()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('requestUnmount：detach 清掉未决 resolver（按 ok 收口）', async () => {
+    const handle = attach()
+    const pending = handle.requestUnmount()
+    handle.detach()
+    await expect(pending).resolves.toBe('ok')
   })
 
   it('detach 后旧监听不再响应 ready', async () => {

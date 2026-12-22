@@ -228,6 +228,9 @@ describe('SdkMessageSchema', () => {
       { type: 'notify', title: '收到新消息' },
       { type: 'notify', title: '收到新消息', body: '来自模块 A' },
       { type: 'theme', mode: 'dark' },
+      { type: 'before-unmount' },
+      { type: 'unmount-ok' },
+      { type: 'unmount-cancel' },
     ];
     for (const message of messages) {
       expect(SdkMessageSchema.parse(message).type).toBeTruthy();

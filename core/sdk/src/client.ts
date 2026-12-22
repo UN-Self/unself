@@ -45,6 +45,24 @@ declare const TextDecoder: new () => { decode(input: Uint8Array): string };
  */
 const RENEWAL_LEAD_MS = 2 * 60 * 1000;
 
+/** 卸载前确认超时：超时无回应按允许卸载（ok）处理，避免壳被模块卡死。 */
+export const UNMOUNT_TIMEOUT_MS = 2000;
+
+/**
+ * 壳 → 模块 before-unmount 消息判定：origin 严格等于 coreOrigin 且 type 正确。
+ * 与 token/tokens 入站校验同一口径，绝不放松来源检查。
+ */
+export function isBeforeUnmountEvent(
+  event: MessageLikeEvent,
+  coreOrigin: string | undefined,
+): boolean {
+  if (coreOrigin === undefined || event.origin !== coreOrigin) {
+    return false;
+  }
+  const data = event.data as { type?: unknown } | null;
+  return data !== null && typeof data === 'object' && data.type === 'before-unmount';
+}
+
 export interface CreateModuleSDKOptions {
   /** 当前模块 id（M1 握手上下文保留字段）。 */
   moduleId: string;
@@ -59,6 +77,13 @@ export interface CreateModuleSDKOptions {
 export interface ModuleSDK {
   /** 向 Core 发送就绪消息（握手第 ② 步，触发壳下发 token）。 */
   ready(): void;
+  /**
+   * 注册壳卸载前确认回调：收到壳 `{type:'before-unmount'}` 时调用。
+   * handler 返回 false 表示有未保存内容，回 `{type:'unmount-cancel'}`；
+   * 返回 true / 超时（2000ms）/ 无 handler 时回 `{type:'unmount-ok'}`。
+   * 返回清理函数，取消该 handler 的注册。
+   */
+  onBeforeUnmount(handler: () => boolean | Promise<boolean>): () => void;
   /**
    * 监听 Core 下发的 token 消息并解析。
    * 仅接受 event.origin === coreOrigin 的消息；coreOrigin 未配置时直接 reject
@@ -203,6 +228,49 @@ export function createModuleSDK(options: CreateModuleSDKOptions): ModuleSDK {
     applyTokensToRoot();
   };
 
+  // ---- 卸载前确认状态（壳 → 模块 before-unmount，模块回 unmount-ok / unmount-cancel）----
+  const unmountHandlers = new Set<() => boolean | Promise<boolean>>();
+  let unmountListener: ((event: MessageLikeEvent) => void) | null = null;
+
+  const handleBeforeUnmountMessage = (event: MessageLikeEvent): void => {
+    if (!isBeforeUnmountEvent(event, coreOrigin)) {
+      return;
+    }
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (ok: boolean): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      postToParent({ type: ok ? 'unmount-ok' : 'unmount-cancel' });
+    };
+    timer = setTimeout(() => finish(true), UNMOUNT_TIMEOUT_MS);
+    void (async () => {
+      try {
+        for (const handler of [...unmountHandlers]) {
+          const result = await handler();
+          if (result === false) {
+            finish(false);
+            return;
+          }
+        }
+        finish(true);
+      } catch {
+        // handler 抛错不阻断壳卸载：按超时同一兜底允许卸载。
+        finish(true);
+      }
+    })();
+  };
+
+  /** 幂等注册 before-unmount 监听（coreOrigin 缺失时拒收一切来源）。 */
+  const ensureUnmountListener = (): void => {
+    if (unmountListener !== null || typeof window === 'undefined' || coreOrigin === undefined) {
+      return;
+    }
+    unmountListener = handleBeforeUnmountMessage;
+    window.addEventListener('message', unmountListener);
+  };
+
   /** 幂等惰性注册：ready()/getTokens()/applyTheme() 首次调用时确保监听器就位。 */
   const ensureTokensListener = (): void => {
     if (tokensListener !== null || typeof window === 'undefined') {
@@ -216,6 +284,8 @@ export function createModuleSDK(options: CreateModuleSDKOptions): ModuleSDK {
   let received: ThemeTokens | null = null;
   let localOverrides: ThemeTokens = {};
   let tokensListener: ((event: MessageLikeEvent) => void) | null = null;
+
+  ensureUnmountListener();
 
   // ---- 静默续期循环状态（闭包私有） ----
   let renewalTimer: ReturnType<typeof setTimeout> | null = null;
@@ -264,7 +334,15 @@ export function createModuleSDK(options: CreateModuleSDKOptions): ModuleSDK {
     ready(): void {
       // 通道 B（§6.5.5）：ready 握手同时把 tokens 消息监听就位，壳回发 {type:'tokens'} 即被接住。
       ensureTokensListener();
+      ensureUnmountListener();
       sendReady();
+    },
+    onBeforeUnmount(handler: () => boolean | Promise<boolean>): () => void {
+      ensureUnmountListener();
+      unmountHandlers.add(handler);
+      return () => {
+        unmountHandlers.delete(handler);
+      };
     },
     waitForToken(): Promise<string> {
       return new Promise<string>((resolve, reject) => {

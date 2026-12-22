@@ -5,6 +5,10 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, ref, toRef, type Ref } from 'vue'
 
 import type { RegistryModule } from './registry-api'
+
+vi.mock('./token-api', () => ({
+  fetchModuleToken: vi.fn().mockResolvedValue({ token: 'tok' }),
+}))
 import { HANDSHAKE_TIMEOUT_MS, isDisabledFrameError, useModuleFrame } from './use-module-frame'
 
 describe('isDisabledFrameError（#83 停用判定唯一真值 = token 接口 403）', () => {
@@ -207,5 +211,113 @@ describe('useModuleFrame 握手超时（#306）', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('useModuleFrame 卸载前确认（before-unmount）', () => {
+  const MODULE_A = {
+    id: 'a',
+    enabled: true,
+    name: 'A',
+    entry: '/m/a/',
+    manifest: { id: 'a', route: '/m/a/', runtimes: ['worker'], version: '0.1.0' },
+  } as RegistryModule
+  const MODULE_B = {
+    id: 'b',
+    enabled: true,
+    name: 'B',
+    entry: '/m/b/',
+    manifest: { id: 'b', route: '/m/b/', runtimes: ['worker'], version: '0.1.0' },
+  } as RegistryModule
+
+  async function mountReady(mod: RegistryModule) {
+    let api: ReturnType<typeof useModuleFrame>
+    const moduleRef = ref<RegistryModule | null>(mod)
+    const Host = defineComponent({
+      setup() {
+        api = useModuleFrame(moduleRef)
+        return () =>
+          h('iframe', {
+            ref: (el: unknown) => {
+              if (el) api.frameEl.value = el as HTMLIFrameElement
+            },
+          })
+      },
+    })
+    const wrapper = mount(Host)
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+    const iframe = wrapper.find('iframe').element as HTMLIFrameElement
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data: { type: 'ready' },
+        origin: window.location.origin,
+        source: iframe.contentWindow,
+      }),
+    )
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+    expect(api!.frameState.value).toBe('ready')
+    return { wrapper, api: api!, moduleRef, iframe }
+  }
+
+  function dispatchFrom(iframe: HTMLIFrameElement, data: unknown) {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        data,
+        origin: window.location.origin,
+        source: iframe.contentWindow,
+      }),
+    )
+  }
+
+  it('切换模块前发 before-unmount；收到 unmount-cancel 则留在旧模块不切', async () => {
+    const { wrapper, api, moduleRef, iframe } = await mountReady(MODULE_A)
+    expect(api.frameSrc.value).toBe('/m/a/')
+    const before = api.frameKey.value
+
+    moduleRef.value = MODULE_B
+    await nextTick()
+    await flushPromises()
+    dispatchFrom(iframe, { type: 'unmount-cancel' })
+    await flushPromises()
+    await nextTick()
+
+    expect(api.frameSrc.value).toBe('/m/a/')
+    expect(api.frameKey.value).toBe(before)
+    expect(api.frameState.value).toBe('ready')
+    wrapper.unmount()
+  })
+
+  it('切换模块前收到 unmount-ok 则正常切到新模块', async () => {
+    const { wrapper, api, moduleRef, iframe } = await mountReady(MODULE_A)
+    moduleRef.value = MODULE_B
+    await nextTick()
+    await flushPromises()
+    dispatchFrom(iframe, { type: 'unmount-ok' })
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+
+    expect(api.frameSrc.value).toBe('/m/b/')
+    expect(api.frameKey.value).not.toContain('a#')
+    wrapper.unmount()
+  })
+
+  it('同 id 重挂前收到 unmount-cancel 则保留旧 iframe', async () => {
+    const { wrapper, api, iframe } = await mountReady(MODULE_A)
+    const before = api.frameKey.value
+
+    const pending = api.retryFrame()
+    await flushPromises()
+    dispatchFrom(iframe, { type: 'unmount-cancel' })
+    await pending
+    await flushPromises()
+
+    expect(api.frameKey.value).toBe(before)
+    expect(api.frameState.value).toBe('ready')
+    wrapper.unmount()
   })
 })

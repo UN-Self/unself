@@ -222,6 +222,7 @@ flowchart LR
 - **Core API**：带 `Authorization: Bearer <模块 token>` 调 `/api/module-api/*`，权限真值是服务端注册表快照里的 `permissions` 声明，**没声明就调用 → 403**。现有端点：`storage` 的 get/put/delete/list（`/api/module-api/storage/:key`、列键）、`notify`（站内通知）、`acl` 的成员目录（`GET /api/module-api/acl/members?keyword=`，回全部 active 成员的 `{ id, displayName, avatarUrl }`；是否排除调用者自己由模块自行决定（如日历的邀请选人框在前端排除自己）；与 `/api/admin/members` 同表，投影更窄）；`ai` / `realtime` / `mail` 门禁已生效、端点 501 预留。
 - **根路径**：模块代码按部署在根路径写，`/m/<id>/` 前缀由宿主剥掉，模块不实现前缀逻辑。
 - **CSP / CORS**：自托管模块页必须带 `frame-ancestors <壳的 origin>`；`coreOrigin` 跨域必填，禁止 `'*'`。
+- **卸载前确认**：壳在真正销毁模块 iframe 前向模块发 `{type:'before-unmount'}`；模块须回 `{type:'unmount-ok'}`（允许卸载）或 `{type:'unmount-cancel'}`（有未保存内容，拒绝卸载），壳收到 `unmount-cancel` 则保留当前模块不切。origin 校验与现有通道一致（壳只认 `frameOrigin` 且 `event.source === iframe.contentWindow`，模块只认 `coreOrigin`）；壳等待 2000ms，超时或无回应一律按 `unmount-ok` 处理。常驻帧仅隐藏（`display:none`）不销毁时不发该消息。
 - **SDK 只有一种用法**：`import { x } from '@unself/sdk'`，普通依赖，平台不注入、模块不自带副本。
 - **健康检查与生命周期**：`GET /api/health`；`GET /life/export`、`POST /life/purge`——模块生命周期端点（备份导出与模块侧清除）。卸载由平台删专属资源（见 [architecture.md](architecture.md)），不经这些端点。
 - **反连宿主**：`@unself/sdk/host`，env `UNSELF_CORE_URL` + `UNSELF_MODULE_KEY`，可选 `UNSELF_MODULE_ADDR`；不读 `.env` 文件，加载归调用方。

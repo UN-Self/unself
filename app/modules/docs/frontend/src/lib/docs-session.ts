@@ -22,6 +22,8 @@ export interface DocsSession {
   handshake(timeoutMs?: number): Promise<void>
   /** 停止续期循环（组件卸载时调用）。 */
   dispose(): void
+  /** 注册壳卸载前确认：返回 false = 有未保存内容，取消卸载。返回清理函数。 */
+  onBeforeUnmount(handler: () => boolean | Promise<boolean>): () => void
 }
 
 export interface CreateDocsSessionOptions {
@@ -84,6 +86,7 @@ export function createDocsSession(options: CreateDocsSessionOptions = {}): DocsS
       waiter = null
       sdk.stopTokenLoop()
     },
+    onBeforeUnmount: (handler) => sdk.onBeforeUnmount(handler),
   }
 }
 
