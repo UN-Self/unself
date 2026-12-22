@@ -49,16 +49,64 @@ export interface UseDocsEditor {
   setTitle: (value: string) => void
   setContent: (value: string) => void
   save: () => Promise<void>
+  /** 取消防抖计时并立即保存（若当前可保存）。 */
+  flush: () => Promise<void>
+  /** 错误态手动重试：直接保存，不受错误态暂停自动保存的限制。 */
+  retrySave: () => Promise<void>
   chooseConflict: (choice: ConflictChoice) => Promise<void>
   reset: (doc: Doc) => void
 }
+
+const AUTO_SAVE_DELAY_MS = 1500
 
 export function useDocsEditor(options: UseDocsEditorOptions): UseDocsEditor {
   const state = shallowRef<EditorState>(createEditorState(options.doc))
 
   const api = options.api
 
+  let autoSaveTimer: ReturnType<typeof setTimeout> | null = null
+  let inFlight = 0
+  let disposed = false
+
+  function clearAutoSave(): void {
+    if (autoSaveTimer !== null) {
+      clearTimeout(autoSaveTimer)
+      autoSaveTimer = null
+    }
+  }
+
+  /**
+   * 安排一次防抖自动保存。
+   * 冲突、错误、只读、保存中、已无改动时都不排；保存失败进 error 后不会自循环。
+   */
+  function scheduleAutoSave(): void {
+    clearAutoSave()
+    if (disposed) return
+    const current = state.value
+    if (!canEdit(current)) return
+    if (current.status === 'conflict' || current.conflict !== null) return
+    if (current.status === 'error') return
+    if (current.status === 'saving' || inFlight > 0) return
+    if (!isDirty(current)) return
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null
+      void save()
+    }, AUTO_SAVE_DELAY_MS)
+  }
+
   async function send(request: SaveRequest): Promise<void> {
+    inFlight += 1
+    try {
+      await sendInner(request)
+    } finally {
+      inFlight -= 1
+      // 请求收口后若仍有未保存改动（保存中又改了），补排一次防抖保存；
+      // 失败（error）或冲突不会排，避免自动循环刷请求。
+      if (inFlight === 0) scheduleAutoSave()
+    }
+  }
+
+  async function sendInner(request: SaveRequest): Promise<void> {
     // D19 草稿首存：服务端还没有这一行，PUT 会 404；改走 POST 幂等创建
     if (state.value.base.version === DRAFT_VERSION) {
       await createThenSave(request)
@@ -95,7 +143,7 @@ export function useDocsEditor(options: UseDocsEditorOptions): UseDocsEditor {
         return
       }
       state.value = applySaved(state.value, created)
-      await send({ ...request, baseVersion: created.version })
+      await sendInner({ ...request, baseVersion: created.version })
     } catch (error) {
       const code = error instanceof DocsApiError ? (error.code as DocErrorCode) : ('unknown' as DocErrorCode)
       state.value = applyError(state.value, code)
@@ -115,26 +163,41 @@ export function useDocsEditor(options: UseDocsEditorOptions): UseDocsEditor {
 
   function setTitle(value: string): void {
     state.value = editDraft(state.value, { title: value })
+    scheduleAutoSave()
   }
 
   function setContent(value: string): void {
     state.value = editDraft(state.value, { content: value })
+    scheduleAutoSave()
   }
 
   async function save(): Promise<void> {
+    clearAutoSave()
     const began = beginSave(state.value)
     state.value = began.state
     if (began.request === null) return
     await send(began.request)
   }
 
+  async function flush(): Promise<void> {
+    clearAutoSave()
+    await save()
+  }
+
+  async function retrySave(): Promise<void> {
+    clearAutoSave()
+    await save()
+  }
+
   async function chooseConflict(choice: ConflictChoice): Promise<void> {
+    clearAutoSave()
     const resolved = resolveConflict(state.value, choice)
     state.value = resolved.state
     if (resolved.request !== null) await send(resolved.request)
   }
 
   function reset(doc: Doc): void {
+    clearAutoSave()
     state.value = createEditorState(doc)
   }
 
@@ -147,7 +210,11 @@ export function useDocsEditor(options: UseDocsEditorOptions): UseDocsEditor {
   }
 
   onMounted(() => window.addEventListener('beforeunload', beforeUnload))
-  onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
+  onBeforeUnmount(() => {
+    disposed = true
+    clearAutoSave()
+    window.removeEventListener('beforeunload', beforeUnload)
+  })
 
   return {
     state,
@@ -162,6 +229,8 @@ export function useDocsEditor(options: UseDocsEditorOptions): UseDocsEditor {
     setTitle,
     setContent,
     save,
+    flush,
+    retrySave,
     chooseConflict,
     reset,
   }

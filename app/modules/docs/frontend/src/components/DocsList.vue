@@ -8,6 +8,8 @@
  */
 import { computed } from 'vue'
 
+import { FileText, Plus } from 'lucide-vue-next'
+
 import UButton from '@unself/ui/button'
 import UBanner from '@unself/ui/banner'
 import USkeleton from '@unself/ui/skeleton'
@@ -66,7 +68,10 @@ function confirmDelete(doc: Doc): void {
   <section class="docs-list" data-test="docs-list">
     <header class="head">
       <h1 class="title">文档</h1>
-      <UButton data-test="create" @click="emit('create')">新建文档</UButton>
+      <UButton class="create" aria-label="新建文档" data-test="create" @click="emit('create')">
+        <Plus class="create-icon" :size="20" aria-hidden="true" />
+        <span class="create-label">新建文档</span>
+      </UButton>
     </header>
 
     <UBanner v-if="hasError" tone="danger" class="banner" data-test="list-error">
@@ -84,6 +89,9 @@ function confirmDelete(doc: Doc): void {
 
     <ul v-else class="items">
       <li v-for="doc in state.items" :key="doc.id" class="item" :data-test="`doc-${doc.id}`">
+        <span class="doc-icon" aria-hidden="true">
+          <FileText :size="18" />
+        </span>
         <button type="button" class="open" :aria-label="`打开 ${doc.title}`" @click="emit('open', doc.id)">
           <span class="item-title">{{ doc.title }}</span>
           <span class="item-meta">
@@ -140,6 +148,9 @@ function confirmDelete(doc: Doc): void {
   font-weight: 600;
   color: var(--unself-color-text);
 }
+.create-icon {
+  display: none;
+}
 /* UBanner 自带 margin-bottom，列表已用 gap 排版，这里清零。
    父选择器抬一级：与基元同为单类 + scope 属性时，胜负会落在产物顺序上。 */
 .docs-list .banner {
@@ -171,13 +182,25 @@ function confirmDelete(doc: Doc): void {
 .item:hover {
   background: var(--unself-color-surface);
 }
+.doc-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--unself-space-8) + var(--unself-space-1));
+  height: calc(var(--unself-space-8) + var(--unself-space-1));
+  margin-left: var(--unself-space-3);
+  border-radius: var(--unself-radius-md);
+  background: var(--unself-color-primary-soft);
+  color: var(--unself-color-primary);
+}
 .open {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--unself-space-1);
-  padding: var(--unself-space-3) var(--unself-space-4);
+  padding: var(--unself-space-3) 0;
   border: none;
   background: none;
   text-align: left;
@@ -224,12 +247,37 @@ function confirmDelete(doc: Doc): void {
   .docs-list {
     padding: var(--unself-space-4);
   }
+  .items {
+    padding-bottom: calc(var(--unself-touch-target) + var(--unself-space-6));
+  }
   .item {
     gap: var(--unself-space-2);
     padding-right: var(--unself-space-2);
   }
+  .doc-icon {
+    width: calc(var(--unself-space-8) + var(--unself-space-1));
+    height: calc(var(--unself-space-8) + var(--unself-space-1));
+    margin-left: var(--unself-space-2);
+  }
   .open {
-    padding: var(--unself-space-3);
+    padding: var(--unself-space-3) 0;
+  }
+  .docs-list .create {
+    position: fixed;
+    right: calc(var(--unself-space-4) + env(safe-area-inset-right, 0px));
+    bottom: calc(var(--unself-space-4) + env(safe-area-inset-bottom, 0px));
+    z-index: 10;
+    width: calc(var(--unself-touch-target) + var(--unself-space-3));
+    height: calc(var(--unself-touch-target) + var(--unself-space-3));
+    padding: 0;
+    border-radius: var(--unself-radius-full);
+    box-shadow: var(--unself-shadow-pop);
+  }
+  .docs-list .create .create-label {
+    display: none;
+  }
+  .docs-list .create .create-icon {
+    display: inline;
   }
 }
 @media (prefers-reduced-motion: reduce) {
