@@ -14,7 +14,7 @@
  * 后端五个接口（D5）已落地；dev 态仍可用 VITE_DOCS_MOCK=1 切到内存 mock 自证渲染，
  * 生产构建里这条分支被常量折叠剔除（import.meta.env.DEV 为 false）。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { ArrowLeft, MessageSquare, Share2 } from 'lucide-vue-next'
 
@@ -22,7 +22,6 @@ import UButton from '@unself/ui/button'
 import UErrorCard from '@unself/ui/error-card'
 
 import CommentPanel from './components/CommentPanel.vue'
-import DocsEditor from './components/DocsEditor.vue'
 import DocsList from './components/DocsList.vue'
 import SharePanel from './components/SharePanel.vue'
 import { DocsApiError, createHttpDocsApi, type DocsApi } from './lib/docs-api'
@@ -48,6 +47,9 @@ import {
 import { createDocsSession, HANDSHAKE_TIMEOUT_MS, type DocsSession } from './lib/docs-session'
 import { DRAFT_VERSION, errorText, type AccessLevel, type Doc } from './lib/docs-types'
 
+/** 编辑器（CodeMirror）按需加载：列表/预览首屏不背编辑器体积。 */
+const DocsEditor = defineAsyncComponent(() => import('./components/DocsEditor.vue'))
+
 /** 当前视图：列表 or 某一篇文档。 */
 type View = { kind: 'list' } | { kind: 'editor'; id: string }
 
@@ -69,7 +71,11 @@ const quoteText = ref<string | null>(null)
 const commentsOpen = ref(false)
 /** 共享面板开合（仅 owner 可见；桌面侧栏 / 窄屏抽屉，照评论侧栏形态）。 */
 const shareOpen = ref(false)
-const editorRef = ref<InstanceType<typeof DocsEditor> | null>(null)
+interface DocsEditorExpose {
+  hasUnsaved(): boolean
+  takeSelection(): string
+}
+const editorRef = ref<DocsEditorExpose | null>(null)
 /** 壳卸载前确认的清理句柄（§8）：有未保存内容时回 unmount-cancel。 */
 let unsubscribeBeforeUnmount: (() => void) | null = null
 

@@ -10,8 +10,9 @@
  * coreOrigin 用 resolveShellOrigin() 取**壳 origin**：workers.dev 形态下模块挂自有子域，
  * 拿 location.origin 当 coreOrigin 会让 SDK 入站校验永远不中、握手必然超时。
  */
-import { createModuleSDK, resolveShellOrigin } from '@unself/sdk'
-import type { ModuleSDK } from '@unself/sdk'
+import { createModuleSDK } from '@unself/sdk/client'
+import type { ModuleSDK } from '@unself/sdk/client'
+import { resolveShellOrigin } from '@unself/sdk/shell-origin'
 
 export interface DocsSession {
   /** 当前生效 token（续期后自动换新）；未握手完成时为 null。 */

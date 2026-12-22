@@ -19,7 +19,13 @@ export default defineConfig({
       output: {
         // 单包 1.25MB 经反连隧道（每请求 15s 上限）取不下来，按依赖拆块让每块都能在时限内到达。
         manualChunks: {
-          codemirror: ['@codemirror/lang-markdown', '@codemirror/state', '@codemirror/view', 'codemirror'],
+          codemirror: [
+            '@codemirror/commands',
+            '@codemirror/language',
+            '@codemirror/state',
+            '@codemirror/view',
+            '@lezer/markdown',
+          ],
           markdown: ['markdown-it', 'dompurify'],
           vue: ['vue'],
         },
