@@ -15,16 +15,28 @@
  */
 import type { D1Like } from './d1';
 import { ERROR_CODES, type ErrorCode } from './errors';
-import { decide, resolveRole, type Action, type Role } from './auth/policy';
+import { ACCESS_LEVELS, decide, resolveRole, type Action, type AccessLevel, type Role } from './auth/policy';
 import {
+  createComment,
   createDocument,
   findAccess,
+  getComment,
   getDocument,
+  listComments,
   listDocuments,
+  listMembers,
+  removeMember,
+  searchUsers,
+  softDeleteComment,
   softDeleteDocument,
   updateDocument,
+  updateDocumentAccess,
+  upsertMember,
   type Document,
+  type DocumentComment,
+  type DocumentMember,
   type DocumentWithRole,
+  type UserDirectoryEntry,
 } from './repo/documents';
 
 /** 标题上限（字符数）。 */
@@ -33,6 +45,10 @@ export const TITLE_MAX_LENGTH = 200;
 const DEFAULT_LIST_LIMIT = 50;
 /** 正文上限（UTF-8 字节数）。 */
 export const CONTENT_MAX_BYTES = 1024 * 1024;
+/** 评论正文上限（字符数，trim 后）。 */
+export const COMMENT_MAX_LENGTH = 4000;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** 失败：交给 app.ts 翻成状态码 + `{ error }`。 */
 export type Failure = { ok: false; code: ErrorCode };
@@ -41,6 +57,11 @@ export type Failure = { ok: false; code: ErrorCode };
 export type Conflict = { ok: false; code: typeof ERROR_CODES.versionConflict; current: DocumentWithRole };
 
 export type DocumentFailure = Failure | Conflict;
+
+/** 幂等新建冲突：同 id 已被另一 owner 占用。词表里没有专用 409 码，沿用 invalid_request（不新增码）。 */
+export type CreateDocumentFailure =
+  | Failure
+  | { ok: false; code: typeof ERROR_CODES.invalidRequest; conflict: true };
 
 function fail(code: ErrorCode): Failure {
   return { ok: false, code };
@@ -65,21 +86,43 @@ function listLimitOrOffset(raw: string | null | undefined, fallback: number): nu
   return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
 }
 
-/** POST /api/docs：新建，调用者即 owner（成员表不落 owner 行）。 */
+/**
+ * POST /api/docs：新建，调用者即 owner（成员表不落 owner 行）。
+ * 可选客户端 id（uuid）幂等：同 id 同 owner 回现有行（200，不覆盖内容），
+ * 同 id 不同 owner 回 409，不存在走正常新建（201）。
+ */
 export async function createDocumentAction(
   db: D1Like,
   userId: string,
   body: unknown,
-): Promise<{ ok: true; document: DocumentWithRole } | Failure> {
+): Promise<{ ok: true; created: boolean; document: DocumentWithRole } | CreateDocumentFailure> {
   if (!isRecord(body) || !validTitle(body.title) || !validContent(body.content ?? '')) {
     return fail(ERROR_CODES.invalidRequest);
   }
+  let id: string | undefined;
+  if (body.id !== undefined) {
+    if (typeof body.id !== 'string' || !UUID_RE.test(body.id)) {
+      return fail(ERROR_CODES.invalidRequest);
+    }
+    id = body.id;
+  }
+  if (id !== undefined) {
+    const existing = await getDocument(db, id);
+    if (existing !== null) {
+      if (existing.ownerId === userId) {
+        return { ok: true, created: false, document: { ...existing, role: 'owner' as const } };
+      }
+      // 词表无专用 409 码：用 invalid_request + HTTP 409（app.ts 翻译），不伪装 version_conflict。
+      return { ok: false, code: ERROR_CODES.invalidRequest, conflict: true };
+    }
+  }
   const document = await createDocument(db, {
     ownerId: userId,
+    id,
     title: body.title,
     content: typeof body.content === 'string' ? body.content : undefined,
   });
-  return { ok: true, document: { ...document, role: 'owner' as const } };
+  return { ok: true, created: true, document: { ...document, role: 'owner' as const } };
 }
 
 /** GET /api/docs：按 access 可见的未删除文档，offset 分页。limit/offset 不是数字时取默认值。 */
@@ -158,4 +201,122 @@ export async function deleteDocumentAction(db: D1Like, id: string, userId: strin
   if (!grant.ok) return grant;
   // 裁决时还在、落库时已被删：对调用者与「不存在」无差别
   return (await softDeleteDocument(db, id)) ? { ok: true } : fail(ERROR_CODES.notFound);
+}
+
+/** GET /api/docs/:id/comments：能读即可；按 created_at 升序，软删行带 deletedAt 占位。 */
+export async function listCommentsAction(
+  db: D1Like,
+  id: string,
+  userId: string,
+): Promise<{ ok: true; items: DocumentComment[] } | Failure> {
+  const grant = await authorize(db, id, userId, 'read');
+  if (!grant.ok) return grant;
+  return { ok: true, items: await listComments(db, id) };
+}
+
+/** POST /api/docs/:id/comments：能读即可（viewer 可评论）；空或超长回 invalid_request。 */
+export async function createCommentAction(
+  db: D1Like,
+  id: string,
+  userId: string,
+  body: unknown,
+): Promise<{ ok: true; comment: DocumentComment } | Failure> {
+  if (!isRecord(body) || typeof body.body !== 'string') {
+    return fail(ERROR_CODES.invalidRequest);
+  }
+  const text = body.body.trim();
+  if (text === '' || text.length > COMMENT_MAX_LENGTH) {
+    return fail(ERROR_CODES.invalidRequest);
+  }
+  const grant = await authorize(db, id, userId, 'read');
+  if (!grant.ok) return grant;
+  return { ok: true, comment: await createComment(db, { docId: id, authorId: userId, body: text }) };
+}
+
+/** DELETE /api/docs/:id/comments/:cid：评论作者或文档 owner；只打 deleted_at，不物理删。 */
+export async function deleteCommentAction(
+  db: D1Like,
+  id: string,
+  cid: string,
+  userId: string,
+): Promise<{ ok: true } | Failure> {
+  const grant = await authorize(db, id, userId, 'read');
+  if (!grant.ok) return grant;
+  const comment = await getComment(db, id, cid);
+  if (comment === null) return fail(ERROR_CODES.notFound);
+  if (comment.authorId !== userId && grant.role !== 'owner') return fail(ERROR_CODES.forbidden);
+  if (comment.deletedAt === null) await softDeleteComment(db, id, cid);
+  return { ok: true };
+}
+
+/** GET /api/docs/:id/members：仅 owner。 */
+export async function listMembersAction(
+  db: D1Like,
+  id: string,
+  userId: string,
+): Promise<{ ok: true; members: DocumentMember[] } | Failure> {
+  const grant = await authorize(db, id, userId, 'delete');
+  if (!grant.ok) return grant;
+  return { ok: true, members: await listMembers(db, id) };
+}
+
+/** PUT /api/docs/:id/members/:userId：仅 owner；角色只收 editor / viewer，owner 不能加自己。 */
+export async function setMemberAction(
+  db: D1Like,
+  id: string,
+  targetUserId: string,
+  userId: string,
+  body: unknown,
+): Promise<{ ok: true; member: DocumentMember } | Failure> {
+  const grant = await authorize(db, id, userId, 'delete');
+  if (!grant.ok) return grant;
+  if (!isRecord(body) || (body.role !== 'editor' && body.role !== 'viewer')) {
+    return fail(ERROR_CODES.invalidRequest);
+  }
+  if (targetUserId === userId) return fail(ERROR_CODES.invalidRequest);
+  return {
+    ok: true,
+    member: await upsertMember(db, { docId: id, userId: targetUserId, role: body.role }),
+  };
+}
+
+/** DELETE /api/docs/:id/members/:userId：仅 owner；不存在也按幂等 200 处理。 */
+export async function removeMemberAction(
+  db: D1Like,
+  id: string,
+  targetUserId: string,
+  userId: string,
+): Promise<{ ok: true; removed: boolean } | Failure> {
+  const grant = await authorize(db, id, userId, 'delete');
+  if (!grant.ok) return grant;
+  return { ok: true, removed: await removeMember(db, id, targetUserId) };
+}
+
+/** PUT /api/docs/:id/access：仅 owner；private / read_all / edit_all 三档。 */
+export async function setAccessAction(
+  db: D1Like,
+  id: string,
+  userId: string,
+  body: unknown,
+): Promise<{ ok: true; document: { id: string; access: AccessLevel } } | Failure> {
+  const grant = await authorize(db, id, userId, 'delete');
+  if (!grant.ok) return grant;
+  if (!isRecord(body) || !ACCESS_LEVELS.includes(body.access as AccessLevel)) {
+    return fail(ERROR_CODES.invalidRequest);
+  }
+  const access = body.access as AccessLevel;
+  const updated = await updateDocumentAccess(db, id, access);
+  return updated ? { ok: true, document: { id, access } } : fail(ERROR_CODES.notFound);
+}
+
+/** GET /api/users：目录搜索（任意已认证用户），只回 userId / displayName / avatarUrl。 */
+export async function searchUsersAction(
+  db: D1Like,
+  query: URLSearchParams,
+): Promise<{ ok: true; users: UserDirectoryEntry[] }> {
+  const rawLimit = query.get('limit');
+  const parsed = rawLimit === null || rawLimit === '' ? undefined : Number(rawLimit);
+  const limit = parsed !== undefined && Number.isFinite(parsed) ? Math.trunc(parsed) : undefined;
+  const users = await searchUsers(db, { q: query.get('q') ?? '', limit });
+  return { ok: true, users };
 }
