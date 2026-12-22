@@ -4,6 +4,8 @@
  *
  * 一次构建产出这些文件（全部随包发布，`files: ["dist"]`）：
  *   dist/index.js          —— 包入口（ESM，`@unself/contracts` 与 zod 已内联，`jose` 保持 external）
+ *   dist/client.js         —— 浏览器按需入口（`@unself/sdk/client`，contracts 内联，zod 留 external 由消费方树摇）
+ *   dist/shell-origin.js   —— 壳 origin 解析（`@unself/sdk/shell-origin`，无依赖）
  *   dist/index.d.ts (+链)  —— 类型声明（自包含，不引用 `@unself/contracts`，见 contract-types.ts）
  *   dist/host.js           —— node 宿主入口（`@unself/sdk/host`，只 external `ws`）
  *   dist/sqlite-d1.js      —— sqlite D1 适配器（`@unself/sdk/host/sqlite`，无外部依赖）
@@ -63,6 +65,27 @@ async function main() {
     platform: 'neutral',
     target: 'es2022',
     external: ['jose'],
+  });
+
+  // 1.2 浏览器按需子路径：client 只带客户端与 contracts 的 theme/token，zod 保持 external，
+  // 消费方 bundler（Rollup/Vite）能把 zod 树摇到实际用到的 schema（几十 KB，而非整包 300+KB）；
+  // shell-origin 是几行纯函数，单独出包避免拉入任何东西。
+  await build({
+    ...common,
+    entryPoints: [join(PKG, 'src', 'client.ts')],
+    outfile: join(STAGING, 'client.js'),
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2020',
+    external: ['jose', 'zod'],
+  });
+  await build({
+    ...common,
+    entryPoints: [join(PKG, 'src', 'shell-origin.ts')],
+    outfile: join(STAGING, 'shell-origin.js'),
+    format: 'esm',
+    platform: 'browser',
+    target: 'es2020',
   });
 
   // 1.5 node 宿主运行时（#110）：四个独立入口，**都不进**包入口/浏览器 bundle

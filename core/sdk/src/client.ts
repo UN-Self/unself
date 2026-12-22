@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { DEFAULT_THEME, ModuleTokenClaimsSchema, ThemeTokensSchema, tokenCssName } from '@unself/contracts';
+import { DEFAULT_THEME, ThemeTokensSchema, tokenCssName } from '@unself/contracts/theme';
+import { ModuleTokenClaimsSchema } from '@unself/contracts/token';
 // 公开类型取本地结构镜像（#283）：保证 d.ts 自包含；与 contracts 的等价性由契约一致性测试守卫。
 import type { ModuleTokenClaims, ThemeTokens } from './contract-types.js';
 

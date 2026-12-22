@@ -1,9 +1,29 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <script setup lang="ts">
-import { markdown } from '@codemirror/lang-markdown'
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
+import {
+  bracketMatching,
+  defaultHighlightStyle,
+  defineLanguageFacet,
+  indentOnInput,
+  Language,
+  LanguageSupport,
+  languageDataProp,
+  syntaxHighlighting,
+} from '@codemirror/language'
 import { Compartment, EditorState as CmEditorState, Prec, StateEffect, StateField } from '@codemirror/state'
-import { Decoration, EditorView, keymap, type DecorationSet, type ViewUpdate } from '@codemirror/view'
-import { basicSetup } from 'codemirror'
+import {
+  Decoration,
+  drawSelection,
+  dropCursor,
+  EditorView,
+  highlightActiveLine,
+  highlightSpecialChars,
+  keymap,
+  type DecorationSet,
+  type ViewUpdate,
+} from '@codemirror/view'
+import { Emoji, GFM, parser, Subscript, Superscript } from '@lezer/markdown'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import UButton from '@unself/ui/button'
@@ -79,6 +99,35 @@ const statusTone = computed(() => {
 
 const editableCompartment = new Compartment()
 
+/**
+ * 最小 Markdown 语言支持（按需引入）：只挂 @lezer/markdown 解析器 + GFM 扩展。
+ * 不引 @codemirror/lang-markdown（它会静态拉入 lang-html → lang-css/lang-javascript 解析器链），
+ * 也不引 basicSetup 里的自动补全/搜索/lint（编辑器并不使用）。
+ */
+const markdownData = defineLanguageFacet({ commentTokens: { block: { open: '<!--', close: '-->' } } })
+const markdownParser = parser.configure([
+  GFM,
+  Subscript,
+  Superscript,
+  Emoji,
+  { props: [languageDataProp.add({ Document: markdownData })] },
+])
+const markdownLanguage = new Language(markdownData, markdownParser, [], 'markdown')
+const markdownSupport = new LanguageSupport(markdownLanguage)
+
+const minimalSetup = [
+  highlightSpecialChars(),
+  history(),
+  drawSelection(),
+  dropCursor(),
+  CmEditorState.allowMultipleSelections.of(true),
+  indentOnInput(),
+  syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+  bracketMatching(),
+  highlightActiveLine(),
+  keymap.of([...defaultKeymap, ...historyKeymap]),
+]
+
 /** 选区高亮（第二重保险）：用 Decoration 直接给选中区间刷色，不依赖编辑器是否持有焦点。 */
 const setSelectionHighlight = StateEffect.define<DecorationSet>()
 const selectionHighlightField = StateField.define<DecorationSet>({
@@ -137,8 +186,8 @@ onMounted(() => {
     state: CmEditorState.create({
       doc: state.value.draft.content,
       extensions: [
-        basicSetup,
-        markdown(),
+        minimalSetup,
+        markdownSupport,
         EditorView.lineWrapping,
         theme,
         editableCompartment.of(EditorView.editable.of(editable.value)),
