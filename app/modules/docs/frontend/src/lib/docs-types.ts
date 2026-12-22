@@ -9,6 +9,12 @@
 /** 角色裁决：owner 由 documents.owner_id 判定，editor/viewer 来自 members 表。 */
 export type DocRole = 'owner' | 'editor' | 'viewer'
 
+/** 文档级共享面（#448 D15）：private 仅 owner/成员行；read_all / edit_all 对所有已认证用户开放。 */
+export type AccessLevel = 'private' | 'read_all' | 'edit_all'
+
+/** 成员表可写角色（owner 由 ownerId 判定，不落成员行）。 */
+export type MemberRole = 'editor' | 'viewer'
+
 /** 文档行（后端 camelCase 映射后的形状；时间一律 ISO 8601 UTC）。 */
 export interface Doc {
   id: string
@@ -21,6 +27,8 @@ export interface Doc {
   updatedAt: string
   /** 详情端点带 role（GET /api/docs/:id）；列表端点同样带。 */
   role: DocRole
+  /** 文档级共享面；详情端点当前未必回传，缺失时界面按 private 呈现。 */
+  access?: AccessLevel
 }
 
 /** 本地草稿：只有用户能改的两个字段。 */

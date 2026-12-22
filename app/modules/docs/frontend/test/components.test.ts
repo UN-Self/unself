@@ -10,8 +10,17 @@ import { describe, expect, it } from 'vitest'
 
 import CommentPanel from '../src/components/CommentPanel.vue'
 import ConflictDialog from '../src/components/ConflictDialog.vue'
-import { createMockCommentsApi, type DocComment } from '../src/lib/docs-api-mock'
-import type { Doc } from '../src/lib/docs-types'
+import SharePanel from '../src/components/SharePanel.vue'
+import { DocsApiError } from '../src/lib/docs-api'
+import {
+  createMockCommentsApi,
+  createMockShareApi,
+  type DocComment,
+  type DocMember,
+  type ShareApi,
+  type ShareUser,
+} from '../src/lib/docs-api-mock'
+import type { AccessLevel, Doc, DocRole } from '../src/lib/docs-types'
 
 function makeDoc(overrides: Partial<Doc> = {}): Doc {
   return {
@@ -207,5 +216,148 @@ describe('评论面板（D10）', () => {
     const { wrapper } = mountComments()
     await flushPromises()
     expect(wrapper.find('[data-test="comment-quote"]').exists()).toBe(false)
+  })
+})
+
+
+function mountShare(options: {
+  role?: DocRole
+  access?: AccessLevel
+  seed?: Record<string, DocMember[]>
+  users?: ShareUser[]
+  meId?: string
+  api?: ShareApi
+} = {}) {
+  const api =
+    options.api ??
+    createMockShareApi({
+      ownerId: options.meId ?? 'u_1',
+      ...(options.seed === undefined ? {} : { seed: options.seed }),
+      ...(options.users === undefined ? {} : { users: options.users }),
+    })
+  const wrapper = mount(SharePanel, {
+    props: {
+      docId: 'doc_1',
+      api,
+      meId: options.meId ?? 'u_1',
+      role: options.role ?? 'owner',
+      access: options.access ?? 'private',
+    },
+  })
+  return { wrapper, api }
+}
+
+describe('共享面板', () => {
+  it('owner 可见；三档 access 当前档高亮，切换成功发出 update:access', async () => {
+    const { wrapper } = mountShare({ access: 'private' })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="share-panel"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="access-private"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[data-test="access-read_all"]').attributes('aria-pressed')).toBe('false')
+    expect(wrapper.get('[data-test="access-edit_all"]').attributes('aria-pressed')).toBe('false')
+
+    await wrapper.get('[data-test="access-read_all"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.emitted('update:access')?.[0]).toEqual(['read_all'])
+    expect(wrapper.get('[data-test="access-read_all"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('[data-test="share-error"]').exists()).toBe(false)
+  })
+
+  it('access 切换失败：回滚到原档位并在面板内显示错误', async () => {
+    const mock = createMockShareApi({ ownerId: 'u_1' })
+    const api: ShareApi = {
+      ...mock,
+      async setAccess() {
+        throw new DocsApiError('forbidden', 403)
+      },
+    }
+    const { wrapper } = mountShare({ api, access: 'private' })
+    await flushPromises()
+
+    await wrapper.get('[data-test="access-edit_all"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="access-private"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.get('[data-test="access-edit_all"]').attributes('aria-pressed')).toBe('false')
+    expect(wrapper.emitted('update:access')).toBeUndefined()
+    const alert = wrapper.get('[data-test="share-error"]')
+    expect(alert.attributes('role')).toBe('alert')
+    expect(alert.text()).toContain('所有者')
+  })
+
+  it('成员列表：有名字显示名字、没有则显示 userId；改角色与移除都落到接口', async () => {
+    const seed: Record<string, DocMember[]> = {
+      doc_1: [
+        { userId: 'u_2', role: 'viewer', displayName: '张三' },
+        { userId: 'u_3', role: 'editor' },
+      ],
+    }
+    const { wrapper, api } = mountShare({ seed })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="member-row-u_2"]').text()).toContain('张三')
+    expect(wrapper.get('[data-test="member-row-u_3"]').text()).toContain('u_3')
+
+    await wrapper.get('[data-test="member-role-u_2"]').setValue('editor')
+    await flushPromises()
+    expect((await api.listMembers('doc_1')).find((item) => item.userId === 'u_2')?.role).toBe(
+      'editor',
+    )
+
+    await wrapper.get('[data-test="member-remove-u_3"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="member-row-u_3"]').exists()).toBe(false)
+    expect((await api.listMembers('doc_1')).some((item) => item.userId === 'u_3')).toBe(false)
+  })
+
+  it('目录搜索排除自己与已有成员；默认 viewer 加人后进入成员列表', async () => {
+    const users: ShareUser[] = [
+      { userId: 'u_1', displayName: 'Owner', avatarUrl: null },
+      { userId: 'u_2', displayName: 'Bob', avatarUrl: null },
+      { userId: 'u_3', displayName: 'Carol', avatarUrl: null },
+    ]
+    const seed: Record<string, DocMember[]> = { doc_1: [{ userId: 'u_2', role: 'viewer' }] }
+    const { wrapper, api } = mountShare({ users, seed, meId: 'u_1' })
+    await flushPromises()
+
+    await wrapper.get('[data-test="share-search"]').setValue('o')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="search-row-u_1"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="search-row-u_2"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="search-row-u_3"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="share-add-u_3"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="search-row-u_3"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="member-row-u_3"]').exists()).toBe(true)
+    expect((await api.listMembers('doc_1')).find((item) => item.userId === 'u_3')?.role).toBe(
+      'viewer',
+    )
+  })
+
+  it('可先选 editor 再加人', async () => {
+    const users: ShareUser[] = [{ userId: 'u_3', displayName: 'Carol', avatarUrl: null }]
+    const { wrapper, api } = mountShare({ users, meId: 'u_1' })
+    await flushPromises()
+
+    await wrapper.get('[data-test="share-add-role"]').setValue('editor')
+    await wrapper.get('[data-test="share-search"]').setValue('Carol')
+    await flushPromises()
+    await wrapper.get('[data-test="share-add-u_3"]').trigger('click')
+    await flushPromises()
+
+    expect((await api.listMembers('doc_1')).find((item) => item.userId === 'u_3')?.role).toBe(
+      'editor',
+    )
+  })
+
+  it('非 owner 不渲染共享面板（无入口）', async () => {
+    const { wrapper } = mountShare({ role: 'viewer' })
+    await flushPromises()
+    expect(wrapper.find('[data-test="share-panel"]').exists()).toBe(false)
   })
 })

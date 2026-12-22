@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DocsApiError, createHttpDocsApi } from '../src/lib/docs-api'
 import { createHttpCommentsApi } from '../src/lib/docs-comments-api'
+import { createHttpShareApi } from '../src/lib/docs-share-api'
 import type { Doc } from '../src/lib/docs-types'
 
 const DOC: Doc = {
@@ -269,6 +270,89 @@ describe('评论端点（D18 官方契约）', () => {
     await expect(api.deleteComment('doc_1', 'c_1')).rejects.toMatchObject({
       code: 'forbidden',
       status: 403,
+    })
+  })
+})
+
+
+describe('共享端点（成员 / access / 目录搜索）', () => {
+  it('成员列表：GET /api/docs/:id/members，解析数组与 { members } 两种形状', async () => {
+    stubFetch(() => json(200, [{ userId: 'u_2', role: 'editor' }]))
+    const api = createHttpShareApi({ getToken: () => 'tok_1' })
+    const direct = await api.listMembers('doc/1')
+
+    expect(calls[0]!.url).toBe('./api/docs/doc%2F1/members')
+    expect((calls[0]!.init?.headers as Record<string, string>).authorization).toBe('Bearer tok_1')
+    expect(direct).toEqual([{ userId: 'u_2', role: 'editor' }])
+
+    stubFetch(() => json(200, { members: [{ userId: 'u_3', role: 'viewer' }] }))
+    const wrapped = await api.listMembers('doc_1')
+    expect(wrapped).toEqual([{ userId: 'u_3', role: 'viewer' }])
+  })
+
+  it('加人/改角色：PUT /api/docs/:id/members/:userId，体是 { role }', async () => {
+    stubFetch(() => json(200, { userId: 'u/2', role: 'editor' }))
+    const api = createHttpShareApi({ getToken: () => 'tok_1' })
+    const member = await api.setMember('doc_1', 'u/2', 'editor')
+
+    const init = calls[0]!.init!
+    expect(calls[0]!.url).toBe('./api/docs/doc_1/members/u%2F2')
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(init.body as string)).toEqual({ role: 'editor' })
+    expect(member).toEqual({ userId: 'u/2', role: 'editor' })
+
+    stubFetch(() => json(200, { member: { userId: 'u_3', role: 'viewer' } }))
+    expect(await api.setMember('doc_1', 'u_3', 'viewer')).toEqual({ userId: 'u_3', role: 'viewer' })
+  })
+
+  it('移除成员：DELETE 同路径，解析 removed', async () => {
+    stubFetch(() => json(200, { ok: true, removed: true }))
+    const api = createHttpShareApi({ getToken: () => 'tok_1' })
+    expect(await api.removeMember('doc_1', 'u_2')).toBe(true)
+
+    expect(calls[0]!.url).toBe('./api/docs/doc_1/members/u_2')
+    expect(calls[0]!.init!.method).toBe('DELETE')
+  })
+
+  it('access：PUT /api/docs/:id/access，体是 { access }，解析 { id, access } 与 { document }', async () => {
+    stubFetch(() => json(200, { id: 'doc_1', access: 'read_all' }))
+    const api = createHttpShareApi({ getToken: () => 'tok_1' })
+    const applied = await api.setAccess('doc_1', 'read_all')
+
+    const init = calls[0]!.init!
+    expect(calls[0]!.url).toBe('./api/docs/doc_1/access')
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(init.body as string)).toEqual({ access: 'read_all' })
+    expect(applied).toBe('read_all')
+
+    stubFetch(() => json(200, { document: { id: 'doc_1', access: 'edit_all' } }))
+    expect(await api.setAccess('doc_1', 'edit_all')).toBe('edit_all')
+  })
+
+  it('目录搜索：GET /api/users?q=&limit=，解析 { users }', async () => {
+    stubFetch(() =>
+      json(200, { users: [{ userId: 'u_2', displayName: '张三', avatarUrl: null }] }),
+    )
+    const api = createHttpShareApi({ getToken: () => 'tok_1' })
+    const users = await api.searchUsers('张', 20)
+
+    expect(calls[0]!.url).toBe('./api/users?q=%E5%BC%A0&limit=20')
+    expect((calls[0]!.init?.headers as Record<string, string>).authorization).toBe('Bearer tok_1')
+    expect(users).toEqual([{ userId: 'u_2', displayName: '张三', avatarUrl: null }])
+  })
+
+  it('403 / 400 显式抛错误码', async () => {
+    stubFetch(() => json(403, { error: 'forbidden' }))
+    const api = createHttpShareApi({ getToken: () => 'tok_1' })
+    await expect(api.listMembers('doc_1')).rejects.toMatchObject({
+      code: 'forbidden',
+      status: 403,
+    })
+
+    stubFetch(() => json(400, { error: 'invalid_request' }))
+    await expect(api.setMember('doc_1', 'u_1', 'viewer')).rejects.toMatchObject({
+      code: 'invalid_request',
+      status: 400,
     })
   })
 })

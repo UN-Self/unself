@@ -16,7 +16,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-import { ArrowLeft, MessageSquare } from 'lucide-vue-next'
+import { ArrowLeft, MessageSquare, Share2 } from 'lucide-vue-next'
 
 import UButton from '@unself/ui/button'
 import UErrorCard from '@unself/ui/error-card'
@@ -24,10 +24,12 @@ import UErrorCard from '@unself/ui/error-card'
 import CommentPanel from './components/CommentPanel.vue'
 import DocsEditor from './components/DocsEditor.vue'
 import DocsList from './components/DocsList.vue'
+import SharePanel from './components/SharePanel.vue'
 import { DocsApiError, createHttpDocsApi, type DocsApi } from './lib/docs-api'
 import { createHttpDocsListApi, type DocsListApi } from './lib/docs-list-api'
 import { createHttpCommentsApi, type CommentsApi } from './lib/docs-comments-api'
-import { createMockCommentsApi, createMockDocsApi } from './lib/docs-api-mock'
+import { createHttpShareApi, type ShareApi } from './lib/docs-share-api'
+import { createMockCommentsApi, createMockDocsApi, createMockShareApi } from './lib/docs-api-mock'
 import {
   applyAppended,
   applyCreated,
@@ -44,7 +46,7 @@ import {
   type ListState,
 } from './lib/docs-list-state'
 import { createDocsSession, HANDSHAKE_TIMEOUT_MS, type DocsSession } from './lib/docs-session'
-import { DRAFT_VERSION, errorText, type Doc } from './lib/docs-types'
+import { DRAFT_VERSION, errorText, type AccessLevel, type Doc } from './lib/docs-types'
 
 /** 当前视图：列表 or 某一篇文档。 */
 type View = { kind: 'list' } | { kind: 'editor'; id: string }
@@ -65,6 +67,8 @@ const editorError = ref('')
 const quoteText = ref<string | null>(null)
 /** D18：窄屏评论抽屉的开合（宽屏恒显示侧栏，此开关不生效）。 */
 const commentsOpen = ref(false)
+/** 共享面板开合（仅 owner 可见；桌面侧栏 / 窄屏抽屉，照评论侧栏形态）。 */
+const shareOpen = ref(false)
 const editorRef = ref<InstanceType<typeof DocsEditor> | null>(null)
 /** 壳卸载前确认的清理句柄（§8）：有未保存内容时回 unmount-cancel。 */
 let unsubscribeBeforeUnmount: (() => void) | null = null
@@ -83,6 +87,10 @@ const listApi: DocsListApi = useMock
 const commentsApi: CommentsApi = useMock
   ? createMockCommentsApi()
   : createHttpCommentsApi({ getToken: () => token.value })
+
+const shareApi: ShareApi = useMock
+  ? createMockShareApi()
+  : createHttpShareApi({ getToken: () => token.value })
 
 /** mock 态：列表与编辑器共享同一份内存数据，避免两个 mock 各说各话。 */
 function mockListApi(): DocsListApi {
@@ -165,6 +173,7 @@ function createDoc(): void {
   editorError.value = ''
   editorLoading.value = false
   quoteText.value = null
+  shareOpen.value = false
 }
 
 /** 草稿首次落库成功：换成服务端行（version≥1），并把这行插进列表（按 id 去重）。 */
@@ -194,6 +203,7 @@ async function openDoc(id: string): Promise<void> {
   editorLoading.value = true
   quoteText.value = null
   commentsOpen.value = false
+  shareOpen.value = false
   try {
     currentDoc.value = await docsApi.getDoc(id)
   } catch (error) {
@@ -212,6 +222,7 @@ function backToList(): void {
   currentDoc.value = null
   quoteText.value = null
   commentsOpen.value = false
+  shareOpen.value = false
   // 有数据时原地刷新，不切骨架（避免整页闪空）
   listState.value = beginRefresh(listState.value)
   void refresh()
@@ -234,6 +245,7 @@ async function refresh(): Promise<void> {
 function onQuote(text: string): void {
   quoteText.value = text
   commentsOpen.value = true
+  shareOpen.value = false
 }
 
 /** D18 窄屏：从页头进评论时，把编辑器当前选区一并带成引用。 */
@@ -241,12 +253,36 @@ function openComments(): void {
   const selected = editorRef.value?.takeSelection() ?? ''
   if (selected !== '') quoteText.value = selected
   commentsOpen.value = true
+  shareOpen.value = false
+}
+
+/** D17：打开共享面板（仅 owner 可触发；窄屏与评论抽屉互斥）。 */
+function openShare(): void {
+  shareOpen.value = true
+  commentsOpen.value = false
+}
+
+function closeDrawers(): void {
+  commentsOpen.value = false
+  shareOpen.value = false
+}
+
+/** access 切换成功：把文档行里的共享面同步成新值。 */
+function onAccessChange(next: AccessLevel): void {
+  if (currentDoc.value !== null) currentDoc.value = { ...currentDoc.value, access: next }
 }
 
 const listVisible = computed(() => view.value.kind === 'list')
 /** 草稿未入库前没有评论可挂（评论端点的 :id 还不存在）。 */
 const commentsVisible = computed(
   () => currentDoc.value !== null && currentDoc.value.version !== DRAFT_VERSION,
+)
+/** 共享入口仅 owner 可见；草稿尚未落库没有可共享的服务端文档。 */
+const shareVisible = computed(
+  () =>
+    currentDoc.value !== null &&
+    currentDoc.value.role === 'owner' &&
+    currentDoc.value.version !== DRAFT_VERSION,
 )
 
 onMounted(async () => {
@@ -346,6 +382,18 @@ onBeforeUnmount(() => {
                 </UButton>
               </template>
               <template #actions>
+                <!-- 共享仅 owner 有入口（D17） -->
+                <UButton
+                  v-if="shareVisible"
+                  variant="outline"
+                  size="sm"
+                  data-test="open-share"
+                  title="共享这份文档"
+                  @click="openShare"
+                >
+                  <Share2 :size="14" aria-hidden="true" />
+                  共享
+                </UButton>
                 <!-- 窄屏：评论抽屉入口（宽屏有常显侧栏，按钮隐藏） -->
                 <UButton
                   v-if="commentsVisible"
@@ -363,6 +411,18 @@ onBeforeUnmount(() => {
             </DocsEditor>
           </div>
 
+          <div v-if="shareVisible && shareOpen" class="share-wrap" :class="{ open: shareOpen }">
+            <SharePanel
+              :doc-id="currentDoc.id"
+              :api="shareApi"
+              :me-id="meId"
+              :role="currentDoc.role"
+              :access="currentDoc.access ?? 'private'"
+              @update:access="onAccessChange"
+              @close="shareOpen = false"
+            />
+          </div>
+
           <div v-if="commentsVisible" class="comments-wrap" :class="{ open: commentsOpen }">
             <CommentPanel
               :doc-id="currentDoc.id"
@@ -375,10 +435,10 @@ onBeforeUnmount(() => {
           </div>
 
           <div
-            v-if="commentsOpen && commentsVisible"
+            v-if="(commentsOpen && commentsVisible) || (shareVisible && shareOpen)"
             class="comments-backdrop"
             data-test="comments-backdrop"
-            @click="commentsOpen = false"
+            @click="closeDrawers"
           />
         </div>
       </section>
@@ -443,6 +503,17 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
 }
+.share-wrap {
+  flex: 0 0 20rem;
+  width: 20rem;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.share-wrap > :deep(*) {
+  flex: 1;
+  min-height: 0;
+}
 .comments-backdrop {
   display: none;
 }
@@ -468,7 +539,8 @@ onBeforeUnmount(() => {
   .editor-body {
     padding: var(--unself-space-2) var(--unself-space-3);
   }
-  .comments-wrap {
+  .comments-wrap,
+  .share-wrap {
     position: fixed;
     top: 0;
     right: 0;
@@ -481,7 +553,8 @@ onBeforeUnmount(() => {
     padding: var(--unself-space-3);
     background: var(--unself-color-bg);
   }
-  .comments-wrap.open {
+  .comments-wrap.open,
+  .share-wrap.open {
     transform: none;
   }
   .comments-backdrop {
